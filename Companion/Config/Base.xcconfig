@@ -1,0 +1,13 @@
+// Shared build settings for the companion targets. Identity (team, bundle prefix) lives in Local.xcconfig,
+// which is not committed: copy Local.xcconfig.example to Local.xcconfig and fill in your own.
+LB_BUNDLE_PREFIX = local.limitbar
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"
+
+LB_APP_GROUP = group.$(LB_BUNDLE_PREFIX)
+LB_CLOUD_CONTAINER = iCloud.$(LB_BUNDLE_PREFIX)
+SWIFT_VERSION = 6.0
+CODE_SIGN_STYLE = Automatic
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+

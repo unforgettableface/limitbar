@@ -13,3 +13,8 @@ SHA256SUMS
 state.json
 state-web.json
 claude-status.json
+
+# iPhone companion: generated project and personal signing identity
+Companion/LimitBarCompanion.xcodeproj/
+Companion/Config/Local.xcconfig
+Companion/*/Info.plist
