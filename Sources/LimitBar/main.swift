@@ -86,6 +86,15 @@ if let i = args.firstIndex(of: "--export-envelope") {
     exit(0)
 }
 
+// `LimitBar --publish-outbox`: write the companion outbox once from the cached readings (what the running menu bar
+// would publish), without starting the app or asking any provider. Prints where it wrote.
+if args.contains("--publish-outbox") {
+    let store = Store(live: false)
+    CompanionExport.publish(store.snaps, now: Date())
+    print(CompanionExport.outboxPath)
+    exit(0)
+}
+
 // `LimitBar --parse <muse|devin|duet> <file.json> [--prev <snapshot.json>] [--promo <duet-promo.json>] [--now <unix>]`: the pure part of a web
 // provider read, for tests/web.sh. <file.json> is what the in-page script returns (for duet: a Claude snapshot).
 // Prints the snapshot limitbar would keep and the wait before the next try. Reads only the given files.
