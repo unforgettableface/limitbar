@@ -16,7 +16,7 @@ enum Marks {
             img = url.flatMap { NSImage(contentsOf: $0) } ?? NSImage()
         }
         img.size = NSSize(width: 16, height: 16)
-        img.isTemplate = true
+        img.isTemplate = v.markIsTemplate
         cache[v.mark] = img
         return img
     }
@@ -39,7 +39,7 @@ private func isStale(_ s: Snapshot?) -> Bool {
     return Date().timeIntervalSince(m) > staleAfter
 }
 
-// MARK: - Tray: mark + % used, no "%" sign, superscript w for weekly, red ≥ 90, "!"
+// MARK: - Tray: mark + % used, no "%" sign, red ≥ 90, "!"
 
 struct TrayView: View {
     @ObservedObject var store: Store
@@ -49,7 +49,7 @@ struct TrayView: View {
             ForEach(store.inBar, id: \.self) { v in
                 let s = store.snaps[v]
                 HStack(spacing: 3) {
-                    Image(nsImage: Marks.image(v)).renderingMode(.template).resizable()
+                    Image(nsImage: Marks.image(v)).renderingMode(v.markIsTemplate ? .template : .original).resizable()
                         .interpolation(.high).frame(width: 13, height: 13)
                     digit(s)
                 }
@@ -64,13 +64,11 @@ struct TrayView: View {
         let w = s?.state == .ok ? s?.bar : nil
         let shown: Double? = (w == nil || w!.resetPassed) ? nil : w!.used
         let crit = (shown ?? 0) >= 90
-        let weekly = w?.short == "w"
         let bang = s?.otherHot ?? false
         var t = Text(percentText(shown))
             .font(.system(size: 13, weight: crit ? .semibold : .regular).monospacedDigit())
-        if weekly || bang {
-            var sup = Text(weekly ? "w" : "").font(.system(size: 8.5, weight: .medium))
-            if bang { sup = sup + Text("!").font(.system(size: 8.5, weight: .heavy)) }
+        if bang {
+            let sup = Text("!").font(.system(size: 8.5, weight: .heavy))
             t = t + sup.baselineOffset(5)
         }
         return t.foregroundStyle(crit ? Color.hot : Color.primary)
@@ -370,7 +368,7 @@ private struct DayBars: View {
 private struct VendorMark: View {
     let vendor: Vendor
     var body: some View {
-        let img = Image(nsImage: Marks.image(vendor)).renderingMode(.template).resizable().interpolation(.high)
+        let img = Image(nsImage: Marks.image(vendor)).renderingMode(vendor.markIsTemplate ? .template : .original).resizable().interpolation(.high)
             .frame(width: 16, height: 16)
         switch vendor {
         case .claude, .duet: img.foregroundStyle(Color.claude)

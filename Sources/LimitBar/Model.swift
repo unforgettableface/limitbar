@@ -37,13 +37,14 @@ enum Vendor: String, CaseIterable, Codable {
          "muse": "Sign in under Providers", "devin": "Sign in under Providers",
          "duet": "sign in to Claude Code", "geminiapp": "Sign in under Providers"][rawValue]!
     }
-    /// An SVG in Resources/marks, or for the web providers an SF Symbol (prefixed "sf:"): no third-party logo
-    /// files are added to the bundle.
+    /// An SVG in Resources/marks, or an SF Symbol (prefixed "sf:").
     var mark: String {
         ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai",
-         "muse": "sf:m.circle", "devin": "sf:d.circle", "duet": "claude",
-         "geminiapp": "sf:sparkle"][rawValue]!
+         "muse": "muse", "devin": "sf:d.circle", "duet": "claude",
+         "geminiapp": "gemini-app"][rawValue]!
     }
+    /// Muse and Gemini App keep their artwork's own colours; every other mark is tinted as a template.
+    var markIsTemplate: Bool { self != .muse && self != .geminiApp }
 }
 
 /// Why a vendor shows no numbers. `ok` = the CLI answered.
