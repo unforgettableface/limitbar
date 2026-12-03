@@ -68,6 +68,24 @@ check duet claude-ok.json "not any('romotional' in n for n in d['notes'])" "no p
 check duet claude-ok.json "'extras' not in d and d['bar']['label']!='Promo credit'" "balance above total is rejected" --promo "$F/duet-promo-invalid.json"
 check duet claude-signedout.json "d['state']=='signedOut' and $W==[]" "Claude signed out → Duet unavailable"
 
+# --- Claude Duet promotional credit from claude.ai's usage answer (shape seen live 2026-12-02) ---
+pcheck() {  # pcheck <fixture> <expr> <what> [extra args]
+  local fx="$1" expr="$2" what="$3"; shift 3
+  local out; out="$("$BIN" --parse-duet-promo "$F/$fx" --claude "$F/claude-ok.json" "$@" --now "$NOW")"
+  if /usr/bin/python3 -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if ($expr) else 1)" "$out"; then echo "ok   duet-promo/$fx: $what"
+  else echo "FAIL duet-promo/$fx: $what"; echo "$out" | head -40; fail=1; fi
+}
+pcheck duetpromo-ok.json "d['bar']['label']=='Promo credit' and round(d['bar']['used'])==73 and d['extras'][0]['value']=='\$137.29 left of \$500'" "live shape: 73 %, \$137.29 left of \$500 (matches the Duet page)"
+pcheck duetpromo-ok.json "d['bar']['resetsAt']=='2026-12-04T23:00:00Z' and d['promo']['endsAt']=='2027-01-01T07:59:59Z'" "reset Fri 6 PM ET, ends Dec 31 11:59 PM PT"
+pcheck duetpromo-ok.json "d['bar']['label']!='Promo credit' and 'extras' not in d" "retired after its own end time" --now 1798790399
+pcheck duetpromo-none.json "d['read']=='none' and 'extras' not in d and any('none on this account' in n for n in d['notes'])" "account without the promotion"
+pcheck duetpromo-notstarted.json "d['read']=='none' and 'extras' not in d" "promotion not started"
+pcheck duetpromo-invalid.json "d['read']=='failed' and 'extras' not in d and any('invalid' in n for n in d['notes'])" "negative balance rejected"
+pcheck duetpromo-changed.json "d['read']=='failed' and any('changed' in n for n in d['notes'])" "promo key missing = changed"
+pcheck duetpromo-signedout.json "d['read']=='signedOut' and any('expired' in n for n in d['notes'])" "claude.ai session expired"
+pcheck duetpromo-staleorg.json "d['read']=='staleOrg'" "cached organization no longer valid → rediscover"
+pcheck duetpromo-ratelimited.json "d['read']=='failed' and any('rate limiting' in n for n in d['notes'])" "429"
+
 # --- no secret-looking strings can come out of a fixture run ---
 if grep -R -l -E 'auth1_[A-Za-z0-9]{10}|eyJ[A-Za-z0-9_-]{20}|Bearer ' "$F" >/dev/null; then echo "FAIL fixtures hold a token-like string"; fail=1; else echo "ok   fixtures hold no token-like strings"; fi
 

@@ -606,7 +606,7 @@ private struct ProvidersPage: View {
                 Text(status(v)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
-            if v.kind == .web {
+            if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
                 if ProviderSettings.signedIn(v) {
                     FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
                 } else {

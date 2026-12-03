@@ -65,11 +65,25 @@ LimitBar models it as `DuetPromo` (dollars left, weekly total, weekly reset, end
 headline window ("Promo credit", % = spent / total, since the total is verified) and the plan's shared windows follow.
 From 2027-01-01 08:00 UTC it is dropped automatically, also from the cache, and Duet goes back to the shared-pool row.
 
-**Source: none verified yet.** `claude -p /usage` (2.1.333) does not report it; claude.ai Settings is off-limits to the
-browser agent and the Claude desktop app hosting this session cannot be captured. No endpoint is assumed. Until a source
-is approved, Duet shows "Weekly promotional credit until Dec 31: not readable yet". The reader takes a normalized
-`~/Library/Caches/limitbar/duet-promo.json` (`left`, `total`, `resetsAt`, optional `endsAt`, `measuredAt`), which
-nothing writes yet; `tests/web.sh` covers active, last second, retired, missing and invalid cases.
+**Source (verified live 2026-12-02 22:22 ET):** claude.ai's own `GET /api/organizations/<org>/usage`, the answer its
+usage pages read, fetched in LimitBar's isolated claude.ai session (Providers → Claude Duet → Sign in…). The promotion is
+the object with `limit_dollars`, `remaining_dollars`, `utilization`, `resets_at`, `ends_at`, `started` (codename key
+`maple_sundial` today; any key of that shape is accepted). Found by recording which same-origin paths the signed-in
+page requested (ids and query values removed; `duet-discovery.json`) and then the redacted structure of each candidate
+(`LimitBar --shape duet <path>`); nothing was guessed. The organization UUID is taken from the page's own requests once
+(the first read loads `https://claude.ai/new`, which creates nothing) and kept as `provider.duet.org`.
+
+| | Duet usage page (user, Dec 2) | LimitBar |
+|---|---|---|
+| Credit used | 73 % | 72.54 % (claude.ai `utilization`) |
+| Balance | $137.29 left of $500 | $137.29 left of $500 |
+| Reset | Fri 6 PM | 2026-12-04 23:00 UTC = Fri 6:00 PM ET |
+| End | Dec 31 2026 11:59 PM PT | `ends_at` 2027-01-01 07:59:59 UTC |
+
+Refresh: every 30 min, at the weekly reset, or after sign-in; never more than once per 2 min; backoff on failure.
+After `ends_at` the reader is no longer called and the row retires. Only normalized dollars, %, reset and end go to
+`duet-promo.json`. Signed out of claude.ai → "session expired — sign in again"; the last good promo stays, marked.
+Network access added: `https://claude.ai` (`/robots.txt`, `/new` once, `/api/organizations/<org>/usage`).
 
 ## Implementation
 

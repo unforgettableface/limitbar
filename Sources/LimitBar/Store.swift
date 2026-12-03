@@ -30,9 +30,64 @@ final class Store: ObservableObject {
     /// Muse, Devin and Claude Duet are cached apart, so state.json stays readable by upstream LimitBar (rollback).
     private var webCacheFile: String { "\(Paths.cache)/state-web.json" }
     /// Last normalized Duet promotional-credit reading (dollars, reset, end); nil until a verified source fills it.
+    private static var promoFile: String { "\(Paths.cache)/duet-promo.json" }
+    /// Duet promo reader state: nil = fine; otherwise shown on the Duet row next to the last good promo.
+    private var promoStatus: String?
+    private var promoBusy = false, promoLast = Date.distantPast, promoNotBefore = Date.distantPast, promoFailures = 0
+    private var promoExpired = false
+
+    private func duetSnap() -> Snapshot {
+        var st = promoStatus
+        if st == nil, !ProviderSettings.signedIn(.duet) { st = "sign in to claude.ai under Providers to read it" }
+        return WebParse.duet(from: snaps[.claude], promo: Store.duetPromo, promoStatus: st)
+    }
+
+    private func pollPromo(force: Bool) {
+        guard ProviderSettings.enabled(.duet), ProviderSettings.signedIn(.duet), !promoBusy, !promoExpired || force,
+              Date() < (Store.duetPromo?.endsAt ?? DuetPromo.defaultEnd),           // retired: never asked again
+              promoNotBefore <= Date() else { return }
+        let age = Date().timeIntervalSince(promoLast)
+        if age < webMinGap { return }
+        let resetPassed = Store.duetPromo?.resetsAt.map { $0 < Date() } ?? false
+        guard force || resetPassed || age > 30 * 60 else { return }
+        promoBusy = true
+        let org = ProviderSettings.duetOrg
+        dispatchPrecondition(condition: .onQueue(.main))
+        MainActor.assumeIsolated {
+            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""],
+                           anchor: org == nil ? URL(string: "https://claude.ai/new") : nil, timeout: 45) { [weak self] e in
+                guard let self = self else { return }
+                self.promoBusy = false
+                self.promoLast = Date()
+                switch WebParse.duetPromo(e) {
+                case .ok(let p):
+                    if let o = e.data["org"] as? String { ProviderSettings.duetOrg = o }
+                    self.promoFailures = 0; self.promoStatus = nil; self.promoExpired = false
+                    if let p = p, let d = try? { let x = JSONEncoder(); x.dateEncodingStrategy = .iso8601; return try x.encode(p) }() {
+                        Paths.write(d, to: Store.promoFile)
+                    } else {
+                        try? FileManager.default.removeItem(atPath: Store.promoFile)
+                        self.promoStatus = "none on this account"
+                    }
+                case .signedOut:
+                    self.promoExpired = true
+                    self.promoStatus = "claude.ai session expired — sign in again under Providers"
+                case .staleOrg:
+                    ProviderSettings.duetOrg = nil; self.promoLast = .distantPast      // rediscover on the next tick
+                case .failed(let msg, let retry):
+                    self.promoFailures += 1
+                    self.promoNotBefore = Date().addingTimeInterval(Backoff.delay(failures: self.promoFailures, retryAfter: retry))
+                    self.promoStatus = "couldn't read — \(msg)"
+                }
+                if ProviderSettings.enabled(.duet) { self.snaps[.duet] = self.duetSnap() }
+                self.saveCache()
+            }
+        }
+    }
+
     static var duetPromo: DuetPromo? {
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        return (try? Data(contentsOf: URL(fileURLWithPath: "\(Paths.cache)/duet-promo.json")))
+        return (try? Data(contentsOf: URL(fileURLWithPath: Store.promoFile)))
             .flatMap { try? dec.decode(DuetPromo.self, from: $0) }
     }
     private let home = CLI.home
@@ -62,7 +117,7 @@ final class Store: ObservableObject {
     func settingsChanged(_ v: Vendor) {
         if ProviderSettings.enabled(v) {
             if snaps[v]?.state == .disabled { snaps[v] = nil }
-            if v == .duet { snaps[.duet] = WebParse.duet(from: snaps[.claude], promo: Store.duetPromo) } else { refreshOne(v) }
+            if v == .duet { snaps[.duet] = duetSnap() } else { refreshOne(v) }
         } else {
             snaps[v] = .status(v, .disabled)
         }
@@ -72,6 +127,10 @@ final class Store: ObservableObject {
 
     /// Explicit refresh of one provider (after sign-in), still subject to backoff.
     func refreshOne(_ v: Vendor) {
+        if v == .duet {                       // after a claude.ai sign-in: read the promo now
+            promoExpired = false; promoNotBefore = .distantPast; promoFailures = 0; promoStatus = nil; promoLast = .distantPast
+            snaps[.duet] = duetSnap(); pollPromo(force: true); return
+        }
         if v.kind == .web { notBefore[v] = nil; failures[v] = 0 }
         if !busy.contains(v) { schedule(v, force: true) }
     }
@@ -81,6 +140,10 @@ final class Store: ObservableObject {
         MainActor.assumeIsolated {          // called from the panel, on the main thread
             SignInWindow.signOut(v) { [weak self] in
                 guard let self = self else { return }
+                if v == .duet {
+                    try? FileManager.default.removeItem(atPath: Store.promoFile); ProviderSettings.duetOrg = nil
+                    self.promoStatus = nil; self.snaps[.duet] = self.duetSnap(); self.saveCache(); return
+                }
                 self.snaps[v] = .status(v, .signedOut)
                 self.failures[v] = 0; self.notBefore[v] = nil
                 self.saveCache()
@@ -108,6 +171,7 @@ final class Store: ObservableObject {
         for v in Vendor.allCases where v.kind != .shared && shouldPoll(v, force: force, olderThan: olderThan) {
             schedule(v, force: force)
         }
+        pollPromo(force: force)
     }
 
     private func shouldPoll(_ v: Vendor, force: Bool, olderThan: TimeInterval?) -> Bool {
@@ -242,7 +306,7 @@ final class Store: ObservableObject {
         // "Expired" only after a good reading (kept in the cache across launches); closing the sign-in window
         // without signing in stays plain "signed out".
         snaps[v] = Store.merge(old: snaps[v], new: s, hadSession: false)
-        if v == .claude, ProviderSettings.enabled(.duet) { snaps[.duet] = WebParse.duet(from: snaps[.claude], promo: Store.duetPromo) }
+        if v == .claude, ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() }
         saveCache()
     }
 

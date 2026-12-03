@@ -38,6 +38,11 @@ enum ProviderSettings {
 
     /// Optional explicit Devin organization (internal `org-…`/`org_…` ID), for accounts with several:
     /// `defaults write io.github.dancik.limitbar provider.devin.org org_…`. Not a secret.
+    /// claude.ai organization UUID the Duet page itself uses (learned from its own requests; not a secret).
+    static var duetOrg: String? {
+        get { d.string(forKey: "provider.duet.org").flatMap { $0.range(of: #"^[0-9a-f-]{36}$"#, options: .regularExpression) != nil ? $0 : nil } }
+        set { d.set(newValue, forKey: "provider.duet.org") }
+    }
     static var devinOrg: String? {
         let s = d.string(forKey: "provider.devin.org")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return s.isEmpty ? nil : s
@@ -68,6 +73,7 @@ enum Site {
         switch v {
         case .muse: return URL(string: "https://muse.ai")
         case .devin: return URL(string: "https://app.devin.ai")
+        case .duet: return URL(string: "https://claude.ai")      // Duet's promotional credit (claude.ai session)
         default: return nil
         }
     }
@@ -76,6 +82,7 @@ enum Site {
         switch v {
         case .muse: return URL(string: "https://muse.ai/?settings_tab=general")
         case .devin: return URL(string: "https://app.devin.ai/")
+        case .duet: return URL(string: "https://claude.ai/")
         default: return nil
         }
     }
@@ -132,6 +139,42 @@ enum WebParse {
         default:
             return (.status(v, .failed, "\(site) changed its usage data — LimitBar needs an update"), nil)
         }
+    }
+
+    /// claude.ai usage → Duet promotional credit. `.none` = the account has no (running) promotion.
+    enum PromoRead { case ok(DuetPromo?), signedOut, staleOrg, failed(String, TimeInterval?) }
+    static func duetPromo(_ e: Envelope, now: Date = Date()) -> PromoRead {
+        switch e.outcome {
+        case "ok":
+            guard let p = e.data["promo"] as? [String: Any] else {
+                return e.data["promo"] is NSNull ? .ok(nil) : .failed("claude.ai changed its usage data — LimitBar needs an update", nil)
+            }
+            if p["started"] as? Bool == false { return .ok(nil) }
+            guard let total = nonNegative(p["limit"]), let left = nonNegative(p["remaining"]), total > 0, left <= total + 0.005 else {
+                return .failed("claude.ai reported an invalid promotional credit", nil)
+            }
+            var promo = DuetPromo(left: min(left, total), total: total, resetsAt: isoDate(p["resetsAt"]),
+                                  endsAt: isoDate(p["endsAt"]), measuredAt: now)
+            if let u = percent(p["utilization"]) { promo.utilization = u }
+            return .ok(promo)
+        case "signedOut": return .signedOut
+        case "noOrg": return e.detail == "stale" ? .staleOrg : .signedOut
+        case "rateLimited":
+            let wait = e.retryAfter.map { min(max($0, 60), 6 * 3600) } ?? 3600
+            return .failed("claude.ai is rate limiting — next try in \(Int(wait / 60)) min", wait)
+        case "http": return .failed("claude.ai returned HTTP \(e.status ?? 0)", nil)
+        case "timeout": return .failed("claude.ai timed out", nil)
+        case "network": return .failed("Couldn't reach claude.ai", nil)
+        default: return .failed("claude.ai changed its usage data — LimitBar needs an update", nil)
+        }
+    }
+    static func isoDate(_ any: Any?) -> Date? {
+        guard let s = any as? String else { return nil }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)
     }
 
     // muse.ai: the weekly allowance (% used, reset timestamp) and the non-expiring additional-token balance.
@@ -197,7 +240,7 @@ enum WebParse {
     }
 
     /// Claude Duet has no allowance of its own: it is Claude's plan pool, labelled as such.
-    static func duet(from claude: Snapshot?, promo: DuetPromo? = nil, now: Date = Date()) -> Snapshot {
+    static func duet(from claude: Snapshot?, promo: DuetPromo? = nil, promoStatus: String? = nil, now: Date = Date()) -> Snapshot {
         guard let c = claude else { return .status(.duet, .failed, "waiting for Claude") }
         var s = c
         s.vendor = .duet
@@ -216,8 +259,9 @@ enum WebParse {
             if s.state != .ok, c.windows.isEmpty { s.state = .ok; s.error = "Claude plan limits not read" }
             s.measuredAt = p.measuredAt
             s.notes = ["Promotional credit is used first, then the Claude plan's shared limits"]
+            if let st = promoStatus { s.error = st }      // last good promo kept, marked (expired / couldn't read)
         } else {
-            s.notes.append("Weekly promotional credit until \(DuetPromo.endText(end)): not readable yet")
+            s.notes.append("Weekly promotional credit until \(DuetPromo.endText(end)): \(promoStatus ?? "not readable yet")")
         }
         return s
     }
@@ -279,6 +323,8 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
     private var web: WKWebView?
     private var timer: Timer?
     private var completion: ((Envelope) -> Void)?
+    private var script: String?
+    private var args: [String: Any] = [:]
 
     private init(_ v: Vendor, _ completion: @escaping (Envelope) -> Void) {
         vendor = v; self.completion = completion
@@ -289,12 +335,15 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
     }
 
     /// One usage read. Calls back on the main thread exactly once, within `timeout`.
-    static func run(_ v: Vendor, timeout: TimeInterval = 30, _ completion: @escaping (Envelope) -> Void) {
-        guard running[v] == nil, let anchor = Site.anchor(v), let store = dataStore(v) else {
+    static func run(_ v: Vendor, script: String? = nil, args: [String: Any] = [:], anchor page: URL? = nil,
+                    timeout: TimeInterval = 30, _ completion: @escaping (Envelope) -> Void) {
+        guard running[v] == nil, let anchor = page ?? Site.anchor(v), Site.isFirstParty(anchor, v),
+              let store = dataStore(v) else {
             completion(.failure("network", "busy")); return
         }
         let f = WebFetcher(v, completion)
         running[v] = f
+        f.script = script; f.args = args
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = store
         cfg.mediaTypesRequiringUserActionForPlayback = .all
@@ -329,8 +378,11 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard completion != nil, Site.isFirstParty(webView.url, vendor) else { finish(.failure("signedOut")); return }
-        let script = vendor == .muse ? WebScripts.muse : WebScripts.devin
-        let args: [String: Any] = ["actionID": ProviderSettings.museActionID ?? "", "org0": ProviderSettings.devinOrg ?? ""]
+        guard let script = self.script ?? (vendor == .muse ? WebScripts.muse : vendor == .devin ? WebScripts.devin : nil) else {
+            finish(.failure("changed", "no reader")); return
+        }
+        let args: [String: Any] = self.script != nil ? self.args
+            : ["actionID": ProviderSettings.museActionID ?? "", "org0": ProviderSettings.devinOrg ?? ""]
         webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .defaultClient) { [weak self] result in
             guard let self = self else { return }
             switch result {
@@ -368,6 +420,9 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     private let window: NSWindow
     private let web: WKWebView
     private let onClose: () -> Void
+    private var seen = Set<String>()       // Duet discovery: redacted request paths the claude.ai page itself made
+    private var pages = Set<String>()
+    private var poll: Timer?
 
     static func show(_ v: Vendor, onClose: @escaping () -> Void) {
         if let w = open[v] { w.window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -406,6 +461,31 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         web.navigationDelegate = self
         web.uiDelegate = self
         window.contentView = web
+        if v == .duet {        // collect the page's own same-origin API paths (redacted) while the user browses
+            poll = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.collect(nil) }
+            }
+        }
+    }
+
+    private func collect(_ done: (() -> Void)?) {
+        web.evaluateJavaScript(WebScripts.discover, in: nil, in: .defaultClient) { [weak self] r in
+            if let self = self, case .success(let any) = r, let o = any as? [String: Any] {
+                (o["paths"] as? [String] ?? []).forEach { self.seen.insert($0) }
+                if let p = o["page"] as? String { self.pages.insert(p) }
+            }
+            done?()
+        }
+    }
+
+    /// Writes what the claude.ai pages requested: paths only, ids replaced, query values dropped. No bodies,
+    /// headers or cookies. Read by a person (or agent) choosing the Duet credit source; nothing loads it.
+    private func saveDiscovery() {
+        let out: [String: Any] = ["at": ISO8601DateFormatter().string(from: Date()),
+                                  "pages": pages.sorted(), "requests": seen.sorted()]
+        if let d = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
+            Paths.write(d, to: "\(Paths.cache)/duet-discovery.json")
+        }
     }
 
     // https only; a popup sign-in (window.open) opens in this same view.
@@ -414,13 +494,37 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         let scheme = action.request.url?.scheme?.lowercased()
         decisionHandler(scheme == "https" || scheme == "about" || scheme == "blob" ? .allow : .cancel)
     }
+    /// Sign-in popups (Google, Apple) get a real child window sharing this configuration, so `window.opener`
+    /// works and the identity provider can hand the result back to the page. https only; closed with the parent.
+    private var popups: [WKWebView: NSWindow] = [:]
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if action.request.url?.scheme?.lowercased() == "https" { webView.load(action.request) }
-        return nil
+        let scheme = action.request.url?.scheme?.lowercased()
+        guard scheme == "https" || scheme == "about" || action.request.url == nil else { return nil }
+        let w = CGFloat(truncating: windowFeatures.width ?? 520), h = CGFloat(truncating: windowFeatures.height ?? 640)
+        let child = WKWebView(frame: NSRect(x: 0, y: 0, width: w, height: h), configuration: configuration)
+        child.navigationDelegate = self
+        child.uiDelegate = self
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
+                           styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.title = "Sign in"
+        win.contentView = child
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        popups[child] = win
+        return child
+    }
+    func webViewDidClose(_ webView: WKWebView) {
+        guard let win = popups.removeValue(forKey: webView) else { return }
+        webView.stopLoading(); win.orderOut(nil); win.contentView = nil
     }
 
     func windowWillClose(_ notification: Notification) {
+        poll?.invalidate(); poll = nil
+        for (v, w) in popups { v.stopLoading(); w.orderOut(nil); w.contentView = nil }
+        popups = [:]
+        if vendor == .duet { let me = self; collect { me.saveDiscovery() } }
         web.stopLoading()
         Self.open[vendor] = nil
         ProviderSettings.setSignedIn(vendor, true)
@@ -432,6 +536,88 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
 // MARK: - In-page scripts (run in an isolated content world on the vendor's origin)
 
 enum WebScripts {
+    /// Sign-in window, claude.ai only: same-origin fetch/XHR paths this page made, with ids and query values removed.
+    static let discover = #"""
+    (() => {
+      const red = p => p.split('/').map(x => /^[0-9a-f-]{16,}$|^\d{4,}$|^[A-Za-z]+_[A-Za-z0-9]{8,}$/i.test(x) ? '<id>' : x).join('/');
+      const paths = performance.getEntriesByType('resource')
+        .filter(e => e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest')
+        .map(e => { try { const u = new URL(e.name); return (u.origin === location.origin ? '' : u.origin) + red(u.pathname)
+          + (u.search ? '?' + [...u.searchParams.keys()].join('&') : ''); } catch (_) { return null; } })
+        .filter(Boolean);
+      performance.clearResourceTimings && paths.length > 200 && performance.clearResourceTimings();
+      return {paths: [...new Set(paths)], page: location.origin === 'https://claude.ai' ? red(location.pathname) : null};
+    })()
+    """#
+
+    /// Claude Duet promotional credit: claude.ai's own usage answer (the one its usage pages read), reduced to the
+    /// promotion's dollars, %, weekly reset and end. The organization comes from the page's own requests once.
+    static let duetPromo = #"""
+    try {
+      if (location.origin !== 'https://claude.ai') return {outcome: 'changed', detail: 'origin'};
+      const UUID = /^[0-9a-f-]{36}$/;
+      let org = UUID.test(org0 || '') ? org0 : null;
+      for (let i = 0; i < 60 && !org; i++) {
+        if (location.pathname.startsWith('/login')) return {outcome: 'signedOut'};
+        for (const e of performance.getEntriesByType('resource')) {
+          const m = /\/api\/organizations\/([0-9a-f-]{36})\//.exec(e.name); if (m) { org = m[1]; break; }
+        }
+        if (!org) await new Promise(r => setTimeout(r, 250));
+      }
+      if (!org) return {outcome: 'noOrg'};
+      const r = await fetch(`/api/organizations/${org}/usage`, {credentials: 'include', redirect: 'error', headers: {accept: 'application/json'}});
+      if (r.status === 401) return {outcome: 'signedOut', status: 401};
+      if ((r.status === 403 || r.status === 404) && org0) return {outcome: 'noOrg', detail: 'stale', status: r.status};
+      if (r.status === 403) return {outcome: 'signedOut', status: 403};
+      if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+      if (!r.ok) return {outcome: 'http', status: r.status};
+      const b = await r.json();
+      const N = v => typeof v === 'number' && isFinite(v) ? v : null;
+      const S = v => typeof v === 'string' && v.length <= 40 ? v : null;
+      const isPromo = o => o && typeof o === 'object' && N(o.limit_dollars) !== null && N(o.remaining_dollars) !== null && S(o.ends_at);
+      // Seen 2026-12-02 under the codename key "maple_sundial"; any other key with the same shape also counts.
+      let p = isPromo(b.maple_sundial) ? b.maple_sundial : Object.values(b || {}).find(isPromo) || null;
+      const promo = p ? {limit: N(p.limit_dollars), remaining: N(p.remaining_dollars), utilization: N(p.utilization),
+                         resetsAt: S(p.resets_at), endsAt: S(p.ends_at), started: p.started !== false} : null;
+      return {outcome: 'ok', data: {org, promo}};
+    } catch (e) { return {outcome: 'changed', detail: String(e && e.name || 'error').slice(0, 40)}; }
+    """#
+
+    /// `LimitBar --shape duet <path>`: the structure of one same-origin claude.ai API answer, for choosing what to
+    /// parse. Numbers and booleans as they are; strings only under label-like keys, otherwise just their length.
+    static let shape = #"""
+    try {
+      if (location.origin !== 'https://claude.ai') return {outcome: 'changed', detail: 'origin'};
+      if (typeof path !== 'string' || !/^\/api\/[\w\-\/.<>]*(\?[\w=&-]*)?$/.test(path)) return {outcome: 'changed', detail: 'path'};
+      let url = path;
+      if (url.includes('<org>')) {     // the organization the signed-in page itself uses (from its own requests)
+        let org = null;
+        for (let i = 0; i < 60 && !org; i++) {
+          for (const e of performance.getEntriesByType('resource')) {
+            const m = /\/api\/organizations\/([0-9a-f-]{36})\//.exec(e.name); if (m) { org = m[1]; break; }
+          }
+          if (!org) await new Promise(r => setTimeout(r, 250));
+        }
+        if (!org) return {outcome: location.pathname.startsWith('/login') ? 'signedOut' : 'noOrg'};
+        url = url.replace('<org>', org);
+      }
+      const r = await fetch(url, {credentials: 'include', redirect: 'error', headers: {accept: 'application/json'}});
+      if (r.status === 401 || r.status === 403) return {outcome: 'signedOut', status: r.status};
+      if (r.status === 429) return {outcome: 'rateLimited', status: 429};
+      if (!r.ok) return {outcome: 'http', status: r.status};
+      const KEEP = /(currency|unit|period|interval|status|type|kind|reset|expir|end|start|label|title|tier|plan|promo|credit|product|feature|source|bucket|window)/i;
+      const idish = k => /^[0-9a-f-]{16,}$/i.test(k);
+      const walk = (v, k, d) => {
+        if (d > 7) return '<deep>';
+        if (v === null || typeof v === 'number' || typeof v === 'boolean') return v;
+        if (typeof v === 'string') return KEEP.test(k) && v.length <= 60 && !v.includes('@') ? v : `<str:${v.length}>`;
+        if (Array.isArray(v)) return {_len: v.length, items: v.slice(0, 4).map(x => walk(x, k, d + 1))};
+        const o = {}; for (const [kk, vv] of Object.entries(v)) o[idish(kk) ? '<id>' : kk] = walk(vv, kk, d + 1); return o;
+      };
+      return {outcome: 'ok', data: {shape: walk(await r.json(), '', 0)}};
+    } catch (e) { return {outcome: 'changed', detail: String(e && e.name || 'error').slice(0, 40)}; }
+    """#
+
     /// muse.ai: the settings page's own Next.js server action `fetchSubscriptionAction`. Its ID changes on every
     /// deploy, so it is cached and rediscovered from the app's JavaScript chunks when muse.ai rejects it
     /// (approach from CodexBar's museai plugin, MIT).
@@ -565,13 +751,14 @@ struct DuetPromo: Codable, Equatable {
     var resetsAt: Date?           // next weekly refill
     var endsAt: Date?             // end of the promotion; nil = the published end
     var measuredAt: Date?
+    var utilization: Double? = nil   // claude.ai's own % (same as spent / total; preferred when present)
 
     /// Dec 31 2026 11:59 PM PT (PST, UTC−8) = 2027-01-01 07:59 UTC: retired from 08:00 UTC.
     static let defaultEnd = Date(timeIntervalSince1970: 1798790400)
 
     func window(now: Date) -> Window? {
         guard total.isFinite, left.isFinite, total > 0, left >= 0, left <= total else { return nil }
-        return Window(label: "Promo credit", short: "w", used: (total - left) / total * 100, resetsAt: resetsAt)
+        return Window(label: "Promo credit", short: "w", used: utilization ?? (total - left) / total * 100, resetsAt: resetsAt)
     }
     var valueText: String { String(format: "$%.2f left of $%.0f", left, total) }
     static func endText(_ d: Date) -> String {

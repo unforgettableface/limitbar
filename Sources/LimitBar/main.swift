@@ -41,7 +41,28 @@ if args.contains("--probe") {
         case .duet: break
         }
     }
-    if args.contains("--web"), ProviderSettings.enabled(.duet) { all[Vendor.duet.rawValue] = WebParse.duet(from: all[Vendor.claude.rawValue], promo: Store.duetPromo) }
+    if args.contains("--web"), ProviderSettings.enabled(.duet) {
+        var promo: DuetPromo? = nil, status: String? = "sign in to claude.ai under Providers to read it"
+        if ProviderSettings.signedIn(.duet) {           // one live read of the promotional credit (claude.ai session)
+            _ = NSApplication.shared
+            var env: Envelope?
+            let org = ProviderSettings.duetOrg
+            MainActor.assumeIsolated {
+                WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""],
+                               anchor: org == nil ? URL(string: "https://claude.ai/new") : nil, timeout: 45) { env = $0 }
+            }
+            while env == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+            if args.contains("--verbose"), let e = env {
+                FileHandle.standardError.write(Data("duet: \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
+            }
+            switch WebParse.duetPromo(env!) {
+            case .ok(let p): promo = p; status = p == nil ? "none on this account" : nil
+            case .signedOut, .staleOrg: status = "claude.ai session expired — sign in again under Providers"
+            case .failed(let m, _): status = "couldn't read — \(m)"
+            }
+        }
+        all[Vendor.duet.rawValue] = WebParse.duet(from: all[Vendor.claude.rawValue], promo: promo, promoStatus: status)
+    }
     print(String(decoding: (try? enc.encode(all)) ?? Data(), as: UTF8.self))
     exit(0)
 }
@@ -70,6 +91,48 @@ if let i = args.firstIndex(of: "--parse"), i + 2 < args.count, let v = Vendor(ra
     var out = (try? JSONSerialization.jsonObject(with: (try? enc.encode(snap)) ?? Data())) as? [String: Any] ?? [:]
     out["retryAfter"] = retry ?? NSNull()
     out["backoff"] = (1...4).map { Backoff.delay(failures: $0, retryAfter: retry) }
+    let d = (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    print(String(decoding: d, as: UTF8.self))
+    exit(0)
+}
+
+// `LimitBar --shape duet </api/...>`: one read of a same-origin claude.ai API path in Duet's own signed-in session,
+// printed as structure (numbers kept, most strings reduced to their length). Used once to pick the promo-credit source.
+if let i = args.firstIndex(of: "--shape"), i + 2 < args.count, args[i + 1] == "duet" {
+    _ = NSApplication.shared
+    var env: Envelope?
+    MainActor.assumeIsolated { WebFetcher.run(.duet, script: WebScripts.shape, args: ["path": args[i + 2]],
+                                                anchor: URL(string: "https://claude.ai/new"), timeout: 45) { env = $0 } }
+    while env == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    let e = env!
+    FileHandle.standardError.write(Data("duet: \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
+    let d = (try? JSONSerialization.data(withJSONObject: e.data, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    print(String(decoding: d, as: UTF8.self))
+    exit(e.outcome == "ok" ? 0 : 1)
+}
+
+// `LimitBar --parse-duet-promo <envelope.json> [--claude <snapshot.json>] [--now <unix>]`: the claude.ai promo answer
+// (what WebScripts.duetPromo returns) → the Duet row. Pure; tests/web.sh.
+if let i = args.firstIndex(of: "--parse-duet-promo"), i + 1 < args.count {
+    let now = args.firstIndex(of: "--now").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil }
+        .map { Date(timeIntervalSince1970: $0) } ?? Date()
+    let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+    let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
+    let raw = (try? Data(contentsOf: URL(fileURLWithPath: args[i + 1]))) ?? Data()
+    let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
+    let claude = args.firstIndex(of: "--claude").flatMap { j in j + 1 < args.count ? args[j + 1] : nil }
+        .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? dec.decode(Snapshot.self, from: $0) }
+    var promo: DuetPromo? = nil, status: String? = nil, read = "ok"
+    switch WebParse.duetPromo(obj.map(Envelope.init) ?? .failure("changed"), now: now) {
+    case .ok(let p): promo = p; if p == nil { status = "none on this account"; read = "none" }
+    case .signedOut: status = "claude.ai session expired — sign in again under Providers"; read = "signedOut"
+    case .staleOrg: read = "staleOrg"
+    case .failed(let m, _): status = "couldn't read — \(m)"; read = "failed"
+    }
+    let snap = WebParse.duet(from: claude, promo: promo, promoStatus: status, now: now)
+    var out = (try? JSONSerialization.jsonObject(with: (try? enc.encode(snap)) ?? Data())) as? [String: Any] ?? [:]
+    out["read"] = read
+    out["promo"] = promo.flatMap { try? JSONSerialization.jsonObject(with: (try? enc.encode($0)) ?? Data()) } ?? NSNull()
     let d = (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data()
     print(String(decoding: d, as: UTF8.self))
     exit(0)
