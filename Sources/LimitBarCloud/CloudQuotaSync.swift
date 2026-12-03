@@ -1,0 +1,138 @@
+import CloudKit
+import Foundation
+import LimitBarKit
+
+/// User-facing reasons CloudKit sync is not working, from CKError codes.
+public enum CloudSyncIssue: Equatable, Sendable, CustomStringConvertible {
+    case noAccount, restricted, temporarilyUnavailable, quotaExceeded, network, rateLimited(TimeInterval?),
+         notAuthenticated, other(String)
+
+    public init(_ error: Error) {
+        guard let ck = error as? CKError else { self = .other(String(describing: error)); return }
+        switch ck.code {
+        case .notAuthenticated: self = .notAuthenticated
+        case .networkUnavailable, .networkFailure: self = .network
+        case .quotaExceeded: self = .quotaExceeded
+        case .requestRateLimited, .zoneBusy, .serviceUnavailable: self = .rateLimited(ck.retryAfterSeconds)
+        default: self = .other("CloudKit error \(ck.code.rawValue)")
+        }
+    }
+    public init(accountStatus: CKAccountStatus) {
+        switch accountStatus {
+        case .noAccount: self = .noAccount
+        case .restricted: self = .restricted
+        case .temporarilyUnavailable: self = .temporarilyUnavailable
+        default: self = .other("iCloud account status unknown")
+        }
+    }
+    public var description: String {
+        switch self {
+        case .noAccount: return "Not signed in to iCloud"
+        case .restricted: return "iCloud is restricted on this device"
+        case .temporarilyUnavailable: return "iCloud is temporarily unavailable"
+        case .quotaExceeded: return "iCloud storage is full"
+        case .network: return "No network connection"
+        case .rateLimited: return "iCloud asked to wait — will retry"
+        case .notAuthenticated: return "Not signed in to iCloud"
+        case .other(let s): return s
+        }
+    }
+    public var retryAfter: TimeInterval? { if case .rateLimited(let t) = self { return t ?? 60 } else { return nil } }
+}
+
+/// Thin async wrapper over the user's private CloudKit database. Used by the Mac publisher (write) and the
+/// iPhone app (read). Requires the iCloud/CloudKit entitlement for `containerID` — never call it from the
+/// ad-hoc signed menu-bar app.
+public final class CloudQuotaSync: @unchecked Sendable {
+    public let container: CKContainer
+    private var db: CKDatabase { container.privateCloudDatabase }
+    private var zoneReady = false
+
+    public init(containerID: String) { container = CKContainer(identifier: containerID) }
+
+    public func accountIssue() async -> CloudSyncIssue? {
+        do {
+            let s = try await container.accountStatus()
+            return s == .available ? nil : CloudSyncIssue(accountStatus: s)
+        } catch { return CloudSyncIssue(error) }
+    }
+
+    public func ensureZone() async throws {
+        if zoneReady { return }
+        _ = try await db.modifyRecordZones(saving: [CKRecordZone(zoneID: CloudQuotaRecord.zoneID)], deleting: [])
+        zoneReady = true
+    }
+
+    // MARK: publish (Mac)
+
+    /// Saves the envelope as this Mac's record. Last writer wins (one record per Mac, one writer per record).
+    public func publish(_ e: QuotaEnvelope) async throws {
+        try await ensureZone()
+        let record = try await currentRecord(for: e)
+        _ = try await db.modifyRecords(saving: [record], deleting: [], savePolicy: .changedKeys, atomically: true)
+    }
+
+    /// The server's copy of this Mac's record filled with `e` (keeps its change tag), or a new record.
+    private func currentRecord(for e: QuotaEnvelope) async throws -> CKRecord {
+        do {
+            let existing = try await db.record(for: CloudQuotaRecord.recordID(sourceID: e.source.id))
+            try CloudQuotaRecord.fill(existing, with: e)
+            return existing
+        } catch let err as CKError where err.code == .unknownItem {
+            return try CloudQuotaRecord.makeRecord(e)
+        } catch let err as CKError where err.code == .zoneNotFound {
+            zoneReady = false
+            try await ensureZone()
+            return try CloudQuotaRecord.makeRecord(e)
+        }
+    }
+
+    // MARK: subscribe / fetch (iPhone)
+
+    /// A silent-push subscription on the private database, so a Mac publish wakes the phone (best effort:
+    /// iOS throttles silent pushes; foreground and background-refresh fetches cover the rest).
+    public func ensureSubscription() async throws {
+        let sub = CKDatabaseSubscription(subscriptionID: CloudQuotaRecord.subscriptionID)
+        let info = CKSubscription.NotificationInfo()
+        info.shouldSendContentAvailable = true
+        sub.notificationInfo = info
+        _ = try await db.modifySubscriptions(saving: [sub], deleting: [])
+    }
+
+    public struct FetchResult: Sendable {
+        public var envelopes: [QuotaEnvelope]
+        public var rejected: [String]          // records that failed validation (e.g. newer format), reasons only
+        public var newToken: Data?
+    }
+
+    /// Changes in the quota zone since `token` (nil = everything). A token the server no longer accepts is
+    /// dropped and the zone is read in full.
+    public func fetchChanges(since token: Data?) async throws -> FetchResult {
+        let prior = token.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0) }
+        do {
+            return try await fetch(prior)
+        } catch let err as CKError where err.code == .changeTokenExpired {
+            return try await fetch(nil)
+        } catch let err as CKError where err.code == .zoneNotFound {
+            return FetchResult(envelopes: [], rejected: [], newToken: nil)     // no Mac has published yet
+        }
+    }
+
+    private func fetch(_ token: CKServerChangeToken?) async throws -> FetchResult {
+        var envelopes: [QuotaEnvelope] = [], rejected: [String] = []
+        var current = token
+        var more = true
+        while more {
+            let r = try await db.recordZoneChanges(inZoneWith: CloudQuotaRecord.zoneID, since: current)
+            for (_, result) in r.modificationResultsByID {
+                guard case .success(let mod) = result else { continue }
+                do { envelopes.append(try CloudQuotaRecord.envelope(from: mod.record)) }
+                catch { rejected.append(String(describing: error)) }
+            }
+            current = r.changeToken
+            more = r.moreComing
+        }
+        let data = current.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
+        return FetchResult(envelopes: envelopes, rejected: rejected, newToken: data)
+    }
+}
