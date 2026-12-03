@@ -39,7 +39,8 @@ final class Store: ObservableObject {
     private func duetSnap() -> Snapshot {
         var st = promoStatus
         if st == nil, !ProviderSettings.signedIn(.duet) { st = "sign in to claude.ai under Providers to read it" }
-        return WebParse.duet(from: snaps[.claude], promo: Store.duetPromo, promoStatus: st)
+        let c = snaps[.claude].flatMap { $0.state == .disabled ? nil : $0 }   // Duet's source even when Claude's row is off
+        return WebParse.duet(from: c, promo: Store.duetPromo, promoStatus: st)
     }
 
     private func pollPromo(force: Bool) {
@@ -175,7 +176,9 @@ final class Store: ObservableObject {
     }
 
     private func shouldPoll(_ v: Vendor, force: Bool, olderThan: TimeInterval?) -> Bool {
-        if busy.contains(v) || !ProviderSettings.enabled(v) { return false }
+        // Claude is read for Duet too (same plan pool), even with Claude's own row switched off.
+        let wanted = ProviderSettings.enabled(v) || (v == .claude && ProviderSettings.enabled(.duet))
+        if busy.contains(v) || !wanted { return false }
         let last = lastPoll[v] ?? .distantPast
         let age = Date().timeIntervalSince(last)
         if v.kind == .web {
@@ -346,7 +349,7 @@ final class Store: ObservableObject {
         }
         }
         // Re-derive Duet so a cached promo window never outlives the promotion.
-        if ProviderSettings.enabled(.duet), let c = snaps[.claude] { snaps[.duet] = WebParse.duet(from: c, promo: Store.duetPromo) }
+        if ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() }
     }
 
     private func saveCache() {

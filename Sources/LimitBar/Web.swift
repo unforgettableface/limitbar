@@ -241,6 +241,17 @@ enum WebParse {
 
     /// Claude Duet has no allowance of its own: it is Claude's plan pool, labelled as such.
     static func duet(from claude: Snapshot?, promo: DuetPromo? = nil, promoStatus: String? = nil, now: Date = Date()) -> Snapshot {
+        let end0 = promo?.endsAt ?? DuetPromo.defaultEnd
+        if claude == nil, now < end0, let p = promo, let w = p.window(now: now) {
+            // Claude's plan not read yet: the promo credit stands on its own.
+            var s = Snapshot(vendor: .duet, bar: w, windows: [w], measuredAt: p.measuredAt)
+            s.sharedWith = .claude
+            s.extras = [Extra(label: "Promotional credit", value: p.valueText, used: nil,
+                              footnote: "Weekly until \(DuetPromo.endText(end0)) · used before plan limits")]
+            s.notes = ["Promotional credit is used first, then the Claude plan's shared limits (not read yet)"]
+            if let st = promoStatus { s.error = st }
+            return s
+        }
         guard let c = claude else { return .status(.duet, .failed, "waiting for Claude") }
         var s = c
         s.vendor = .duet
