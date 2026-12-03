@@ -9,14 +9,14 @@ VERSION="$(cat VERSION)"
 
 if [[ "${2:-}" == "--universal" ]]; then
   # One arch at a time, then lipo: SwiftPM's multi-arch (xcbuild) path rejects the Swift 5 language mode.
-  for a in arm64 x86_64; do swift build -c release --arch "$a"; done
+  for a in arm64 x86_64; do swift build -c release --product LimitBar --arch "$a"; done
   BIN="$(mktemp -d)/LimitBar"
   lipo -create -output "$BIN" \
     "$(swift build -c release --arch arm64 --show-bin-path)/LimitBar" \
     "$(swift build -c release --arch x86_64 --show-bin-path)/LimitBar"
   lipo -info "$BIN"
 else
-  swift build -c release
+  swift build -c release --product LimitBar   # only the menu bar app: never the CloudKit companion targets
   BIN="$(swift build -c release --show-bin-path)/LimitBar"
 fi
 

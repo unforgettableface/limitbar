@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Foundation
+import LimitBarKit
 
 let args = CommandLine.arguments
 
@@ -64,6 +65,24 @@ if args.contains("--probe") {
         all[Vendor.duet.rawValue] = WebParse.duet(from: all[Vendor.claude.rawValue], promo: promo, promoStatus: status)
     }
     print(String(decoding: (try? enc.encode(all)) ?? Data(), as: UTF8.self))
+    exit(0)
+}
+
+// `LimitBar --export-envelope <state.json> [<state-web.json> …] [--now <unix>]`: the iPhone companion envelope
+// (LimitBarKit contract) built from cache files, for tests/companion.sh. Reads only the given files; writes nothing.
+if let i = args.firstIndex(of: "--export-envelope") {
+    let now = args.firstIndex(of: "--now").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil }
+        .map { Date(timeIntervalSince1970: $0) } ?? Date()
+    let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+    var snaps: [Vendor: Snapshot] = [:]
+    for path in args[(i + 1)...].prefix(while: { !$0.hasPrefix("--") }) {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let m = try? dec.decode([String: Snapshot].self, from: d) else { continue }
+        for (k, s) in m { if let v = Vendor(rawValue: k) { snaps[v] = s } }
+    }
+    let e = CompanionExport.envelope(snaps, source: SourceDevice(id: "00000000-0000-0000-0000-000000000000", name: "Test Mac"),
+                                     now: now, origin: .fixture)
+    print(String(decoding: (try? QuotaCodec.encode(e)) ?? Data(), as: UTF8.self))
     exit(0)
 }
 

@@ -169,6 +169,7 @@ final class Store: ObservableObject {
     /// Called by the timer (every 30 s, cheap checks only), on wake, on hover and from the panel.
     func refresh(force: Bool = false, olderThan: TimeInterval? = nil) {
         guard !asleep else { return }
+        CompanionExport.publish(snaps)          // heartbeat: re-written at most every 10 min when unchanged
         for v in Vendor.allCases where v.kind != .shared && shouldPoll(v, force: force, olderThan: olderThan) {
             schedule(v, force: force)
         }
@@ -360,5 +361,6 @@ final class Store: ObservableObject {
         let web = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind != .cli }.map { ($0.key.rawValue, $0.value) })
         if let d = try? enc.encode(cli) { Paths.write(d, to: cacheFile) }
         if let d = try? enc.encode(web) { Paths.write(d, to: webCacheFile) }
+        CompanionExport.publish(snaps)          // iPhone companion outbox (no-op when unchanged)
     }
 }
