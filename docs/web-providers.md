@@ -57,6 +57,20 @@ So Duet is shown as its own row that mirrors the Claude snapshot and is labelled
 counted as an extra allowance. `claude -p /usage` on this Mac (19:25 ET) gave: session 5 % (resets Dec 3 12:09 AM ET),
 week 18 % (resets Dec 4 5:59 PM ET); no Duet-specific line and no preview-reset count in that output.
 
+### Promotional credit (added 2026-12-02 21:00 ET)
+
+Select US accounts get **$500 of Duet promotional credit each week until Dec 31 2026 11:59 PM PT**. It is used
+before the plan's limits (account screenshot from the user, Dec 2: "$137.29 left of $500 · Resets Fri 6 PM", 73 %).
+LimitBar models it as `DuetPromo` (dollars left, weekly total, weekly reset, end): while active it becomes Duet's
+headline window ("Promo credit", % = spent / total, since the total is verified) and the plan's shared windows follow.
+From 2027-01-01 08:00 UTC it is dropped automatically, also from the cache, and Duet goes back to the shared-pool row.
+
+**Source: none verified yet.** `claude -p /usage` (2.1.333) does not report it; claude.ai Settings is off-limits to the
+browser agent and the Claude desktop app hosting this session cannot be captured. No endpoint is assumed. Until a source
+is approved, Duet shows "Weekly promotional credit until Dec 31: not readable yet". The reader takes a normalized
+`~/Library/Caches/limitbar/duet-promo.json` (`left`, `total`, `resetsAt`, optional `endsAt`, `measuredAt`), which
+nothing writes yet; `tests/web.sh` covers active, last second, retired, missing and invalid cases.
+
 ## Implementation
 
 - `Vendor` gains `muse`, `devin` (kind `.web`) and `duet` (kind `.shared`). The four CLI integrations are unchanged
@@ -116,3 +130,7 @@ week 18 % (resets Dec 4 5:59 PM ET); no Duet-specific line and no preview-reset 
 
 `provider.<id>.enabled`, `provider.<id>.bar`, `provider.<id>.signedIn`, `provider.<id>.store` (data-store UUID),
 `provider.muse.actionID`, optional `provider.devin.org` (`org_…`, for accounts with several organizations).
+
+### Display
+
+Reset times use 12-hour clock ("resets 6:00 PM", "resets Fri 6:00 PM"); date-only resets stay dates.

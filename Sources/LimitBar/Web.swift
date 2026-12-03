@@ -197,7 +197,7 @@ enum WebParse {
     }
 
     /// Claude Duet has no allowance of its own: it is Claude's plan pool, labelled as such.
-    static func duet(from claude: Snapshot?) -> Snapshot {
+    static func duet(from claude: Snapshot?, promo: DuetPromo? = nil, now: Date = Date()) -> Snapshot {
         guard let c = claude else { return .status(.duet, .failed, "waiting for Claude") }
         var s = c
         s.vendor = .duet
@@ -205,6 +205,20 @@ enum WebParse {
         if c.state == .missing { s.error = "Read through Claude Code, which isn't installed" }
         s.plan = c.plan                      // the product line already says "Claude plan (shared)"
         s.notes = ["Same 5-hour and weekly limits as Claude chat and Claude Code — not an extra allowance"]
+        // Promotional credit: its own window, used before the plan's limits, gone for good after its end.
+        let end = promo?.endsAt ?? DuetPromo.defaultEnd
+        guard now < end else { return s }
+        if let p = promo, let w = p.window(now: now) {
+            s.bar = w
+            s.windows = [w] + c.windows
+            s.extras = [Extra(label: "Promotional credit", value: p.valueText, used: nil,
+                              footnote: "Weekly until \(DuetPromo.endText(end)) · used before plan limits")]
+            if s.state != .ok, c.windows.isEmpty { s.state = .ok; s.error = "Claude plan limits not read" }
+            s.measuredAt = p.measuredAt
+            s.notes = ["Promotional credit is used first, then the Claude plan's shared limits"]
+        } else {
+            s.notes.append("Weekly promotional credit until \(DuetPromo.endText(end)): not readable yet")
+        }
         return s
     }
 
@@ -541,4 +555,28 @@ enum WebScripts {
       return {outcome: 'changed', detail: 'quota endpoint not found'};
     } catch (e) { return {outcome: 'network'}; }
     """#
+}
+
+/// Claude Duet's weekly promotional credit ($500/week for select accounts until Dec 31 2026 11:59 PM PT).
+/// A dollar balance with its own verified total, so a percentage is allowed. Retires itself at `endsAt`.
+struct DuetPromo: Codable, Equatable {
+    var left: Double              // dollars left this week
+    var total: Double             // dollars granted this week
+    var resetsAt: Date?           // next weekly refill
+    var endsAt: Date?             // end of the promotion; nil = the published end
+    var measuredAt: Date?
+
+    /// Dec 31 2026 11:59 PM PT (PST, UTC−8) = 2027-01-01 07:59 UTC: retired from 08:00 UTC.
+    static let defaultEnd = Date(timeIntervalSince1970: 1798790400)
+
+    func window(now: Date) -> Window? {
+        guard total.isFinite, left.isFinite, total > 0, left >= 0, left <= total else { return nil }
+        return Window(label: "Promo credit", short: "w", used: (total - left) / total * 100, resetsAt: resetsAt)
+    }
+    var valueText: String { String(format: "$%.2f left of $%.0f", left, total) }
+    static func endText(_ d: Date) -> String {
+        let f = DateFormatter(); f.dateFormat = "MMM d"
+        f.timeZone = TimeZone(identifier: "America/Los_Angeles")
+        return f.string(from: d.addingTimeInterval(-1))
+    }
 }

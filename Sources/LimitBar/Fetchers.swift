@@ -254,7 +254,7 @@ enum Fetch {
     }
 
     static func relativeDay(_ d: Date) -> String {
-        let f = DateFormatter(); f.dateFormat = "HH:mm"
+        let f = DateFormatter(); f.dateFormat = "h:mm a"
         let cal = Calendar.current
         if cal.isDateInToday(d) { return "today " + f.string(from: d) }
         if cal.isDateInTomorrow(d) { return "tomorrow " + f.string(from: d) }

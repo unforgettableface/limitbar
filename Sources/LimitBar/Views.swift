@@ -519,7 +519,7 @@ private struct MeterRow: View {
             f.dateFormat = "EEE d MMM"
             return "resets " + f.string(from: r)
         }
-        f.dateFormat = Calendar.current.isDateInToday(r) ? "HH:mm" : "EEE HH:mm"
+        f.dateFormat = Calendar.current.isDateInToday(r) ? "h:mm a" : "EEE h:mm a"
         return kind + (vendor == .grok ? "ends " : "resets ") + f.string(from: r)
     }
 }

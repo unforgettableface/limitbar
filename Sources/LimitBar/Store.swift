@@ -29,6 +29,12 @@ final class Store: ObservableObject {
     private var cacheFile: String { "\(Paths.cache)/state.json" }
     /// Muse, Devin and Claude Duet are cached apart, so state.json stays readable by upstream LimitBar (rollback).
     private var webCacheFile: String { "\(Paths.cache)/state-web.json" }
+    /// Last normalized Duet promotional-credit reading (dollars, reset, end); nil until a verified source fills it.
+    static var duetPromo: DuetPromo? {
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return (try? Data(contentsOf: URL(fileURLWithPath: "\(Paths.cache)/duet-promo.json")))
+            .flatMap { try? dec.decode(DuetPromo.self, from: $0) }
+    }
     private let home = CLI.home
 
     /// Slow safety net per source even when nothing moved (another machine may spend the same quota).
@@ -56,7 +62,7 @@ final class Store: ObservableObject {
     func settingsChanged(_ v: Vendor) {
         if ProviderSettings.enabled(v) {
             if snaps[v]?.state == .disabled { snaps[v] = nil }
-            if v == .duet { snaps[.duet] = WebParse.duet(from: snaps[.claude]) } else { refreshOne(v) }
+            if v == .duet { snaps[.duet] = WebParse.duet(from: snaps[.claude], promo: Store.duetPromo) } else { refreshOne(v) }
         } else {
             snaps[v] = .status(v, .disabled)
         }
@@ -236,7 +242,7 @@ final class Store: ObservableObject {
         // "Expired" only after a good reading (kept in the cache across launches); closing the sign-in window
         // without signing in stays plain "signed out".
         snaps[v] = Store.merge(old: snaps[v], new: s, hadSession: false)
-        if v == .claude, ProviderSettings.enabled(.duet) { snaps[.duet] = WebParse.duet(from: snaps[.claude]) }
+        if v == .claude, ProviderSettings.enabled(.duet) { snaps[.duet] = WebParse.duet(from: snaps[.claude], promo: Store.duetPromo) }
         saveCache()
     }
 
@@ -275,6 +281,8 @@ final class Store: ObservableObject {
             }
         }
         }
+        // Re-derive Duet so a cached promo window never outlives the promotion.
+        if ProviderSettings.enabled(.duet), let c = snaps[.claude] { snaps[.duet] = WebParse.duet(from: c, promo: Store.duetPromo) }
     }
 
     private func saveCache() {

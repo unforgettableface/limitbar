@@ -41,12 +41,12 @@ if args.contains("--probe") {
         case .duet: break
         }
     }
-    if args.contains("--web"), ProviderSettings.enabled(.duet) { all[Vendor.duet.rawValue] = WebParse.duet(from: all[Vendor.claude.rawValue]) }
+    if args.contains("--web"), ProviderSettings.enabled(.duet) { all[Vendor.duet.rawValue] = WebParse.duet(from: all[Vendor.claude.rawValue], promo: Store.duetPromo) }
     print(String(decoding: (try? enc.encode(all)) ?? Data(), as: UTF8.self))
     exit(0)
 }
 
-// `LimitBar --parse <muse|devin|duet> <file.json> [--prev <snapshot.json>] [--now <unix>]`: the pure part of a web
+// `LimitBar --parse <muse|devin|duet> <file.json> [--prev <snapshot.json>] [--promo <duet-promo.json>] [--now <unix>]`: the pure part of a web
 // provider read, for tests/web.sh. <file.json> is what the in-page script returns (for duet: a Claude snapshot).
 // Prints the snapshot limitbar would keep and the wait before the next try. Reads only the given files.
 if let i = args.firstIndex(of: "--parse"), i + 2 < args.count, let v = Vendor(rawValue: args[i + 1]), v.kind != .cli {
@@ -59,7 +59,9 @@ if let i = args.firstIndex(of: "--parse"), i + 2 < args.count, let v = Vendor(ra
         .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? dec.decode(Snapshot.self, from: $0) }
     var snap: Snapshot, retry: TimeInterval? = nil
     if v == .duet {
-        snap = WebParse.duet(from: try? dec.decode(Snapshot.self, from: raw))
+        let promo = args.firstIndex(of: "--promo").flatMap { j in j + 1 < args.count ? args[j + 1] : nil }
+            .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? dec.decode(DuetPromo.self, from: $0) }
+        snap = WebParse.duet(from: try? dec.decode(Snapshot.self, from: raw), promo: promo, now: now)
     } else {
         let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
         (snap, retry) = WebParse.snapshot(v, obj.map(Envelope.init) ?? .failure("changed"), now: now)

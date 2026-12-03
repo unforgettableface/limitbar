@@ -13,7 +13,7 @@ fail=0
 check() {
   local v="$1" fx="$2" expr="$3" what="$4"; shift 4
   local out
-  out="$("$BIN" --parse "$v" "$F/$fx" --now "$NOW" "$@")"
+  out="$("$BIN" --parse "$v" "$F/$fx" "$@" --now "$NOW")"  # a test's own --now comes first and wins
   if /usr/bin/python3 -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if ($expr) else 1)" "$out"; then
     echo "ok   $v/$fx: $what"
   else
@@ -58,6 +58,14 @@ check devin devin-ratelimited-noheader.json "d['retryAfter']==3600" "429 without
 
 # --- Claude Duet: Claude's pool, labelled shared ---
 check duet claude-ok.json "d['vendor']=='duet' and d['sharedWith']=='claude' and d['bar']['used']==10 and d['plan']=='Pro' and 'not an extra allowance' in d['notes'][0]" "mirrors Claude, labelled shared"
+END=1798790400   # 2027-01-01 08:00 UTC = just after Dec 31 2026 11:59 PM PT
+check duet claude-ok.json "d['bar']['label']=='Promo credit' and 72 < d['bar']['used'] < 73 and [w['label'] for w in $W][0]=='Promo credit' and len($W)>1" "promo credit is the Duet headline, plan limits listed after" --promo "$F/duet-promo.json"
+check duet claude-ok.json "d['extras'][0]['value']=='\$137.29 left of \$500' and 'Dec 31' in d['extras'][0]['footnote'] and d['bar']['resetsAt']=='2026-12-04T23:00:00Z'" "promo balance, weekly reset, end date" --promo "$F/duet-promo.json"
+check duet claude-ok.json "d['bar']['label']=='Promo credit'" "still shown at Dec 31 11:59:59 PM PT" --promo "$F/duet-promo.json" --now $((END-1))
+check duet claude-ok.json "d['bar']['label']!='Promo credit' and 'extras' not in d and not any('romotional' in n for n in d['notes'])" "retired automatically on Jan 1" --promo "$F/duet-promo.json" --now $END
+check duet claude-ok.json "'extras' not in d and any('not readable yet' in n for n in d['notes'])" "no promo source: says so, invents nothing"
+check duet claude-ok.json "not any('romotional' in n for n in d['notes'])" "no promo source after the end: nothing shown" --now $END
+check duet claude-ok.json "'extras' not in d and d['bar']['label']!='Promo credit'" "balance above total is rejected" --promo "$F/duet-promo-invalid.json"
 check duet claude-signedout.json "d['state']=='signedOut' and $W==[]" "Claude signed out → Duet unavailable"
 
 # --- no secret-looking strings can come out of a fixture run ---
