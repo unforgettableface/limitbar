@@ -4,7 +4,8 @@ import Foundation
 
 let args = CommandLine.arguments
 
-// `LimitBar --probe` asks every CLI once and prints what limitbar would show, as JSON:
+// `LimitBar --probe [--web]` asks every CLI once and prints what limitbar would show, as JSON
+// (with --web also Muse, Devin and Claude Duet):
 // state (ok / missing / untrusted / signedOut / failed), plan, windows. Nothing else of the account.
 if args.contains("--probe") {
     let enc = JSONEncoder()
@@ -23,9 +24,52 @@ if args.contains("--probe") {
         case .gemini: all[v.rawValue] = Fetch.gemini()
         case .codex: all[v.rawValue] = Fetch.codexFromServer()
         case .grok: all[v.rawValue] = Fetch.grok()
+        case .muse, .devin:
+            // Web providers only with `--probe --web` (the plain probe stays the four CLIs, as upstream):
+            // only when turned on and signed in here; one hidden fetch each, ≤ 30 s.
+            guard args.contains("--web") else { continue }
+            guard ProviderSettings.enabled(v) else { all[v.rawValue] = .status(v, .disabled); continue }
+            guard ProviderSettings.signedIn(v) else { all[v.rawValue] = .status(v, .signedOut); continue }
+            _ = NSApplication.shared
+            var env: Envelope?
+            MainActor.assumeIsolated { WebFetcher.run(v) { env = $0 } }
+            while env == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+            if args.contains("--verbose"), let e = env {      // outcome only: never the data, never a header
+                FileHandle.standardError.write(Data("\(v.rawValue): \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
+            }
+            all[v.rawValue] = WebParse.snapshot(v, env!).0
+        case .duet: break
         }
     }
+    if args.contains("--web"), ProviderSettings.enabled(.duet) { all[Vendor.duet.rawValue] = WebParse.duet(from: all[Vendor.claude.rawValue]) }
     print(String(decoding: (try? enc.encode(all)) ?? Data(), as: UTF8.self))
+    exit(0)
+}
+
+// `LimitBar --parse <muse|devin|duet> <file.json> [--prev <snapshot.json>] [--now <unix>]`: the pure part of a web
+// provider read, for tests/web.sh. <file.json> is what the in-page script returns (for duet: a Claude snapshot).
+// Prints the snapshot limitbar would keep and the wait before the next try. Reads only the given files.
+if let i = args.firstIndex(of: "--parse"), i + 2 < args.count, let v = Vendor(rawValue: args[i + 1]), v.kind != .cli {
+    let now = args.firstIndex(of: "--now").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil }
+        .map { Date(timeIntervalSince1970: $0) } ?? Date()
+    let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+    let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
+    let raw = (try? Data(contentsOf: URL(fileURLWithPath: args[i + 2]))) ?? Data()
+    let prev = args.firstIndex(of: "--prev").flatMap { j in j + 1 < args.count ? args[j + 1] : nil }
+        .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? dec.decode(Snapshot.self, from: $0) }
+    var snap: Snapshot, retry: TimeInterval? = nil
+    if v == .duet {
+        snap = WebParse.duet(from: try? dec.decode(Snapshot.self, from: raw))
+    } else {
+        let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
+        (snap, retry) = WebParse.snapshot(v, obj.map(Envelope.init) ?? .failure("changed"), now: now)
+        snap = Store.merge(old: prev, new: snap, hadSession: prev != nil)
+    }
+    var out = (try? JSONSerialization.jsonObject(with: (try? enc.encode(snap)) ?? Data())) as? [String: Any] ?? [:]
+    out["retryAfter"] = retry ?? NSNull()
+    out["backoff"] = (1...4).map { Backoff.delay(failures: $0, retryAfter: retry) }
+    let d = (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    print(String(decoding: d, as: UTF8.self))
     exit(0)
 }
 
@@ -89,7 +133,7 @@ if args.contains("--statusline") {
 // offscreen from the cached limits and the real usage logs, for checking layout without the menu bar.
 if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {
     let ui = PanelState()
-    ui.page = args.contains("limits") ? .limits : .usage
+    ui.page = args.contains("limits") ? .limits : args.contains("providers") ? .providers : .usage
     ui.range = args.contains("today") ? .today : .week
     if let j = args.firstIndex(of: "--max-height"), j + 1 < args.count, let h = Double(args[j + 1]) { ui.maxHeight = h; ui.scrolls = true }
     let usage = UsageStore()

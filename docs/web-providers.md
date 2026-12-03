@@ -1,7 +1,7 @@
 # Web providers: Muse (muse.ai), Devin, Claude Duet
 
-Status as of 2026-12-02 19:40 ET. Base: upstream `dancik/limitbar` `f6c087f` (verified with `git ls-remote`).
-Branch: `feature/web-providers-muse-devin-duet`. Nothing below is implemented yet; this records what was verified.
+Base: upstream `dancik/limitbar` `f6c087f` (verified with `git ls-remote`). Branch: `feature/web-providers-muse-devin-duet`.
+Research verified 2026-12-02 19:40 ET; implementation in `Sources/LimitBar/Web.swift` (see "Implementation" below).
 
 ## Summary
 
@@ -56,3 +56,63 @@ limit resets (Pro 3, Max/Ultra 1; unused ones expire 2026-12-15).
 So Duet is shown as its own row that mirrors the Claude snapshot and is labelled "shared with Claude plan" — never
 counted as an extra allowance. `claude -p /usage` on this Mac (19:25 ET) gave: session 5 % (resets Dec 3 12:09 AM ET),
 week 18 % (resets Dec 4 5:59 PM ET); no Duet-specific line and no preview-reset count in that output.
+
+## Implementation
+
+- `Vendor` gains `muse`, `devin` (kind `.web`) and `duet` (kind `.shared`). The four CLI integrations are unchanged
+  apart from exhaustive `switch` additions.
+- New states: `expired` (a web session that worked and is now rejected) and `disabled` (turned off).
+- `Window.resetDateOnly` marks a reset known only to the day; the panel then prints a date, never a time.
+- `Snapshot.extras` holds balances outside quota windows (muse.ai additional tokens; Devin overage dollars). A
+  percentage is shown only when the vendor gives both balance and total (muse.ai does; Devin's dollars do not).
+- `Snapshot.sharedWith` marks Claude Duet as Claude's pool. Duet is derived from each Claude reading; it costs no
+  request of its own and is off in the menu bar by default so the Claude digit is not repeated.
+
+### Authentication
+
+- Each web provider has its own persistent `WKWebsiteDataStore(forIdentifier:)` (system-managed by WebKit under
+  `~/Library/WebKit/io.github.dancik.limitbar/`). The user signs in once in a LimitBar window (Providers → Sign in…).
+  Sign out deletes that whole store.
+- Nothing is imported from Chrome/Safari, the Devin desktop app or any keychain item. LimitBar's own code never sees a
+  cookie or token: the usage request runs as JavaScript in an isolated content world on the vendor's origin and
+  returns only whitelisted numbers and short labels (`Envelope`). Raw responses are not stored or logged.
+- Credentialed requests go only to `https://muse.ai` / `https://app.devin.ai`; the Devin request uses
+  `redirect: 'error'`, the hidden view refuses any navigation off the origin (treated as signed out).
+- The sign-in window allows https only. Popup sign-ins (`window.open`) load in the same view. It sets a Safari product
+  token in the user agent because some identity providers refuse embedded views without one; Google sign-in may still
+  refuse an embedded WebKit view — use email/Apple/GitHub sign-in in that case.
+
+### Fetching
+
+- One hidden `WKWebView` per fetch, torn down after ≤ 30 s. No browser runs between fetches.
+- Interval 30 min; hover refresh only if older than 10 min; never more than once per 2 min, Refresh included.
+- Failures back off 5, 10, 20 … min up to 6 h; HTTP 429 honours `Retry-After` (default 1 h).
+- An expired session is not retried until the user signs in again.
+- muse.ai's action ID (a public build hash) is cached in UserDefaults and rediscovered when muse.ai rejects it.
+- Signed out, muse.ai answers 200 with its public landing page; the script recognises it (`landing-hero-login` /
+  `hatch.login` markers seen 2026-12-02) and reports signed out instead of "changed".
+
+### Cache
+
+- `~/Library/Caches/limitbar/state.json` keeps only the four CLI vendors, in a shape upstream 1.1.0 can still read
+  (rollback stays clean). Muse/Devin/Duet go to `state-web.json`. Both hold normalized percentages, reset times, plan
+  names and balance labels only.
+
+### CLI
+
+- `LimitBar --probe` is unchanged (four CLIs). `LimitBar --probe --web [--verbose]` adds Muse, Devin and Duet;
+  `--verbose` prints each web outcome/status to stderr, never data or headers.
+- `LimitBar --parse <muse|devin|duet> <fixture.json> [--prev <snapshot.json>] [--now <unix>]` runs the pure parsing
+  and merge logic on a fixture (tests/web.sh).
+- `--usage` is unchanged: muse.ai and Devin keep no local token logs, so they are not on the Usage page.
+
+### Network access (new, outside the CLI sandbox)
+
+`Resources/cli.sb` is unchanged and still applies to the CLIs. The app process itself now makes WebKit requests to
+`https://muse.ai` (page, `/_next/static` chunks, the server action) and `https://app.devin.ai` (`/robots.txt`,
+`/api/<org>/billing/quota/usage`), plus whatever pages the user visits in the sign-in window.
+
+### Settings (UserDefaults, `io.github.dancik.limitbar`, non-secret)
+
+`provider.<id>.enabled`, `provider.<id>.bar`, `provider.<id>.signedIn`, `provider.<id>.store` (data-store UUID),
+`provider.muse.actionID`, optional `provider.devin.org` (`org_…`, for accounts with several organizations).

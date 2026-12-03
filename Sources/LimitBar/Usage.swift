@@ -301,6 +301,7 @@ final class UsageScanner {
                             s.skipping = r.skipping ? true : nil
                             complete = r.finished
                             readable = r.ok           // could not read it: keep its size unstamped, again next time
+                        case .muse, .devin, .duet: break
                         case .grok: readable = grokFile(path, &s)
                         case .gemini:
                             switch withoutActuallyEscaping(stop, do: { geminiFile(path, &s, size: st.st_size, stop: $0) }) {

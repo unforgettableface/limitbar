@@ -313,7 +313,7 @@ enum Sandbox {
             let parent = (pkg as NSString).deletingLastPathComponent
             execDir = (parent as NSString).lastPathComponent.hasPrefix("@") ? parent : pkg
         case .gemini: state = "\(home)/.gemini"; execDir = "\(home)/.gemini/antigravity-cli/bin"
-        case .claude: return nil
+        case .claude, .muse, .devin, .duet: return nil
         }
         // A script CLI (npm's `#!/usr/bin/env node`) is started through its checked interpreter, explicitly.
         guard let start = CLI.launch(bin), let interp = start.first else { return nil }

@@ -2,18 +2,43 @@ import Foundation
 
 enum Vendor: String, CaseIterable, Codable {
     case claude, gemini, codex, grok
+    // Web providers (this fork): read from the vendor's own site in an isolated web session, see Web.swift.
+    case muse, devin
+    // Not a quota of its own: mirrors Claude's plan limits, which Claude Duet shares (docs/web-providers.md).
+    case duet
 
-    var name: String { ["claude": "Claude", "gemini": "Gemini", "codex": "Codex", "grok": "Grok"][rawValue]! }
-    /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out.
-    var cli: String { ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok"][rawValue]! }
+    enum Kind { case cli, web, shared }
+    var kind: Kind {
+        switch self {
+        case .claude, .gemini, .codex, .grok: return .cli
+        case .muse, .devin: return .web
+        case .duet: return .shared
+        }
+    }
+    static var cliCases: [Vendor] { allCases.filter { $0.kind == .cli } }
+
+    var name: String {
+        ["claude": "Claude", "gemini": "Gemini", "codex": "Codex", "grok": "Grok",
+         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet"][rawValue]!
+    }
+    /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out. Web providers have none.
+    var cli: String { ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok"][rawValue] ?? "" }
     var product: String {
-        ["claude": "Claude Code", "gemini": "Google Antigravity CLI", "codex": "Codex CLI", "grok": "Grok Build"][rawValue]!
+        ["claude": "Claude Code", "gemini": "Google Antigravity CLI", "codex": "Codex CLI", "grok": "Grok Build",
+         "muse": "muse.ai", "devin": "Devin", "duet": "Claude plan (shared)"][rawValue]!
     }
     var loginHint: String {
         ["claude": "run `claude`, then /login", "gemini": "run `agy` once and sign in",
-         "codex": "run `codex login`", "grok": "run `grok login`"][rawValue]!
+         "codex": "run `codex login`", "grok": "run `grok login`",
+         "muse": "Sign in under Providers", "devin": "Sign in under Providers",
+         "duet": "sign in to Claude Code"][rawValue]!
     }
-    var mark: String { ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai"][rawValue]! }
+    /// An SVG in Resources/marks, or for the web providers an SF Symbol (prefixed "sf:"): no third-party logo
+    /// files are added to the bundle.
+    var mark: String {
+        ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai",
+         "muse": "sf:m.circle", "devin": "sf:d.circle", "duet": "claude"][rawValue]!
+    }
 }
 
 /// Why a vendor shows no numbers. `ok` = the CLI answered.
@@ -23,6 +48,8 @@ enum VendorState: String, Codable {
     case untrusted      // found, but owned by another account or group/world-writable: never run
     case signedOut      // the CLI says nobody is signed in
     case failed         // it ran and did not give limits (timeout, error, changed format)
+    case expired        // web providers: the saved session was rejected — sign in again
+    case disabled       // turned off under Providers: never fetched, not shown
 }
 
 /// One limit window as the vendor reports it. `used` is percent USED, 0–100.
@@ -31,9 +58,24 @@ struct Window: Codable, Equatable {
     var short: String            // "5h" or "w" — the menu bar adds a superscript w for weekly windows
     var used: Double?
     var resetsAt: Date?
+    /// The vendor gave only a calendar day for the reset (no time). `resetsAt` is then that day's start in the
+    /// vendor's stated zone and is shown as a date, never as a time. nil = a real timestamp.
+    var resetDateOnly: Bool? = nil
 
     /// The reset time has passed since we read it: the old percent is obsolete, not "0 %".
-    var resetPassed: Bool { (resetsAt.map { $0 < Date() }) ?? false }
+    var resetPassed: Bool {
+        guard let r = resetsAt else { return false }
+        // A date-only reset has passed only once that whole day is over.
+        return (resetDateOnly == true ? r.addingTimeInterval(86400) : r) < Date()
+    }
+}
+
+/// A balance that is not a quota window: shown as text, with a bar only when the vendor gives the total too.
+struct Extra: Codable, Equatable {
+    var label: String        // "Additional tokens", "Extra usage balance"
+    var value: String        // "9.8B tokens left", "$12.40"
+    var used: Double?        // percent used, only with a verified denominator
+    var footnote: String?    // "Never expires"
 }
 
 struct Snapshot: Codable, Equatable {
@@ -45,6 +87,8 @@ struct Snapshot: Codable, Equatable {
     var notes: [String] = []      // e.g. "2 free full resets · next expires Fri 3 Jan"
     var measuredAt: Date?         // when the vendor's numbers were taken (not when we looked)
     var error: String?            // last failure, shown dimmed; previous numbers are kept
+    var extras: [Extra]? = nil    // balances outside the quota windows (web providers)
+    var sharedWith: Vendor? = nil // this entry is another vendor's pool (Claude Duet → Claude), not its own
 
     /// Any window of this vendor at ≥ 90 % other than the one in the bar → "!" next to the digit.
     var otherHot: Bool {

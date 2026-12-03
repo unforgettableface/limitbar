@@ -11,4 +11,5 @@ SHA256SUMS
 *cookie*
 *session*.json
 state.json
+state-web.json
 claude-status.json

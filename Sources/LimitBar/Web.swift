@@ -1,0 +1,544 @@
+import AppKit
+import WebKit
+
+// Web providers (this fork): muse.ai and Devin have no CLI or public usage API, so their limits are read from
+// the vendor's own site the way its settings page reads them.
+//
+// Security model (see docs/web-providers.md):
+// - Each provider has its own persistent, isolated WKWebsiteDataStore (macOS 14 `forIdentifier:`). The user signs
+//   in once in a LimitBar window using that store. Nothing is imported from any browser, keychain or other app.
+// - LimitBar never sees a cookie or token. The usage request runs inside a hidden web view on the vendor's own
+//   origin; the script returns only whitelisted numbers and short labels. Raw responses are never stored or logged.
+// - Requests carrying credentials go only to the vendor's first-party origin and refuse redirects.
+// - The hidden web view exists only for the duration of one fetch (≤ 30 s), at most every 30 min per provider.
+
+// MARK: - Settings (non-secret, UserDefaults)
+
+enum ProviderSettings {
+    private static let d = UserDefaults.standard
+    /// `defaults write … -bool`, `-string YES` and `-key YES` on the command line all count.
+    private static func flag(_ k: String, default def: Bool) -> Bool { d.object(forKey: k) == nil ? def : d.bool(forKey: k) }
+
+    /// Fetched and shown at all. CLI vendors and Claude Duet default on; web providers turn on at sign-in.
+    static func enabled(_ v: Vendor) -> Bool {
+        flag("provider.\(v.rawValue).enabled", default: v.kind != .web)
+    }
+    static func setEnabled(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).enabled") }
+
+    /// Shown in the menu bar (when enabled). Claude Duet defaults off there: its digit would repeat Claude's.
+    static func inBar(_ v: Vendor) -> Bool {
+        flag("provider.\(v.rawValue).bar", default: v != .duet)
+    }
+    static func setInBar(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).bar") }
+
+    /// The user finished the sign-in window at least once since the last sign-out. The site decides whether the
+    /// session is still good; this only tells "never signed in" from "expired".
+    static func signedIn(_ v: Vendor) -> Bool { d.bool(forKey: "provider.\(v.rawValue).signedIn") }
+    static func setSignedIn(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).signedIn") }
+
+    /// Optional explicit Devin organization (internal `org-…`/`org_…` ID), for accounts with several:
+    /// `defaults write io.github.dancik.limitbar provider.devin.org org_…`. Not a secret.
+    static var devinOrg: String? {
+        let s = d.string(forKey: "provider.devin.org")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return s.isEmpty ? nil : s
+    }
+
+    /// muse.ai's current subscription action ID: a public build hash from its JavaScript, not a credential.
+    static var museActionID: String? {
+        get { d.string(forKey: "provider.muse.actionID") }
+        set { d.set(newValue, forKey: "provider.muse.actionID") }
+    }
+
+    /// The identifier of the provider's private web data store; created on first use, dropped at sign-out.
+    static func storeID(_ v: Vendor, create: Bool) -> UUID? {
+        let k = "provider.\(v.rawValue).store"
+        if let s = d.string(forKey: k), let u = UUID(uuidString: s) { return u }
+        guard create else { return nil }
+        let u = UUID()
+        d.set(u.uuidString, forKey: k)
+        return u
+    }
+    static func dropStoreID(_ v: Vendor) { d.removeObject(forKey: "provider.\(v.rawValue).store") }
+}
+
+// MARK: - Sites
+
+enum Site {
+    static func origin(_ v: Vendor) -> URL? {
+        switch v {
+        case .muse: return URL(string: "https://muse.ai")
+        case .devin: return URL(string: "https://app.devin.ai")
+        default: return nil
+        }
+    }
+    /// Where the sign-in window starts.
+    static func signIn(_ v: Vendor) -> URL? {
+        switch v {
+        case .muse: return URL(string: "https://muse.ai/?settings_tab=general")
+        case .devin: return URL(string: "https://app.devin.ai/")
+        default: return nil
+        }
+    }
+    /// A light first-party document the hidden web view opens so the script runs on the vendor's origin.
+    static func anchor(_ v: Vendor) -> URL? { origin(v)?.appendingPathComponent("robots.txt") }
+
+    static func isFirstParty(_ url: URL?, _ v: Vendor) -> Bool {
+        guard let u = url, u.scheme == "https", let o = origin(v) else { return false }
+        return u.host?.lowercased() == o.host?.lowercased() && (u.port == nil || u.port == 443)
+    }
+}
+
+// MARK: - Outcome of one fetch → Snapshot (pure; tests/web.sh drives this through `LimitBar --parse`)
+
+/// What the in-page script returns. `data` holds only whitelisted numbers and labels.
+struct Envelope {
+    var outcome: String          // ok | signedOut | rateLimited | http | changed | network | timeout | noOrg
+    var status: Int?
+    var retryAfter: TimeInterval?
+    var detail: String?
+    var data: [String: Any]
+    var actionID: String?
+
+    init(_ o: [String: Any]) {
+        outcome = o["outcome"] as? String ?? "changed"
+        status = (o["status"] as? NSNumber)?.intValue
+        retryAfter = (o["retryAfter"] as? NSNumber)?.doubleValue
+        detail = (o["detail"] as? String).map { String($0.prefix(80)) }
+        data = o["data"] as? [String: Any] ?? [:]
+        actionID = (o["actionID"] as? String).flatMap { $0.range(of: #"^[0-9a-f]{40,128}$"#, options: .regularExpression) != nil ? $0 : nil }
+    }
+    static func failure(_ outcome: String, _ detail: String? = nil) -> Envelope {
+        Envelope(["outcome": outcome, "detail": detail as Any])
+    }
+}
+
+enum WebParse {
+    /// One fetch outcome as a Snapshot, plus how long to wait before asking again after a failure.
+    static func snapshot(_ v: Vendor, _ e: Envelope, now: Date = Date()) -> (Snapshot, retryAfter: TimeInterval?) {
+        let site = v == .muse ? "muse.ai" : "Devin"
+        switch e.outcome {
+        case "ok":
+            let s = v == .muse ? muse(e.data, now: now) : devin(e.data, now: now)
+            return (s, nil)
+        case "signedOut": return (.status(v, .signedOut), nil)
+        case "rateLimited":
+            let wait = e.retryAfter.map { min(max($0, 60), 6 * 3600) } ?? 3600
+            return (.status(v, .failed, "\(site) is rate limiting — next try in \(Int(wait / 60)) min"), wait)
+        case "http": return (.status(v, .failed, "\(site) returned HTTP \(e.status ?? 0)"), nil)
+        case "timeout": return (.status(v, .failed, "\(site) timed out"), nil)
+        case "network": return (.status(v, .failed, "Couldn't reach \(site)"), nil)
+        case "noOrg":
+            return (.status(v, .failed, "No Devin organization found — open Usage & Limits once in the sign-in window"), nil)
+        default:
+            return (.status(v, .failed, "\(site) changed its usage data — LimitBar needs an update"), nil)
+        }
+    }
+
+    // muse.ai: the weekly allowance (% used, reset timestamp) and the non-expiring additional-token balance.
+    static func muse(_ d: [String: Any], now: Date) -> Snapshot {
+        guard let used = percent(d["percentUsed"]) else {
+            return .status(.muse, .failed, d["percentUsed"] == nil || d["percentUsed"] is NSNull
+                           ? "muse.ai changed its usage data — LimitBar needs an update"
+                           : "muse.ai reported an invalid usage value")
+        }
+        var week = Window(label: "Week", short: "w", used: used, resetsAt: nil)
+        if let r = timestamp(d["resetsAt"]) {
+            week.resetsAt = r
+        } else if let footer = d["usageRowFooter"] as? String, let day = dateOnly(footer, now: now) {
+            week.resetsAt = day; week.resetDateOnly = true     // "resets on Dec 9": a day, not a time
+        }
+        var s = Snapshot(vendor: .muse, bar: week, windows: [week], measuredAt: now)
+        s.plan = (d["tier"] as? String) ?? (d["usageRowLabel"] as? String) ?? ""
+        // Paid plans say "3% used (2.8B tokens left)" — the only absolute amount muse.ai gives for the week.
+        if let left = tokensLeft(d["usageRowValueLabel"]) { s.notes.append("This week: \(left)") }
+        var extras: [Extra] = []
+        let bal = (d["topupBalance"] as? NSNumber)?.doubleValue, tot = (d["topupTotal"] as? NSNumber)?.doubleValue
+        let label = (d["topupRowLabel"] as? String) ?? "Additional tokens"
+        let valueLabel = d["topupRowValueLabel"] as? String
+        if let b = bal, let t = tot, b.isFinite, t.isFinite, t > 0, b >= 0, b <= t {
+            extras.append(Extra(label: label, value: tokensLeft(valueLabel) ?? valueLabel ?? "balance available",
+                                used: percent((t - b) / t * 100), footnote: d["topupRowFooter"] as? String))
+        } else if let v = valueLabel {
+            extras.append(Extra(label: label, value: tokensLeft(v) ?? v, used: nil, footnote: d["topupRowFooter"] as? String))
+        }
+        s.extras = extras.isEmpty ? nil : extras
+        return s
+    }
+
+    // Devin: weekly (headline) and daily quota, either may be absent; a dollar overage balance without a total.
+    static func devin(_ d: [String: Any], now: Date) -> Snapshot {
+        let hideDaily = (d["hide_daily_quota"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } ?? false
+        func win(_ prefix: String, _ label: String, _ short: String) -> (Window?, invalid: Bool) {
+            var raw: Any? = d["\(prefix)_percentage"]
+            var reset: Any? = d["\(prefix)_reset_at"]
+            if raw == nil, let nested = d[prefix] as? [String: Any] {         // {"weekly": {"used_percent": …}}
+                raw = ["used_percent", "usage_percent", "percent_used", "percentage", "percent"].lazy.compactMap { nested[$0] }.first
+                reset = ["reset_at", "resets_at", "resetAt", "resetsAt"].lazy.compactMap { nested[$0] }.first
+            }
+            guard let r = raw, !(r is NSNull) else { return (nil, false) }
+            guard let p = percent(r) else { return (nil, true) }
+            return (Window(label: label, short: short, used: p, resetsAt: timestamp(reset) ?? Fetch.date(reset)), false)
+        }
+        let (weekly, badW) = win("weekly", "Week", "w")
+        let (dailyRaw, badD) = hideDaily ? (nil, false) : win("daily", "Day", "24h")
+        guard weekly != nil || dailyRaw != nil else {
+            return .status(.devin, .failed, badW || badD ? "Devin reported an invalid usage value"
+                                                       : "Devin changed its usage data — LimitBar needs an update")
+        }
+        let windows = [weekly, dailyRaw].compactMap { $0 }
+        var s = Snapshot(vendor: .devin, bar: weekly ?? dailyRaw, windows: windows, measuredAt: now)
+        s.plan = plan(d) ?? ""
+        if badW || badD { s.notes.append("One quota value was out of range and is not shown") }
+        let dollars = nonNegative(d["overage_balance"]) ?? nonNegative(d["overage_balance_cents"]).map { $0 / 100 }
+        if let x = dollars {
+            s.extras = [Extra(label: "Extra usage balance", value: String(format: "$%.2f", x), used: nil, footnote: nil)]
+        }
+        return s
+    }
+
+    /// Claude Duet has no allowance of its own: it is Claude's plan pool, labelled as such.
+    static func duet(from claude: Snapshot?) -> Snapshot {
+        guard let c = claude else { return .status(.duet, .failed, "waiting for Claude") }
+        var s = c
+        s.vendor = .duet
+        s.sharedWith = .claude
+        if c.state == .missing { s.error = "Read through Claude Code, which isn't installed" }
+        s.plan = c.plan                      // the product line already says "Claude plan (shared)"
+        s.notes = ["Same 5-hour and weekly limits as Claude chat and Claude Code — not an extra allowance"]
+        return s
+    }
+
+    // MARK: helpers
+
+    static func timestamp(_ any: Any?) -> Date? {
+        guard let n = (any as? NSNumber)?.doubleValue, n.isFinite, n > 0 else { return nil }
+        return Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
+    }
+    static func nonNegative(_ any: Any?) -> Double? {
+        guard let n = (any as? NSNumber)?.doubleValue, n.isFinite, n >= 0 else { return nil }
+        return n
+    }
+    static func tokensLeft(_ any: Any?) -> String? {
+        guard let s = any as? String, let r = s.range(of: #"\(([^()]+ tokens left)\)"#, options: .regularExpression) else { return nil }
+        return String(s[r].dropFirst().dropLast())
+    }
+    static func plan(_ d: [String: Any]) -> String? {
+        for k in ["plan_name", "planName", "plan", "tier", "subscription_tier", "subscriptionTier"] {
+            if let s = d[k] as? String, !s.isEmpty { return s }
+            if let o = d[k] as? [String: Any], let s = o["name"] as? String, !s.isEmpty { return s }
+        }
+        return nil
+    }
+    /// "Weekly limit resets on Dec 9" → local midnight of the next Dec 9 (marked date-only by the caller).
+    static func dateOnly(_ text: String, now: Date) -> Date? {
+        guard let r = text.range(of: #"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}"#,
+                                 options: .regularExpression) else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "MMM d yyyy"
+        let part = String(text[r]).replacingOccurrences(of: ".", with: "")
+        let words = part.split(separator: " ")
+        guard words.count == 2 else { return nil }
+        let y = Calendar.current.component(.year, from: now)
+        for year in [y, y + 1] {
+            if let d = f.date(from: "\(words[0].prefix(3)) \(words[1]) \(year)"), d.addingTimeInterval(86400) > now { return d }
+        }
+        return nil
+    }
+}
+
+/// Wait after the n-th failure in a row: 5, 10, 20 … min, at most 6 h; a server's Retry-After wins.
+enum Backoff {
+    static func delay(failures: Int, retryAfter: TimeInterval?) -> TimeInterval {
+        if let r = retryAfter { return min(max(r, 60), 6 * 3600) }
+        guard failures > 0 else { return 0 }
+        return min(5 * 60 * pow(2, Double(min(failures, 10) - 1)), 6 * 3600)
+    }
+}
+
+// MARK: - Hidden one-shot fetch
+
+@MainActor
+final class WebFetcher: NSObject, WKNavigationDelegate {
+    private static var running: [Vendor: WebFetcher] = [:]
+    private let vendor: Vendor
+    private var web: WKWebView?
+    private var timer: Timer?
+    private var completion: ((Envelope) -> Void)?
+
+    private init(_ v: Vendor, _ completion: @escaping (Envelope) -> Void) {
+        vendor = v; self.completion = completion
+    }
+
+    static func dataStore(_ v: Vendor) -> WKWebsiteDataStore? {
+        ProviderSettings.storeID(v, create: true).map { WKWebsiteDataStore(forIdentifier: $0) }
+    }
+
+    /// One usage read. Calls back on the main thread exactly once, within `timeout`.
+    static func run(_ v: Vendor, timeout: TimeInterval = 30, _ completion: @escaping (Envelope) -> Void) {
+        guard running[v] == nil, let anchor = Site.anchor(v), let store = dataStore(v) else {
+            completion(.failure("network", "busy")); return
+        }
+        let f = WebFetcher(v, completion)
+        running[v] = f
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = store
+        cfg.mediaTypesRequiringUserActionForPlayback = .all
+        cfg.suppressesIncrementalRendering = true
+        let w = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: cfg)
+        w.navigationDelegate = f
+        f.web = w
+        f.timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { _ in
+            MainActor.assumeIsolated { f.finish(.failure("timeout")) }
+        }
+        var req = URLRequest(url: anchor, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.setValue("text/plain", forHTTPHeaderField: "Accept")
+        w.load(req)
+    }
+
+    private func finish(_ e: Envelope) {
+        guard let done = completion else { return }
+        completion = nil
+        timer?.invalidate(); timer = nil
+        web?.stopLoading(); web?.navigationDelegate = nil; web = nil      // the web view lives only for this fetch
+        Self.running[vendor] = nil
+        done(e)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        // The hidden view only ever shows the vendor's own origin; a redirect elsewhere (sign-in page) = signed out.
+        if Site.isFirstParty(action.request.url, vendor) { decisionHandler(.allow); return }
+        decisionHandler(.cancel)
+        if action.targetFrame?.isMainFrame != false { finish(.failure("signedOut")) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard completion != nil, Site.isFirstParty(webView.url, vendor) else { finish(.failure("signedOut")); return }
+        let script = vendor == .muse ? WebScripts.muse : WebScripts.devin
+        let args: [String: Any] = ["actionID": ProviderSettings.museActionID ?? "", "org0": ProviderSettings.devinOrg ?? ""]
+        webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .defaultClient) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let any):
+                let e = Envelope(any as? [String: Any] ?? [:])
+                if self.vendor == .muse, let id = e.actionID { ProviderSettings.museActionID = id }
+                self.finish(e)
+            case .failure: self.finish(.failure("changed", "script error"))
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(.failure("network")) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(.failure("network"))
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+        if let h = response.response as? HTTPURLResponse, h.statusCode == 429 {
+            decisionHandler(.cancel)
+            finish(Envelope(["outcome": "rateLimited", "status": 429,
+                             "retryAfter": Double(h.value(forHTTPHeaderField: "Retry-After") ?? "") as Any]))
+            return
+        }
+        decisionHandler(.allow)   // a 404 robots.txt is fine: only the origin matters
+    }
+}
+
+// MARK: - Sign-in window (the one place the user types into a vendor page)
+
+@MainActor
+final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+    private static var open: [Vendor: SignInWindow] = [:]
+    private let vendor: Vendor
+    private let window: NSWindow
+    private let web: WKWebView
+    private let onClose: () -> Void
+
+    static func show(_ v: Vendor, onClose: @escaping () -> Void) {
+        if let w = open[v] { w.window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        guard let url = Site.signIn(v), let store = WebFetcher.dataStore(v) else { return }
+        let s = SignInWindow(v, store: store, onClose: onClose)
+        open[v] = s
+        s.web.load(URLRequest(url: url))
+        s.window.center()
+        s.window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Deletes the provider's whole private web store (cookies, local storage, cache).
+    static func signOut(_ v: Vendor, done: @escaping () -> Void) {
+        open[v]?.window.close()
+        ProviderSettings.setSignedIn(v, false)
+        if v == .muse { ProviderSettings.museActionID = nil }
+        guard let id = ProviderSettings.storeID(v, create: false) else { done(); return }
+        ProviderSettings.dropStoreID(v)
+        WKWebsiteDataStore.remove(forIdentifier: id) { _ in DispatchQueue.main.async { done() } }
+    }
+
+    private init(_ v: Vendor, store: WKWebsiteDataStore, onClose: @escaping () -> Void) {
+        vendor = v; self.onClose = onClose
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = store
+        // Some identity providers refuse embedded views without a browser-style product token.
+        cfg.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
+        web = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 700), configuration: cfg)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 740),
+                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        super.init()
+        window.title = "Sign in to \(v.product) — close this window when you're done"
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        window.contentView = web
+    }
+
+    // https only; a popup sign-in (window.open) opens in this same view.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        let scheme = action.request.url?.scheme?.lowercased()
+        decisionHandler(scheme == "https" || scheme == "about" || scheme == "blob" ? .allow : .cancel)
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if action.request.url?.scheme?.lowercased() == "https" { webView.load(action.request) }
+        return nil
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        web.stopLoading()
+        Self.open[vendor] = nil
+        ProviderSettings.setSignedIn(vendor, true)
+        ProviderSettings.setEnabled(vendor, true)
+        onClose()
+    }
+}
+
+// MARK: - In-page scripts (run in an isolated content world on the vendor's origin)
+
+enum WebScripts {
+    /// muse.ai: the settings page's own Next.js server action `fetchSubscriptionAction`. Its ID changes on every
+    /// deploy, so it is cached and rediscovered from the app's JavaScript chunks when muse.ai rejects it
+    /// (approach from CodexBar's museai plugin, MIT).
+    static let muse = #"""
+    try {
+      if (location.origin !== 'https://muse.ai') return {outcome: 'changed', detail: 'origin'};
+      const S = (v, n = 120) => typeof v === 'string' ? v.slice(0, n) : null;
+      const N = v => typeof v === 'number' && isFinite(v) ? v : null;
+      const signedOut = r => r.type === 'opaqueredirect' || r.status === 401 || r.status === 403;
+      const limited = r => ({outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null});
+      const chunkPaths = t => [...new Set((t.match(/static\/(?:immutable\/)?chunks\/[\w~.-]+\.js/g) || []).map(p => '/_next/' + p))];
+      const texts = ps => Promise.all(ps.map(p => fetch(p, {credentials: 'omit', redirect: 'error'})
+        .then(r => r.ok ? r.text() : '').catch(() => '')));
+      const post = id => fetch('/', {method: 'POST', credentials: 'same-origin', redirect: 'manual',
+        headers: {'Accept': 'text/x-component', 'Next-Action': id, 'Content-Type': 'text/plain;charset=UTF-8'},
+        body: JSON.stringify([{includeAgreement: true}])});
+      const findID = t => /"([0-9a-f]{40,128})",[^"]{0,200}"fetchSubscriptionAction"/.exec(t)?.[1];
+
+      const page = await fetch('/', {credentials: 'same-origin', redirect: 'manual', headers: {'Accept': 'text/html'}});
+      if (signedOut(page)) return {outcome: 'signedOut'};
+      if (page.status === 429) return limited(page);
+      if (!page.ok) return {outcome: 'http', status: page.status};
+      const html = await page.text();
+      // Signed out, muse.ai answers 200 with its public landing page and login form (seen 2026-12-02).
+      if (/class="[^"]*landing-hero-login|initial-trace-policy="hatch\.login"/.test(html)) return {outcome: 'signedOut', detail: 'landing page'};
+
+      const discover = async () => {
+        const paths = chunkPaths(html).slice(0, 128);
+        let text = '';
+        for (let i = 0; i < paths.length; i += 8) {
+          const bodies = await texts(paths.slice(i, i + 8));
+          for (const b of bodies) { const id = findID(b); if (id) return id; }
+          text += '\n' + bodies.join('\n');
+          if (text.length > 12 * 1024 * 1024) return null;
+          const mod = /\.A\((\d+)\)\.then\(\(\{[^}]*Settings/.exec(text)?.[1];
+          const loader = mod && new RegExp('[,{\\[]' + mod + ',\\w+=>\\{\\w+\\.v\\(\\w+=>Promise\\.all\\(\\[([^\\]]*)').exec(text);
+          if (loader) {
+            for (const b of await texts(chunkPaths(loader[1]).slice(0, 32))) { const id = findID(b); if (id) return id; }
+          }
+        }
+        return null;
+      };
+
+      let id = /^[0-9a-f]{40,128}$/.test(actionID) ? actionID : null;
+      let r = id ? await post(id) : null;
+      if (!r || [400, 404, 409].includes(r.status)) {
+        id = await discover();
+        if (!id) return {outcome: 'changed', detail: 'subscription action not found'};
+        r = await post(id);
+      }
+      if (signedOut(r)) return {outcome: 'signedOut'};
+      if (r.status === 429) return limited(r);
+      if (r.status !== 200) return {outcome: 'http', status: r.status};
+      let sub = null; const rows = [];
+      for (const line of (await r.text()).split('\n')) {
+        try { const row = JSON.parse(/^[0-9a-f]+:(\{.*\})\s*$/.exec(line)?.[1] ?? 'null'); rows.push(row); if (row && row.success === true) sub = row.subscription; } catch (e) {}
+      }
+      if (!sub || typeof sub !== 'object') {
+        if (rows.some(x => x && x.success === false)) return {outcome: 'signedOut', detail: 'success false', actionID: id};
+        return {outcome: 'changed', detail: 'no subscription row', actionID: id};
+      }
+      const u = sub.usage || {};
+      return {outcome: 'ok', actionID: id, data: {
+        tier: S(sub.tier && sub.tier.name), usageRowLabel: S(sub.usageRowLabel), usageRowValueLabel: S(sub.usageRowValueLabel),
+        usageRowFooter: S(sub.usageRowFooter), percentUsed: N(u.percentUsed), resetsAt: N(u.resetsAt),
+        topupRowLabel: S(sub.topupRowLabel), topupRowValueLabel: S(sub.topupRowValueLabel), topupRowFooter: S(sub.topupRowFooter),
+        topupBalance: N(sub.topupBalance), topupTotal: N(sub.topupTotal)}};
+    } catch (e) { return {outcome: 'network'}; }
+    """#
+
+    /// Devin: `GET /api/<org>/billing/quota/usage` with the page's own session (approach from CodexBar's Devin
+    /// provider, MIT). The token is read and used inside the page and never returned.
+    static let devin = #"""
+    try {
+      if (location.origin !== 'https://app.devin.ai') return {outcome: 'changed', detail: 'origin'};
+      const keys = Object.keys(localStorage);
+      const parse = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } };
+      let token = null;
+      for (const k of keys) if (k.endsWith('auth1_session')) {
+        const t = parse(k)?.token; if (typeof t === 'string' && t.startsWith('auth1_') && t.length > 20) token = t;
+      }
+      const findAccess = o => { if (!o || typeof o !== 'object') return null;
+        for (const k of ['access_token', 'accessToken']) if (typeof o[k] === 'string' && o[k].length > 20) return o[k];
+        for (const v of Object.values(o)) { const f = findAccess(v); if (f) return f; } return null; };
+      if (!token) for (const k of keys) if (k.includes('auth0spajs@@::')) { token = findAccess(parse(k)); if (token) break; }
+      if (!token) return {outcome: 'signedOut'};
+
+      let org = /^org[-_][A-Za-z0-9_-]{6,}$/.test(org0) ? org0 : null;
+      if (!org) {
+        const ids = new Set();
+        const scan = (o, depth) => { if (!o || typeof o !== 'object' || depth > 6) return;
+          for (const k of ['internalOrgId', 'internal_org_id', 'org_id', 'orgId'])
+            if (typeof o[k] === 'string' && /^org[-_][A-Za-z0-9_-]{6,}$/.test(o[k])) ids.add(o[k]);
+          for (const v of Object.values(o)) scan(v, depth + 1); };
+        for (const k of keys) scan(parse(k), 0);
+        if (ids.size === 1) org = [...ids][0];
+        else return {outcome: 'noOrg', detail: ids.size ? 'several organizations' : 'none'};
+      }
+      const keep = (o, depth) => { const out = {};
+        for (const [k, v] of Object.entries(o || {})) {
+          if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
+          else if (typeof v === 'string' && v.length <= 80 && /plan|tier|name|label|reset|_at$|At$/i.test(k)
+                   && !/^(auth1_|eyJ)/.test(v)) out[k] = v;
+          else if (v && typeof v === 'object' && !Array.isArray(v) && depth < 3) out[k] = keep(v, depth + 1);
+        }
+        return out; };
+      for (const path of ['/api/' + org + '/billing/quota/usage', '/api/organizations/' + org + '/billing/quota/usage']) {
+        const r = await fetch(path, {credentials: 'omit', redirect: 'error', cache: 'no-store',
+          headers: {'Accept': 'application/json', 'Authorization': 'Bearer ' + token, 'x-cog-org-id': org}});
+        if (r.status === 401 || r.status === 403) {
+          let d = null; try { d = (await r.json())?.detail; } catch (e) {}
+          return d === 'No organizations found for auth1 user' ? {outcome: 'noOrg'} : {outcome: 'signedOut', status: r.status};
+        }
+        if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+        if (r.status === 404) continue;
+        if (!r.ok) return {outcome: 'http', status: r.status};
+        let body; try { body = await r.json(); } catch (e) { return {outcome: 'changed', detail: 'not json'}; }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) return {outcome: 'changed', detail: 'shape'};
+        return {outcome: 'ok', data: keep(body, 0)};
+      }
+      return {outcome: 'changed', detail: 'quota endpoint not found'};
+    } catch (e) { return {outcome: 'network'}; }
+    """#
+}
