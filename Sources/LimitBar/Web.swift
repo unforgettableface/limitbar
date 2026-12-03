@@ -38,6 +38,11 @@ enum ProviderSettings {
 
     /// Optional explicit Devin organization (internal `org-…`/`org_…` ID), for accounts with several:
     /// `defaults write io.github.dancik.limitbar provider.devin.org org_…`. Not a secret.
+    /// Gemini web app's persisted UsagePageQuery id (a public build value, changes every Gemini deploy).
+    static var geminiQueryID: String? {
+        get { d.string(forKey: "provider.geminiapp.queryID").flatMap { WebParse.validQueryID($0) } }
+        set { d.set(newValue, forKey: "provider.geminiapp.queryID") }
+    }
     /// claude.ai organization UUID the Duet page itself uses (learned from its own requests; not a secret).
     static var duetOrg: String? {
         get { d.string(forKey: "provider.duet.org").flatMap { $0.range(of: #"^[0-9a-f-]{36}$"#, options: .regularExpression) != nil ? $0 : nil } }
@@ -74,6 +79,7 @@ enum Site {
         case .muse: return URL(string: "https://muse.ai")
         case .devin: return URL(string: "https://app.devin.ai")
         case .duet: return URL(string: "https://claude.ai")      // Duet's promotional credit (claude.ai session)
+        case .geminiApp: return URL(string: "https://gemini.google.com")
         default: return nil
         }
     }
@@ -83,6 +89,7 @@ enum Site {
         case .muse: return URL(string: "https://muse.ai/?settings_tab=general")
         case .devin: return URL(string: "https://app.devin.ai/")
         case .duet: return URL(string: "https://claude.ai/")
+        case .geminiApp: return URL(string: "https://gemini.google.com/usage")
         default: return nil
         }
     }
@@ -122,10 +129,10 @@ struct Envelope {
 enum WebParse {
     /// One fetch outcome as a Snapshot, plus how long to wait before asking again after a failure.
     static func snapshot(_ v: Vendor, _ e: Envelope, now: Date = Date()) -> (Snapshot, retryAfter: TimeInterval?) {
-        let site = v == .muse ? "muse.ai" : "Devin"
+        let site = v == .muse ? "muse.ai" : v == .geminiApp ? "Gemini" : "Devin"
         switch e.outcome {
         case "ok":
-            let s = v == .muse ? muse(e.data, now: now) : devin(e.data, now: now)
+            let s = v == .muse ? muse(e.data, now: now) : v == .geminiApp ? geminiApp(e.data, now: now) : devin(e.data, now: now)
             return (s, nil)
         case "signedOut": return (.status(v, .signedOut), nil)
         case "rateLimited":
@@ -175,6 +182,60 @@ enum WebParse {
         if let d = f.date(from: s) { return d }
         f.formatOptions = [.withInternetDateTime]
         return f.date(from: s)
+    }
+
+    /// Gemini app (consumer subscription): `{tier, pools: [{type, used (fraction 0–1), resetsAt (RFC 3339)}]}` —
+    /// the normalized form of the usage page's own UsagePageQuery answer (also what a browser-extension bridge
+    /// would send, see docs). 5-hour is the headline, the week is a secondary window. Never mixed with `gemini`.
+    static func geminiApp(_ d: [String: Any], now: Date) -> Snapshot {
+        let changed = Snapshot.status(.geminiApp, .failed, "Gemini changed its usage data — LimitBar needs an update")
+        guard let pools = d["pools"] as? [[String: Any]] else { return changed }
+        func window(_ type: String, _ label: String, _ short: String) -> (Window?, Bool) {
+            guard let p = pools.first(where: { ($0["type"] as? String) == type }) else { return (nil, true) }
+            guard let f = (p["used"] as? NSNumber)?.doubleValue, f.isFinite, f >= 0, f <= 1.0001 else { return (nil, false) }
+            var w = Window(label: label, short: short, used: min(f, 1) * 100, resetsAt: nil)
+            if let r = p["resetsAt"] as? String {
+                if let t = isoDate(r) { w.resetsAt = t }
+                else if r.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
+                    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.timeZone = TimeZone(identifier: "UTC")
+                    w.resetsAt = f.date(from: r); w.resetDateOnly = true       // a day only: never a made-up time
+                }
+            }
+            return (w, true)
+        }
+        let (five, ok5) = window("GXU_FIVE_HOURLY", "5-hour", "5h")
+        let (week, okW) = window("GXU_WEEKLY", "Week", "w")
+        guard ok5, okW else { return .status(.geminiApp, .failed, "Gemini reported an invalid usage value") }
+        guard five != nil || week != nil else { return changed }
+        var s = Snapshot(vendor: .geminiApp, plan: tierName(d["tier"]), bar: five ?? week,
+                         windows: [five, week].compactMap { $0 }, measuredAt: now)
+        if week == nil { s.notes.append("Weekly limit not reported by Gemini") }
+        if five == nil { s.notes.append("5-hour limit not reported by Gemini") }
+        // Extra usage (AI credits) only as Google states it: its own fraction, never a derived one.
+        if let p = pools.first(where: { ($0["type"] as? String) == "OVERAGE_CREDITS" }) {
+            let f = (p["used"] as? NSNumber)?.doubleValue
+            let pct = f.flatMap { $0.isFinite && $0 >= 0 && $0 <= 1.0001 ? min($0, 1) * 100 : nil }
+            let left = ((p["credits"] as? NSNumber)?.doubleValue).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            let value = pct.map { "\(percentText($0)) % used" }
+                ?? left.map { "\(NumberFormatter.localizedString(from: NSNumber(value: $0), number: .decimal)) credits left" }
+                ?? "available"
+            s.extras = [Extra(label: "AI credits (extra usage)", value: value,
+                              used: pct, footnote: "Used after the plan's limits, if turned on")]
+        }
+        return s
+    }
+    /// "GOOGLE_AI_PRO" → "Google AI Pro". Whatever Google sends; no plan sizes are assumed.
+    static func tierName(_ any: Any?) -> String {
+        guard let t = any as? String, !t.isEmpty, t.count <= 60 else { return "" }
+        if t.contains(" ") { return t }
+        // Internal codes, mapped as lobner/gemini-usage does (TIER1 → Pro; TIER2 / TIER_NEON → Ultra).
+        switch t { case "TIER1": return "Google AI Pro"; case "TIER2", "TIER_NEON": return "Google AI Ultra"; default: break }
+        return t.split(separator: "_").map { w in
+            let l = w.lowercased(); return l == "ai" ? "AI" : l.prefix(1).uppercased() + l.dropFirst()
+        }.joined(separator: " ")
+    }
+    static func validQueryID(_ s: String) -> String? {
+        s.count <= 200 && s.range(of: #"^[A-Za-z0-9/_:.+=-]{4,}$"#, options: .regularExpression) != nil ? s : nil
     }
 
     // muse.ai: the weekly allowance (% used, reset timestamp) and the non-expiring additional-token balance.
@@ -389,17 +450,21 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard completion != nil, Site.isFirstParty(webView.url, vendor) else { finish(.failure("signedOut")); return }
-        guard let script = self.script ?? (vendor == .muse ? WebScripts.muse : vendor == .devin ? WebScripts.devin : nil) else {
+        guard let script = self.script ?? (vendor == .muse ? WebScripts.muse : vendor == .devin ? WebScripts.devin
+                                            : vendor == .geminiApp ? WebScripts.geminiApp : nil) else {
             finish(.failure("changed", "no reader")); return
         }
         let args: [String: Any] = self.script != nil ? self.args
-            : ["actionID": ProviderSettings.museActionID ?? "", "org0": ProviderSettings.devinOrg ?? ""]
+            : ["actionID": ProviderSettings.museActionID ?? "", "org0": ProviderSettings.devinOrg ?? "",
+               "qid0": ProviderSettings.geminiQueryID ?? ""]
         webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .defaultClient) { [weak self] result in
             guard let self = self else { return }
             switch result {
             case .success(let any):
                 let e = Envelope(any as? [String: Any] ?? [:])
                 if self.vendor == .muse, let id = e.actionID { ProviderSettings.museActionID = id }
+                if self.vendor == .geminiApp, let q = (any as? [String: Any])?["queryID"] as? String,
+                   let id = WebParse.validQueryID(q) { ProviderSettings.geminiQueryID = id }
                 self.finish(e)
             case .failure: self.finish(.failure("changed", "script error"))
             }
@@ -451,6 +516,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         open[v]?.window.close()
         ProviderSettings.setSignedIn(v, false)
         if v == .muse { ProviderSettings.museActionID = nil }
+        if v == .geminiApp { ProviderSettings.geminiQueryID = nil }
         guard let id = ProviderSettings.storeID(v, create: false) else { done(); return }
         ProviderSettings.dropStoreID(v)
         WKWebsiteDataStore.remove(forIdentifier: id) { _ in DispatchQueue.main.async { done() } }
@@ -472,7 +538,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         web.navigationDelegate = self
         web.uiDelegate = self
         window.contentView = web
-        if v == .duet {        // collect the page's own same-origin API paths (redacted) while the user browses
+        if v == .duet || v == .geminiApp {   // collect the page's own API paths (redacted) while the user browses
             poll = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.collect(nil) }
             }
@@ -480,7 +546,8 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     }
 
     private func collect(_ done: (() -> Void)?) {
-        web.evaluateJavaScript(WebScripts.discover, in: nil, in: .defaultClient) { [weak self] r in
+        web.callAsyncJavaScript(WebScripts.discover, arguments: ["origin": Site.origin(vendor)?.absoluteString ?? ""],
+                                in: nil, in: .defaultClient) { [weak self] r in
             if let self = self, case .success(let any) = r, let o = any as? [String: Any] {
                 (o["paths"] as? [String] ?? []).forEach { self.seen.insert($0) }
                 if let p = o["page"] as? String { self.pages.insert(p) }
@@ -495,7 +562,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         let out: [String: Any] = ["at": ISO8601DateFormatter().string(from: Date()),
                                   "pages": pages.sorted(), "requests": seen.sorted()]
         if let d = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
-            Paths.write(d, to: "\(Paths.cache)/duet-discovery.json")
+            Paths.write(d, to: "\(Paths.cache)/\(vendor.rawValue)-discovery.json")
         }
     }
 
@@ -535,7 +602,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         poll?.invalidate(); poll = nil
         for (v, w) in popups { v.stopLoading(); w.orderOut(nil); w.contentView = nil }
         popups = [:]
-        if vendor == .duet { let me = self; collect { me.saveDiscovery() } }
+        if vendor == .duet || vendor == .geminiApp { let me = self; collect { me.saveDiscovery() } }
         web.stopLoading()
         Self.open[vendor] = nil
         ProviderSettings.setSignedIn(vendor, true)
@@ -549,7 +616,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
 enum WebScripts {
     /// Sign-in window, claude.ai only: same-origin fetch/XHR paths this page made, with ids and query values removed.
     static let discover = #"""
-    (() => {
+    return (() => {
       const red = p => p.split('/').map(x => /^[0-9a-f-]{16,}$|^\d{4,}$|^[A-Za-z]+_[A-Za-z0-9]{8,}$/i.test(x) ? '<id>' : x).join('/');
       const paths = performance.getEntriesByType('resource')
         .filter(e => e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest')
@@ -557,8 +624,108 @@ enum WebScripts {
           + (u.search ? '?' + [...u.searchParams.keys()].join('&') : ''); } catch (_) { return null; } })
         .filter(Boolean);
       performance.clearResourceTimings && paths.length > 200 && performance.clearResourceTimings();
-      return {paths: [...new Set(paths)], page: location.origin === 'https://claude.ai' ? red(location.pathname) : null};
+      return {paths: [...new Set(paths)], page: location.origin === origin ? red(location.pathname) : null};
     })()
+    """#
+
+    /// Gemini app usage: the Usage limits page's own persisted GraphQL query (UsagePageQuery), as in
+    /// lobner/gemini-usage (MIT). The query id changes every Gemini deploy: found in the usage page bundle named by
+    /// the app page's import map (public, fetched without credentials), cached, re-found when rejected. Returns only
+    /// the tier and per-pool type / fraction used / reset; never the page, a cookie or the account name.
+    static let geminiApp = #"""
+    try {
+      if (location.origin !== 'https://gemini.google.com') return {outcome: 'changed', detail: 'origin'};
+      const ASSETS = 'https://www.gstatic.com/bg3/boq-bard-web/islands/assets/';
+      const PATH = '/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery';
+      const VARS = {g1Request: {entrypoints: ['GEMINI_USAGE_SETTINGS_UPGRADE_BANNER', 'GEMINI_USAGE_SETTINGS_AI_CREDITS_UPSELL_CARD',
+                      'GEMINI_USAGE_SETTINGS_UPGRADE_AND_CREDITS_BANNER']},
+                    workspaceRequest: {recommendationsForSurfaceRequests: [{recommendationSurface:
+                      {rpOnramp: 'GEMINI_CHAT_USAGE_LIMITS_UPSELL', version: '1'}, maxRecommendationCount: 1}]}};
+      const away = r => r.type === 'opaqueredirect' || r.status === 401 || r.status === 403;
+      const discover = async () => {
+        const r = await fetch('/app', {credentials: 'include', redirect: 'manual'});
+        if (away(r)) return {signedOut: true};
+        if (!r.ok) return {http: r.status};
+        const html = await r.text();
+        const rank = n => n.startsWith('UsagePageSurface-') ? 0 : n.startsWith('UsagePageLoading-') ? 1 : n.startsWith('UsagePageError-') ? 3 : 2;
+        const bundles = [...new Set([...html.matchAll(/@messages\/assets\/(UsagePage[A-Za-z0-9_]*-[\w-]+\.js)/g)].map(m => m[1]))]
+          .sort((a, b) => rank(a) - rank(b));
+        for (const b of bundles) {
+          const j = await fetch(ASSETS + b, {credentials: 'omit'});
+          if (!j.ok) continue;
+          const m = /id:(["'`])([^"'`]+)\1,metadata:\{[^}]*\},name:(["'`])UsagePageQuery\3/.exec(await j.text());
+          if (m) return {id: m[2]};
+        }
+        return {};
+      };
+      const run = async id => {
+        const u = PATH + '?' + new URLSearchParams({query_signature: id, variables: JSON.stringify(VARS)});
+        const r = await fetch(u, {credentials: 'include', redirect: 'manual', headers: {accept: 'application/json'}});
+        if (away(r)) return {outcome: 'signedOut', status: r.status || null};
+        if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+        if (!r.ok) return {outcome: 'http', status: r.status, retry: r.status === 400 || r.status === 404};
+        const t = await r.text(), i = t.indexOf('[');
+        let p; try { p = JSON.parse(i >= 0 ? t.slice(i) : t); } catch (_) { return {outcome: 'changed', detail: 'json'}; }
+        if (!Array.isArray(p)) p = [p];
+        // getUsageInfo sits at viewer.rpcs (lobner, Nov 2026) or under the query's conditional branches
+        // (viewer.if_can_see_usage_limits[.if_extra_usage_enabled].rpcs, seen Dec 3 2026). Only `if_*` keys are followed.
+        const N = n => typeof n === 'number' && isFinite(n) ? n : null;
+        const S = s => typeof s === 'string' && s.length <= 64 ? s : null;
+        const C = c => typeof c === 'number' && isFinite(c) ? c : typeof c === 'string' && /^\d{1,15}(\.\d+)?$/.test(c) ? Number(c) : null;
+        for (const x of p) {
+          const v = x && x.data && x.data.viewer;
+          if (x && x.data && v === null) return {outcome: 'signedOut'};
+          const infos = [];
+          const find = (o, d) => {
+            if (!o || typeof o !== 'object' || Array.isArray(o) || d > 4) return;
+            const i = o.rpcs && o.rpcs.getUsageInfo;
+            if (i && Array.isArray(i.pools)) infos.push(i);
+            for (const k of Object.keys(o)) if (k.startsWith('if_')) find(o[k], d + 1);
+          };
+          find(v, 0);
+          if (!infos.length) continue;
+          const pools = {}, order = [];
+          let tier = null;
+          for (const i of infos) {
+            tier = tier || S(i.subscriptionTier);
+            for (const q of i.pools) {
+              if (!q || !S(q.poolType)) continue;
+              const e = pools[q.poolType] || (order.push(q.poolType), pools[q.poolType] = {type: q.poolType, used: null, resetsAt: null, credits: null});
+              if (e.used === null) e.used = N(q.percentageUsed);
+              if (e.resetsAt === null) e.resetsAt = S(q.gxu && q.gxu.windowRefreshesAt);
+              if (e.credits === null) e.credits = C(q.remainingCredits);
+            }
+          }
+          return {outcome: 'ok', data: {tier, pools: order.map(t => pools[t])}};
+        }
+        const err = (p.find(x => x && Array.isArray(x.errors)) || {}).errors;
+        if (typeof wantShape !== 'undefined' && wantShape === true) {   // `LimitBar --shape geminiapp` only
+          const KEEP = /(type|tier|plan|unit|kind|status|state|refresh|reset|period|window|pool|credit|name|__typename)/i;
+          const walk = (v, k, d) => {
+            if (d > 9) return '<deep>';
+            if (v === null || typeof v === 'number' || typeof v === 'boolean') return v;
+            if (typeof v === 'string') return KEEP.test(k) && !/email|account|display|user/i.test(k) && v.length <= 48
+              && !v.includes('@') && !/\s/.test(v.trim()) ? v : `<str:${v.length}>`;
+            if (Array.isArray(v)) return {_len: v.length, items: v.slice(0, 4).map(x => walk(x, k, d + 1))};
+            const o = {}; for (const [kk, vv] of Object.entries(v)) o[kk] = walk(vv, kk, d + 1); return o;
+          };
+          return {outcome: 'shape', data: {status: r.status, shape: walk(p, '', 0)}};
+        }
+        return {outcome: 'changed', detail: err ? 'gql: ' + String(err[0] && err[0].message || '').slice(0, 80) : 'no usage info', retry: true};
+      };
+      let id = /^[A-Za-z0-9\/_:.+=-]{4,200}$/.test(qid0 || '') ? qid0 : null, fresh = false;
+      if (!id) { const f = await discover(); if (f.signedOut) return {outcome: 'signedOut'}; if (f.http) return {outcome: 'http', status: f.http};
+                 id = f.id; fresh = true; }
+      if (!id) return {outcome: 'changed', detail: 'usage query not found'};
+      let res = await run(id);
+      if (res.retry && !fresh) {
+        const f = await discover();
+        if (f.id && f.id !== id) { id = f.id; res = await run(id); }
+      }
+      delete res.retry;
+      if (res.outcome === 'ok') res.queryID = id;
+      return res;
+    } catch (e) { return {outcome: 'network', detail: String(e && e.name || 'error').slice(0, 40)}; }
     """#
 
     /// Claude Duet promotional credit: claude.ai's own usage answer (the one its usage pages read), reduced to the

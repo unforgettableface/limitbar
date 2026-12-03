@@ -1,0 +1,1 @@
+{"outcome":"ok","data":{"tier":"GOOGLE_AI_PRO","pools":[{"type":"GXU_FIVE_HOURLY","used":0.1,"resetsAt":"2026-12-02T05:30:00Z"},{"type":"GXU_WEEKLY","used":0.5,"resetsAt":"2026-12-08"}]}}

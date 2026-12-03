@@ -56,6 +56,26 @@ check devin devin-expired.json "d['state']=='signedOut'" "401 without a prior se
 check devin devin-noorg.json "d['state']=='failed' and 'organization' in d['error']" "organization guidance"
 check devin devin-ratelimited-noheader.json "d['retryAfter']==3600" "429 without Retry-After waits an hour"
 
+# --- Gemini App (consumer subscription; NOT the Antigravity `gemini` vendor) ---
+check geminiapp geminiapp-ok.json "d['vendor']=='geminiapp' and d['bar']['label']=='5-hour' and d['bar']['used']==42 and [w['label'] for w in $W]==['5-hour','Week'] and $W[1]['used']==18 and d['plan']=='Google AI Pro'" "5-hour headline, week listed, plan from tier"
+check geminiapp geminiapp-ok.json "d['bar']['resetsAt'].startswith('2026-12-02T05:30:00') and $W[1]['resetsAt']=='2026-12-08T00:00:00Z' and 'extras' not in d" "RFC 3339 resets (fractional seconds); no credits = no extra row"
+check geminiapp geminiapp-zero.json "d['bar']['used']==0 and $W[1]['used']==0 and d['plan']=='Google AI Plus' and 'resetsAt' not in d['bar']" "0 % is a reading; no reset invented"
+check geminiapp geminiapp-full.json "d['bar']['used']==100 and $W[1]['used']==95 and d['plan']=='Google AI Ultra'" "100 % and a hot weekly window (bar shows '!')"
+check geminiapp geminiapp-missing-week.json "d['state']=='ok' and [w['label'] for w in $W]==['5-hour'] and any('Weekly' in n for n in d['notes'])" "missing weekly window is said, not invented"
+check geminiapp geminiapp-changed.json "d['state']=='failed' and 'changed' in d['error']" "no pools = changed"
+check geminiapp geminiapp-empty-pools.json "d['state']=='failed' and 'changed' in d['error']" "unknown pool types only = changed"
+check geminiapp geminiapp-invalid.json "d['state']=='failed' and 'invalid' in d['error'] and $W==[]" "fraction above 1 rejected, not clamped"
+check geminiapp geminiapp-gql-error.json "d['state']=='failed' and 'changed' in d['error']" "query rejected even after rediscovery"
+check geminiapp geminiapp-signedout.json "d['state']=='signedOut' and $W==[]" "never signed in = signed out"
+check geminiapp geminiapp-signedout.json "d['state']=='expired' and d['bar']['used']==30 and d['measuredAt']=='2026-12-02T20:00:00Z'" "session expired: last reading kept, marked, old time" --prev "$F/prev-geminiapp-ok.json"
+check geminiapp geminiapp-network.json "d['state']=='failed' and 'reach' in d['error'] and d['backoff']==[300,600,1200,2400]" "network failure, backoff"
+check geminiapp geminiapp-network.json "d['state']=='ok' and d['bar']['used']==30 and 'last known' in d['error'] and d['measuredAt']=='2026-12-02T20:00:00Z'" "stale: last good values kept with their own time" --prev "$F/prev-geminiapp-ok.json"
+check geminiapp geminiapp-ratelimited.json "d['retryAfter']==1200" "429 honours Retry-After"
+check geminiapp geminiapp-dateonly.json "$W[1]['resetDateOnly']==True and $W[1]['resetsAt']=='2026-12-08T00:00:00Z' and 'resetDateOnly' not in d['bar']" "date-only weekly reset stays a date"
+check geminiapp geminiapp-credits.json "d['extras'][0]['label'].startswith('AI credits') and d['extras'][0]['used']==10 and $W[0]['used']==20 and len($W)==2" "AI credits secondary, Google's own %, never a window"
+check geminiapp geminiapp-credits-nopct.json "d['extras'][0]['value']=='available' and 'used' not in d['extras'][0]" "credits without a fraction: no % invented"
+check geminiapp geminiapp-tier1-credits.json "d['plan']=='Google AI Pro' and d['bar']['used']==39 and round($W[1]['used'],2)==8.59 and d['extras'][0]['value']=='1,250 credits left' and 'used' not in d['extras'][0]" "TIER1 = Pro (as lobner maps it); credit balance shown, no % invented"
+
 # --- Claude Duet: Claude's pool, labelled shared ---
 check duet claude-ok.json "d['vendor']=='duet' and d['sharedWith']=='claude' and d['bar']['used']==10 and d['plan']=='Pro' and 'not an extra allowance' in d['notes'][0]" "mirrors Claude, labelled shared"
 END=1798790400   # 2027-01-01 08:00 UTC = just after Dec 31 2026 11:59 PM PT

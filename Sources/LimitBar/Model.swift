@@ -4,6 +4,9 @@ enum Vendor: String, CaseIterable, Codable {
     case claude, gemini, codex, grok
     // Web providers (this fork): read from the vendor's own site in an isolated web session, see Web.swift.
     case muse, devin
+    // The consumer Gemini app's own quota (gemini.google.com → Settings → Usage limits). Independent of `gemini`,
+    // which is the Antigravity CLI quota: the two are never combined.
+    case geminiApp = "geminiapp"
     // Not a quota of its own: mirrors Claude's plan limits, which Claude Duet shares (docs/web-providers.md).
     case duet
 
@@ -11,7 +14,7 @@ enum Vendor: String, CaseIterable, Codable {
     var kind: Kind {
         switch self {
         case .claude, .gemini, .codex, .grok: return .cli
-        case .muse, .devin: return .web
+        case .muse, .devin, .geminiApp: return .web
         case .duet: return .shared
         }
     }
@@ -19,25 +22,27 @@ enum Vendor: String, CaseIterable, Codable {
 
     var name: String {
         ["claude": "Claude", "gemini": "Gemini", "codex": "Codex", "grok": "Grok",
-         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet"][rawValue]!
+         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini App"][rawValue]!
     }
     /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out. Web providers have none.
     var cli: String { ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok"][rawValue] ?? "" }
     var product: String {
         ["claude": "Claude Code", "gemini": "Google Antigravity CLI", "codex": "Codex CLI", "grok": "Grok Build",
-         "muse": "muse.ai", "devin": "Devin", "duet": "Claude plan (shared)"][rawValue]!
+         "muse": "muse.ai", "devin": "Devin", "duet": "Claude plan (shared)",
+         "geminiapp": "Gemini app subscription"][rawValue]!
     }
     var loginHint: String {
         ["claude": "run `claude`, then /login", "gemini": "run `agy` once and sign in",
          "codex": "run `codex login`", "grok": "run `grok login`",
          "muse": "Sign in under Providers", "devin": "Sign in under Providers",
-         "duet": "sign in to Claude Code"][rawValue]!
+         "duet": "sign in to Claude Code", "geminiapp": "Sign in under Providers"][rawValue]!
     }
     /// An SVG in Resources/marks, or for the web providers an SF Symbol (prefixed "sf:"): no third-party logo
     /// files are added to the bundle.
     var mark: String {
         ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai",
-         "muse": "sf:m.circle", "devin": "sf:d.circle", "duet": "claude"][rawValue]!
+         "muse": "sf:m.circle", "devin": "sf:d.circle", "duet": "claude",
+         "geminiapp": "sf:sparkle"][rawValue]!
     }
 }
 

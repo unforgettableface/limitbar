@@ -106,7 +106,8 @@ Network access added: `https://claude.ai` (`/robots.txt`, `/new` once, `/api/org
   returns only whitelisted numbers and short labels (`Envelope`). Raw responses are not stored or logged.
 - Credentialed requests go only to `https://muse.ai` / `https://app.devin.ai`; the Devin request uses
   `redirect: 'error'`, the hidden view refuses any navigation off the origin (treated as signed out).
-- The sign-in window allows https only. Popup sign-ins (`window.open`) load in the same view. It sets a Safari product
+- The sign-in window allows https only. Popup sign-ins (`window.open`) open in a child LimitBar window that shares
+  the provider's own data store (nothing else). It sets a Safari product
   token in the user agent because some identity providers refuse embedded views without one; Google sign-in may still
   refuse an embedded WebKit view — use email/Apple/GitHub sign-in in that case.
 
@@ -148,3 +149,65 @@ Network access added: `https://claude.ai` (`/robots.txt`, `/new` once, `/api/org
 ### Display
 
 Reset times use 12-hour clock ("resets 6:00 PM", "resets Fri 6:00 PM"); date-only resets stay dates.
+
+## Gemini App (gemini.google.com consumer subscription)
+
+Added 2026-12-03, committed separately so it can be reviewed or sent upstream on its own. It is **not** the existing
+Gemini (Antigravity) provider: separate id (`geminiapp`), row, cache entry and settings; their percentages are never
+combined.
+
+Status: **Verified live** 2026-12-03 00:20 ET. Google AI Pro, 5-hour 39 % (resets 1:13 AM), week 8.6 % (resets
+Tue Dec 8 1:13 PM), matched by the user against Settings → Usage limits in their normal browser.
+
+### Source
+
+The page `gemini.google.com` → Settings → Usage limits runs a persisted GraphQL query, `UsagePageQuery`
+(same source as lobner/gemini-usage and derekfool/hajimi-ai-quota; nothing guessed):
+
+1. `GET https://gemini.google.com/app` (credentialed): its import map names the usage bundle
+   `UsagePageSurface-<hash>.js` (older deploys: `UsagePageLoading-`).
+2. `GET https://www.gstatic.com/bg3/boq-bard-web/islands/assets/<bundle>` with `credentials: 'omit'`: the bundle holds
+   `{id:"2/…", name:"UsagePageQuery"}`. The id changes per deploy; it is cached in `provider.geminiapp.queryID` and
+   rediscovered on HTTP 400/404.
+3. `GET https://gemini.google.com/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery?query_signature=<id>&variables=<the page's own variables>`
+   (credentialed, `redirect: 'manual'`). The answer is `)]}'` + a JSON array of payloads.
+
+`getUsageInfo` was at `viewer.rpcs` in lobner's code; on 2026-12-03 Google nests it under the query's conditional
+branches (`viewer.if_can_see_usage_limits.rpcs`, and `…if_extra_usage_enabled.rpcs` for AI credits). The reader
+follows only `if_*` keys, depth ≤ 4, and merges pools by `poolType`:
+
+| poolType | Shown as | Value |
+|---|---|---|
+| `GXU_FIVE_HOURLY` | headline bar, "5-hour" | `percentageUsed` (fraction → %), reset `gxu.windowRefreshesAt` (RFC 3339, full precision kept) |
+| `GXU_WEEKLY` | "Week", secondary warning (`!` when ≥ 90 %) | same |
+| `OVERAGE_CREDITS` | "AI credits" extra only | `remainingCredits` as "N credits left"; a % only if Google sends `percentageUsed` (no invented denominator) |
+
+Plan: `subscriptionTier` mapped as lobner does (`TIER1` → Google AI Pro, `TIER2`/`TIER_NEON` → Google AI Ultra);
+unknown tiers show no plan name. No plan sizes are hard-coded. `viewer: null` → signed out.
+
+### Security boundary
+
+- Option **A (implemented)**: isolated persistent `WKWebsiteDataStore(forIdentifier:)` for Gemini App only. First run:
+  Providers → "Sign in to Gemini" opens Google's normal web sign-in (MFA/passkeys through Google's own flow; LimitBar
+  never sees or types a password). Sign out deletes only this store and the cached query id.
+- No Chrome/Safari cookies or Google passwords are read; no cookie/token is stored in LimitBar's cache, state JSON or
+  UserDefaults. Only the normalized `{tier, pools}` leaves the page's isolated content world.
+- Credentialed requests go only to `https://gemini.google.com`; the gstatic bundle is fetched without credentials.
+  A redirect, 401 or 403 is treated as signed out (`.signedOut`; `.expired` after an earlier good reading).
+- Never logged: auth headers, cookies, tokens, account email, raw responses. `--probe --web --verbose` prints outcomes
+  and HTTP status only.
+- Option **B (not implemented, needs approval)**: lobner's browser-extension bridge reading the same query from the
+  user's own browser session and handing LimitBar the same normalized `{tier, pools}`. Only if A proves unreliable.
+
+### Diagnostics
+
+`LimitBar --shape geminiapp` (run the app bundle's binary so it uses the app's data store) prints the response
+*structure* in the signed-in session: keys, number types, enum-like strings; other strings become `<str:N>`, arrays
+are cut to 4 items, email/account/display/user keys are dropped. Used to find the Dec 3 nesting change.
+
+### Network access (new)
+
+`https://gemini.google.com` (`/robots.txt` as the hidden view's anchor, `/app`, the GraphQL GET) and
+`https://www.gstatic.com/bg3/boq-bard-web/islands/assets/` (bundle, no credentials). Same schedule as the other web
+providers: 30 min, ≥ 2 min apart, backoff on failure, 429 honours `Retry-After`. The query only reads; it uses no quota.
+

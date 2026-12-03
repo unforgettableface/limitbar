@@ -24,7 +24,7 @@ if args.contains("--probe") {
         case .gemini: all[v.rawValue] = Fetch.gemini()
         case .codex: all[v.rawValue] = Fetch.codexFromServer()
         case .grok: all[v.rawValue] = Fetch.grok()
-        case .muse, .devin:
+        case .muse, .devin, .geminiApp:
             // Web providers only with `--probe --web` (the plain probe stays the four CLIs, as upstream):
             // only when turned on and signed in here; one hidden fetch each, ≤ 30 s.
             guard args.contains("--web") else { continue }
@@ -109,6 +109,22 @@ if let i = args.firstIndex(of: "--shape"), i + 2 < args.count, args[i + 1] == "d
     let d = (try? JSONSerialization.data(withJSONObject: e.data, options: [.prettyPrinted, .sortedKeys])) ?? Data()
     print(String(decoding: d, as: UTF8.self))
     exit(e.outcome == "ok" ? 0 : 1)
+}
+
+// `LimitBar --shape geminiapp`: the structure of Gemini's usage-page answer in Gemini App's own signed-in session
+// (keys, numbers and enum-like strings only; other strings reduced to their length). Diagnostic, never cached.
+if let i = args.firstIndex(of: "--shape"), i + 1 < args.count, args[i + 1] == "geminiapp" {
+    _ = NSApplication.shared
+    var env: Envelope?
+    MainActor.assumeIsolated { WebFetcher.run(.geminiApp, script: WebScripts.geminiApp,
+                                                args: ["qid0": ProviderSettings.geminiQueryID ?? "", "wantShape": true],
+                                                anchor: nil, timeout: 45) { env = $0 } }
+    while env == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    let e = env!
+    FileHandle.standardError.write(Data("geminiapp: \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
+    let d = (try? JSONSerialization.data(withJSONObject: e.data, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+    print(String(decoding: d, as: UTF8.self))
+    exit(0)
 }
 
 // `LimitBar --parse-duet-promo <envelope.json> [--claude <snapshot.json>] [--now <unix>]`: the claude.ai promo answer
