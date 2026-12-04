@@ -28,12 +28,13 @@ targets:
       properties:
         com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
         com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: Development
         com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
         aps-environment: development
     info:
       path: iOS/Info.plist
       properties:
-        CFBundleDisplayName: LimitBar
+        CFBundleDisplayName: Room
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification, fetch]
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).refresh"]
@@ -59,7 +60,7 @@ targets:
     info:
       path: Widgets/Info.plist
       properties:
-        CFBundleDisplayName: LimitBar Widgets
+        CFBundleDisplayName: Room Widgets
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
@@ -92,11 +93,12 @@ targets:
       properties:
         com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
         com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: Development
         com.apple.developer.aps-environment: development
     info:
       path: MacSync/Info.plist
       properties:
-        CFBundleDisplayName: LimitBar Sync
+        CFBundleDisplayName: Room Sync
         LSUIElement: true
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
     settings:

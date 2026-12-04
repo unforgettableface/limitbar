@@ -39,7 +39,7 @@ struct SettingsView: View {
                                    value: store.snapshot.lastSyncSuccess.map { QuotaFormat.age($0, now: store.now) } ?? "never")
                     if let e = store.snapshot.lastSyncError { Text(e).font(.footnote).foregroundStyle(.secondary) }
                     ForEach(store.snapshot.sources, id: \.id) { s in
-                        LabeledContent(s.name, value: s.appVersion.map { "LimitBar \($0)" } ?? "")
+                        LabeledContent(s.name, value: s.appVersion.map { "Room \($0)" } ?? "")
                     }
                     Button("Sync now") { Task { await store.sync() } }
                 }

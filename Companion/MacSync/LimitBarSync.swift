@@ -12,6 +12,8 @@ import ServiceManagement
 ///   LimitBarSync --once          publish the current outbox once, print the result, exit (validation)
 ///   LimitBarSync --fetch         read back what the private database holds, print a summary, exit (validation)
 ///   LimitBarSync --login on|off  start automatically at login (SMAppService)
+///
+/// Prefer scripts/install-sync-agent.sh over --login: its LaunchAgent also restarts the helper if it exits.
 enum SyncAgent {
     static let outbox = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Caches/limitbar/companion/outbox.v1.json")
@@ -45,10 +47,26 @@ final class SyncLoop {
     private var lastPublished: Date?
     private var notBefore = Date.distantPast
     private var failures = 0
-    private var busy = false
+    private var busySince: Date?
     private var timer: Timer?
+    private var activity: NSObjectProtocol?
+    /// A CloudKit call that never returns would stop all publishing; past this, exit and let launchd start afresh.
+    private let stuckAfter: TimeInterval = 5 * 60
 
     func start() {
+        // No windows: without this App Nap can stretch the timer far past its interval.
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                                         reason: "Publishing quota readings")
+        // A backoff earned before sleep (usually "no network") says nothing about the network after wake.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
+                                                          queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.failures = 0; self.notBefore = .distantPast
+                if self.busySince != nil { self.busySince = Date() }     // time asleep is not time stuck
+                self.tick()
+            }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -57,12 +75,16 @@ final class SyncLoop {
     }
 
     func tick() {
-        guard !busy, Date() >= notBefore else { return }
+        if let since = busySince, Date().timeIntervalSince(since) > stuckAfter {
+            SyncAgent.log("publish stuck for \(Int(stuckAfter)) s; exiting for a restart")
+            exit(1)
+        }
+        guard busySince == nil, Date() >= notBefore else { return }
         guard let e = try? SyncAgent.readOutbox() else { return }             // no outbox yet, or LimitBar off
         if let last = lastPublished, e.generatedAt <= last { return }       // nothing new since the last publish
-        busy = true
+        busySince = Date()
         Task { @MainActor in
-            defer { busy = false }
+            defer { busySince = nil }
             do {
                 try await cloud.publish(e)
                 lastPublished = e.generatedAt; failures = 0
@@ -78,50 +100,56 @@ final class SyncLoop {
     }
 }
 
-let args = CommandLine.arguments
-
-func runAsync(_ body: @escaping @MainActor () async -> Int32) -> Never {
-    Task { @MainActor in exit(await body()) }
-    RunLoop.main.run()
-    exit(0)
-}
-
-if args.contains("--once") {
-    runAsync {
-        let cloud = CloudQuotaSync(containerID: SyncAgent.containerID)
-        if let issue = await cloud.accountIssue() { print("iCloud: \(issue)"); return 2 }
-        do {
-            let e = try SyncAgent.readOutbox()
-            try await cloud.publish(e)
-            print("published \(SyncAgent.summary(e))")
-            return 0
-        } catch { print("failed: \(error)"); return 1 }
-    }
-}
-
-if args.contains("--fetch") {
-    runAsync {
-        let cloud = CloudQuotaSync(containerID: SyncAgent.containerID)
-        if let issue = await cloud.accountIssue() { print("iCloud: \(issue)"); return 2 }
-        do {
-            let r = try await cloud.fetchChanges(since: nil)
-            print("records: \(r.envelopes.count), rejected: \(r.rejected.count)")
-            for e in r.envelopes { print(SyncAgent.summary(e)) }
-            return 0
-        } catch { print("failed: \(error) [\(CloudSyncIssue(error))]"); return 1 }
-    }
-}
-
-if let i = args.firstIndex(of: "--login"), i + 1 < args.count {
-    do {
-        if args[i + 1] == "on" { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-        print("login item: \(SMAppService.mainApp.status == .enabled ? "on" : "off")")
+@main
+@MainActor
+enum LimitBarSyncMain {
+    private static func runAsync(_ body: @escaping @MainActor () async -> Int32) -> Never {
+        Task { @MainActor in exit(await body()) }
+        RunLoop.main.run()
         exit(0)
-    } catch { print("login item: \(error)"); exit(1) }
-}
+    }
 
-let app = NSApplication.shared
-app.setActivationPolicy(.prohibited)      // no Dock icon, no menu: LimitBar's own menu bar item is the UI
-let loop = MainActor.assumeIsolated { SyncLoop() }
-MainActor.assumeIsolated { loop.start() }
-app.run()
+    static func main() {
+        let args = CommandLine.arguments
+
+        if args.contains("--once") {
+            runAsync {
+                let cloud = CloudQuotaSync(containerID: SyncAgent.containerID)
+                if let issue = await cloud.accountIssue() { print("iCloud: \(issue)"); return 2 }
+                do {
+                    let e = try SyncAgent.readOutbox()
+                    try await cloud.publish(e)
+                    print("published \(SyncAgent.summary(e))")
+                    return 0
+                } catch { print("failed: \(error)"); return 1 }
+            }
+        }
+
+        if args.contains("--fetch") {
+            runAsync {
+                let cloud = CloudQuotaSync(containerID: SyncAgent.containerID)
+                if let issue = await cloud.accountIssue() { print("iCloud: \(issue)"); return 2 }
+                do {
+                    let r = try await cloud.fetchChanges(since: nil)
+                    print("records: \(r.envelopes.count), rejected: \(r.rejected.count)")
+                    for e in r.envelopes { print(SyncAgent.summary(e)) }
+                    return 0
+                } catch { print("failed: \(error) [\(CloudSyncIssue(error))]"); return 1 }
+            }
+        }
+
+        if let i = args.firstIndex(of: "--login"), i + 1 < args.count {
+            do {
+                if args[i + 1] == "on" { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                print("login item: \(SMAppService.mainApp.status == .enabled ? "on" : "off")")
+                exit(0)
+            } catch { print("login item: \(error)"); exit(1) }
+        }
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)      // no Dock icon, no menu: LimitBar's own menu bar item is the UI
+        let loop = SyncLoop()
+        loop.start()
+        app.run()
+    }
+}

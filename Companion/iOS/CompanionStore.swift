@@ -22,6 +22,7 @@ final class CompanionStore: ObservableObject {
     private let files = CompanionConfig.files
     private lazy var cloud = CloudQuotaSync(containerID: CompanionConfig.cloudContainer)
     private var tickTimer: AnyCancellable?
+    private var syncAgain = false
     private let tokenKey = "cloud.changeToken"
 
     private init() {
@@ -30,8 +31,13 @@ final class CompanionStore: ObservableObject {
         #if DEBUG
         importDebugEnvelope()
         #endif
-        // Ages and countdowns move on their own: redraw once a minute while visible.
-        tickTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] in self?.now = $0 }
+        // Once a minute while visible: ages and countdowns move on their own, and a fetch covers a silent push
+        // that iOS throttled or dropped.
+        tickTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] t in
+            self?.now = t
+            guard UIApplication.shared.applicationState == .active else { return }
+            Task { @MainActor in await self?.sync(reason: "timer") }
+        }
     }
 
     #if DEBUG
@@ -60,9 +66,17 @@ final class CompanionStore: ObservableObject {
 
     /// Pull changes from CloudKit. Safe to call often: CloudKit returns only what changed since the last token.
     func sync(reason: String = "manual") async {
-        guard !syncing else { return }
+        // A request during a fetch (say, a push for a newer publish) runs once more afterwards.
+        guard !syncing else { syncAgain = true; return }
         syncing = true
         defer { syncing = false; now = Date() }
+        repeat {
+            syncAgain = false
+            await syncOnce()
+        } while syncAgain && !Task.isCancelled
+    }
+
+    private func syncOnce() async {
         snapshot.lastSyncAttempt = Date()
         if let issue = await cloud.accountIssue() {
             cloudIssue = issue.description

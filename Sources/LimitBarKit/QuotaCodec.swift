@@ -11,7 +11,7 @@ public enum QuotaCodecError: Error, Equatable, CustomStringConvertible {
         case .tooLarge(let n): return "payload too large (\(n) bytes)"
         case .malformed: return "payload is not a quota envelope"
         case .wrongSchema(let s): return "unknown schema \(s)"
-        case .unsupportedVersion(let v): return "made by a newer LimitBar (format v\(v)) — update this app"
+        case .unsupportedVersion(let v): return "made by a newer Room (format v\(v)) — update this app"
         }
     }
 }

@@ -2,10 +2,15 @@
 
 LimitBar on the Mac stays the only thing that reads AI quotas. The iPhone shows what the Mac publishes.
 
+**Name.** People see **Room**: the iPhone app, its widgets, the Mac app's bundle name and its messages, and the
+sync helper (**Room Sync**). Everything that keeps installs, sync and signing working still says LimitBar: bundle
+ids, the iCloud container, the App Group, the CloudKit zone, the widget kind, targets, the `LimitBar.app` and
+`LimitBar Sync.app` file names, the `LimitBar` command, the LaunchAgent label and cache paths.
+
 ```
  Mac                                                     iCloud (user's PRIVATE db)          iPhone
  ┌──────────────────────────────┐   outbox file   ┌───────────────┐   CKRecord per Mac  ┌──────────────────────────┐
- │ LimitBar (menu bar, ad-hoc)  │ ──────────────► │ LimitBar Sync │ ──────────────────► │ LimitBar app             │
+ │ LimitBar (menu bar, ad-hoc)  │ ──────────────► │ Room Sync     │ ──────────────────► │ Room app (iPhone)        │
  │ CLIs, logs, WebKit sessions  │ outbox.v1.json  │ (team-signed, │  zone LimitBarQuota │  CloudKit fetch/push     │
  │ → Snapshot → QuotaEnvelope   │                 │  CloudKit)    │                     │  → App Group state file  │
  └──────────────────────────────┘                 └───────────────┘                     │ Widgets read that file   │
@@ -35,7 +40,7 @@ measuredAt, issue, isCarriedOver, sharedWith }`
   checks the key set and scans for token/e-mail shapes).
 - Additive changes (new optional fields, new provider ids, new enum values) are not a version bump: readers
   ignore unknown keys and map unknown values to `unknown`. A new **major** version is refused with a
-  "made by a newer LimitBar — update this app" message.
+  "made by a newer Room — update this app" message.
 - `origin`: `collector` (a real Mac reading), `sample` (demo data in the app), `fixture` (tests). Only
   `collector` data is ever published to iCloud, and sample data never overwrites real data on the phone.
 
@@ -97,7 +102,7 @@ DEBUG iPhone builds ingest `LB_IMPORT_ENVELOPE=<file>` at launch (simulator), ex
    `… --fetch` → expect `records: 1` and the same summary. This proves Mac → CloudKit.
 3. iPhone (same Apple ID, iCloud Drive on): run LimitBarCompanion from Xcode. Expect your providers, the Mac's
    name and "updated N min ago", and no "Sample data" badge.
-4. Add the widget (Home Screen → edit → LimitBar → Provider quota), long-press → Edit Widget → pick a provider.
+4. Add the widget (Home Screen → edit → Room → Provider quota), long-press → Edit Widget → pick a provider.
 5. Change a quota on the Mac (use a CLI), wait for LimitBar to refresh; LimitBar Sync logs `published …`; the
    phone updates on push (often seconds, iOS may delay) or on opening the app; the widget follows.
 6. Staleness: quit LimitBar Sync, wait 45+ minutes: the app warns the Mac has not published; widgets show
@@ -107,3 +112,14 @@ DEBUG iPhone builds ingest `LB_IMPORT_ENVELOPE=<file>` at launch (simulator), ex
 CloudKit schema: the first publish from a development build creates the `QuotaEnvelope` record type in the
 **Development** environment. Before TestFlight/App Store, deploy the schema to Production in the CloudKit Console
 and switch `aps-environment` to `production`.
+
+## Keeping the sync helper running
+
+The menu bar app does not start LimitBar Sync. After installing it in /Applications, run once:
+
+```sh
+scripts/install-sync-agent.sh
+```
+
+This adds the per-user LaunchAgent `local.limitbar.sync.agent`, which starts the helper at login and restarts it
+whenever it exits. Log: `~/Library/Logs/LimitBarSync.log`. Remove with `scripts/install-sync-agent.sh --uninstall`.

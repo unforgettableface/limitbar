@@ -117,9 +117,12 @@ public struct QuotaWindow: Codable, Hashable, Sendable, Identifiable {
 
     /// The reset has happened since the reading: the old % is obsolete (not 0 %).
     public func resetPassed(at now: Date) -> Bool {
-        guard let r = resetsAt else { return false }
-        return (resetIsDateOnly ? r.addingTimeInterval(86_400) : r) <= now
+        guard let r = effectiveReset else { return false }
+        return r <= now
     }
+
+    /// The moment the reset counts as over: a date-only reset lasts through its day.
+    public var effectiveReset: Date? { resetIsDateOnly ? resetsAt?.addingTimeInterval(86_400) : resetsAt }
 
     public static func validPercent(_ v: Double) -> Double? { v.isFinite && v >= 0 && v <= 100 ? v : nil }
 

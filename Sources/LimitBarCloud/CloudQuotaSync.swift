@@ -9,6 +9,11 @@ public enum CloudSyncIssue: Equatable, Sendable, CustomStringConvertible {
 
     public init(_ error: Error) {
         guard let ck = error as? CKError else { self = .other(String(describing: error)); return }
+        #if DEBUG
+        if ck.code == .permissionFailure {
+            FileHandle.standardError.write(Data("LimitBar CloudKit permission diagnostic: \(String(reflecting: ck))\n".utf8))
+        }
+        #endif
         switch ck.code {
         case .notAuthenticated: self = .notAuthenticated
         case .networkUnavailable, .networkFailure: self = .network

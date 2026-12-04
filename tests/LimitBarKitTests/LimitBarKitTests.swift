@@ -275,3 +275,58 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         #expect(s.contains("42 percent used") && s.contains("last known value"))
     }
 }
+
+// MARK: - "Reset soonest" order
+
+@Suite struct ProviderSortTests {
+    /// A reading whose windows reset the given number of seconds from `now` (nil = no reset time).
+    func reading(_ id: ProviderID, resets: [TimeInterval?], status: ProviderStatus = .ok,
+                 carried: Bool = false) -> ProviderReading {
+        var p = provider(id, status: status, carried: carried)
+        p.windows = resets.enumerated().map { window("W\($0.offset)", 10, resetIn: $0.element) }
+        return ProviderReading(quota: p, source: mac, generatedAt: now, origin: .collector)
+    }
+    func order(_ r: [ProviderReading], at t: Date = now) -> [ProviderID] {
+        ProviderSort.resetSoonest.apply(to: r, now: t).map(\.id)
+    }
+
+    @Test func earliestFutureWindowRanks() {
+        let r = [reading(.claude, resets: [7200, 90_000]), reading(.codex, resets: [90_000, 60]),
+                 reading(.muse, resets: [-10, nil, 600])]
+        #expect(order(r) == [.codex, .muse, .claude])
+        #expect(ProviderSort.standard.apply(to: r, now: now) == r)
+    }
+
+    @Test func onlyCardWindowsCount() {
+        let r = [reading(.claude, resets: [500, 500, 500, 1]), reading(.codex, resets: [100])]
+        #expect(order(r) == [.codex, .claude])
+    }
+
+    @Test func tiesKeepIncomingOrder() {
+        let r = [reading(.muse, resets: [60]), reading(.claude, resets: [60]), reading(.codex, resets: [60])]
+        #expect(order(r) == [.muse, .claude, .codex])
+    }
+
+    @Test func unknownAndPastGoLast() {
+        let r = [reading(.claude, resets: [nil]), reading(.codex, resets: [-5]), reading(.gemini, resets: [0]),
+                 reading(.grok, resets: [60], status: .signedOut), reading(.muse, resets: [60])]
+        #expect(order(r) == [.muse, .claude, .codex, .gemini, .grok])
+    }
+
+    @Test func dateOnlyResetLastsThroughItsDay() {
+        var day = reading(.claude, resets: [])
+        day.quota.windows = [window("Month", 10, resetIn: -3600, dateOnly: true)]
+        #expect(day.nextReset(after: now) == now.addingTimeInterval(86_400 - 3600))
+        #expect(order([reading(.codex, resets: [90_000]), day]) == [.claude, .codex])
+    }
+
+    @Test func reordersWithNewDataAndTimeAndKeepsFlags() {
+        let stale = reading(.claude, resets: [60, 7200], status: .expired, carried: true)
+        let other = reading(.codex, resets: [3600])
+        #expect(order([other, stale]) == [.claude, .codex])
+        #expect(order([stale, other], at: now.addingTimeInterval(61)) == [.codex, .claude])
+        let sorted = ProviderSort.resetSoonest.apply(to: [other, stale], now: now)
+        #expect(sorted.first == stale && stale.freshness(now: now) == .stale)
+        #expect(order([stale, reading(.codex, resets: [30])]) == [.codex, .claude])
+    }
+}

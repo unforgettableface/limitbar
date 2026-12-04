@@ -109,7 +109,7 @@ struct ProviderWidgetView: View {
         case .locked(let name):
             MessageView(symbol: "lock.fill", title: "\(name) isn't tracked", subtitle: "Free tracks 2 providers", family: family)
         case .noData:
-            MessageView(symbol: "laptopcomputer.and.iphone", title: "No Mac synced", subtitle: "Open LimitBar", family: family)
+            MessageView(symbol: "laptopcomputer.and.iphone", title: "No Mac synced", subtitle: "Open Room", family: family)
         case .missing(let name):
             MessageView(symbol: "questionmark.circle", title: name, subtitle: "Not published by your Mac", family: family)
         }
@@ -278,7 +278,7 @@ struct ProviderWidget: Widget {
             ProviderWidgetView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Provider quota")
-        .description("One AI provider's limit as a ring, synced from LimitBar on your Mac.")
+        .description("One AI provider's limit as a ring, synced from Room on your Mac.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }

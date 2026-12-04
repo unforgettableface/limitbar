@@ -4,14 +4,24 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject private var store: CompanionStore
     @State private var showSettings = false
+    @AppStorage("dashboard.sort") private var sort = ProviderSort.standard
 
     var body: some View {
         NavigationStack {
             Group {
                 if store.snapshot.isEmpty { EmptyStateView() } else { list }
             }
-            .navigationTitle("LimitBar")
+            .navigationTitle("Room")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Picker("Sort", selection: $sort) {
+                            Text("Default order").tag(ProviderSort.standard)
+                            Text("Reset soonest").tag(ProviderSort.resetSoonest)
+                        }
+                    } label: { Image(systemName: "arrow.up.arrow.down") }
+                        .accessibilityLabel("Sort")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSettings = true } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
@@ -26,7 +36,7 @@ struct DashboardView: View {
         List {
             Section { SyncStatusHeader() }
             Section {
-                ForEach(store.trackedReadings) { r in
+                ForEach(sort.apply(to: store.trackedReadings, now: store.now)) { r in
                     NavigationLink(value: r.id) { ProviderCard(reading: r, now: store.now) }
                 }
             } header: {
@@ -67,7 +77,7 @@ struct SyncStatusHeader: View {
                 .accessibilityElement(children: .combine)
             }
             if store.macIsSilent, store.snapshot.hasRealData {
-                Label("Your Mac hasn't published recently. Numbers may be out of date — is LimitBar Sync running and the Mac awake?",
+                Label("Your Mac hasn't published recently. Numbers may be out of date — is Room Sync running and the Mac awake?",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.orange)
             }
@@ -101,7 +111,7 @@ struct ProviderCard: View {
                     if let plan = q.plan { Text(plan).font(.caption).foregroundStyle(.secondary) }
                 }
                 if q.hasReading {
-                    ForEach(q.windows.prefix(3)) { w in
+                    ForEach(q.windows.prefix(ProviderSort.cardWindowLimit)) { w in
                         WindowLine(window: w, freshness: f, now: now)
                     }
                 } else {
@@ -117,7 +127,7 @@ struct ProviderCard: View {
 
     private func accessibilityText(_ q: ProviderQuota, _ f: Freshness) -> String {
         guard q.hasReading else { return "\(q.name): \(QuotaFormat.status(q))" }
-        return q.windows.prefix(3).map { QuotaFormat.accessibility(q, $0, freshness: f, now: now) }.joined(separator: ". ")
+        return q.windows.prefix(ProviderSort.cardWindowLimit).map { QuotaFormat.accessibility(q, $0, freshness: f, now: now) }.joined(separator: ". ")
     }
 }
 
@@ -166,7 +176,7 @@ struct EmptyStateView: View {
         ContentUnavailableView {
             Label("No Mac has synced yet", systemImage: "laptopcomputer.and.iphone")
         } description: {
-            Text("LimitBar on your Mac reads your AI quotas. Run LimitBar Sync on that Mac, signed in to the same iCloud account as this iPhone, and your limits appear here.")
+            Text("Room on your Mac reads your AI quotas. Run Room Sync on that Mac, signed in to the same iCloud account as this iPhone, and your limits appear here.")
         } actions: {
             Button { Task { await store.sync() } } label: {
                 if store.syncing { ProgressView() } else { Text("Check again") }

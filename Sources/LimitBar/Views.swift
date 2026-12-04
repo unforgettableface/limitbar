@@ -588,7 +588,7 @@ private struct ProvidersPage: View {
                 row(v)
             }
             Hairline()
-            Text("Muse and Devin are read from their own sites in a private LimitBar web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
+            Text("Muse and Devin are read from their own sites in a private Room web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
                 .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
         }
