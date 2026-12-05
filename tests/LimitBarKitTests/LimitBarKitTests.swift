@@ -329,4 +329,26 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         #expect(sorted.first == stale && stale.freshness(now: now) == .stale)
         #expect(order([stale, reading(.codex, resets: [30])]) == [.codex, .claude])
     }
+
+    /// A reading with a 5-hour and a weekly window (nil = that window is absent).
+    func periods(_ id: ProviderID, fiveHour: TimeInterval?, week: TimeInterval?) -> ProviderReading {
+        var p = provider(id)
+        p.windows = (fiveHour.map { [window("5-hour", 10, resetIn: $0)] } ?? [])
+                  + (week.map { [window("Week", 10, resetIn: $0)] } ?? [])
+        return ProviderReading(quota: p, source: mac, generatedAt: now, origin: .collector)
+    }
+
+    @Test func fiveHourAndWeeklySortsRankOnlyTheirWindow() {
+        let r = [periods(.claude, fiveHour: 7200, week: 60),
+                 periods(.codex, fiveHour: 600, week: 86_400),
+                 periods(.muse, fiveHour: nil, week: 3600),
+                 periods(.gemini, fiveHour: -5, week: nil)]
+        #expect(ProviderSort.fiveHourSoonest.apply(to: r, now: now).map(\.id) == [.codex, .claude, .muse, .gemini])
+        #expect(ProviderSort.weekSoonest.apply(to: r, now: now).map(\.id) == [.claude, .muse, .codex, .gemini])
+        #expect(ProviderSort.resetSoonest.apply(to: r, now: now).map(\.id) == [.claude, .codex, .muse, .gemini])
+    }
+
+    @Test func earlierStoredChoiceStillReadsAsAnyReset() {
+        #expect(ProviderSort(rawValue: "resetSoonest") == .resetSoonest && ProviderSort.resetSoonest.period == nil)
+    }
 }

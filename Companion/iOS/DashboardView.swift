@@ -14,17 +14,19 @@ struct DashboardView: View {
             .navigationTitle("Room")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
+                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Settings")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Picker("Sort", selection: $sort) {
                             Text("Default order").tag(ProviderSort.standard)
-                            Text("Reset soonest").tag(ProviderSort.resetSoonest)
+                            Text("5-hour reset soonest").tag(ProviderSort.fiveHourSoonest)
+                            Text("Weekly reset soonest").tag(ProviderSort.weekSoonest)
+                            Text("Any reset soonest").tag(ProviderSort.resetSoonest)
                         }
                     } label: { Image(systemName: "arrow.up.arrow.down") }
                         .accessibilityLabel("Sort")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Settings")
                 }
             }
             .refreshable { await store.sync(reason: "pull") }
