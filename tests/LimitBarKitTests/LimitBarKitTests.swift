@@ -287,7 +287,7 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         return ProviderReading(quota: p, source: mac, generatedAt: now, origin: .collector)
     }
     func order(_ r: [ProviderReading], at t: Date = now) -> [ProviderID] {
-        ProviderSort.resetSoonest.apply(to: r, now: t).map(\.id)
+        ProviderSort.fiveHourSoonest.apply(to: r, now: t).map(\.id)
     }
 
     @Test func earliestFutureWindowRanks() {
@@ -325,7 +325,7 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         let other = reading(.codex, resets: [3600])
         #expect(order([other, stale]) == [.claude, .codex])
         #expect(order([stale, other], at: now.addingTimeInterval(61)) == [.codex, .claude])
-        let sorted = ProviderSort.resetSoonest.apply(to: [other, stale], now: now)
+        let sorted = ProviderSort.fiveHourSoonest.apply(to: [other, stale], now: now)
         #expect(sorted.first == stale && stale.freshness(now: now) == .stale)
         #expect(order([stale, reading(.codex, resets: [30])]) == [.codex, .claude])
     }
@@ -345,10 +345,36 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
                  periods(.gemini, fiveHour: -5, week: nil)]
         #expect(ProviderSort.fiveHourSoonest.apply(to: r, now: now).map(\.id) == [.codex, .claude, .muse, .gemini])
         #expect(ProviderSort.weekSoonest.apply(to: r, now: now).map(\.id) == [.claude, .muse, .codex, .gemini])
-        #expect(ProviderSort.resetSoonest.apply(to: r, now: now).map(\.id) == [.claude, .codex, .muse, .gemini])
     }
 
-    @Test func earlierStoredChoiceStillReadsAsAnyReset() {
-        #expect(ProviderSort(rawValue: "resetSoonest") == .resetSoonest && ProviderSort.resetSoonest.period == nil)
+    /// 5-hour and weekly windows with the given percent used.
+    func usage(_ id: ProviderID, fiveUsed: Double?, weekUsed: Double?, weekResetIn: TimeInterval = 86_400,
+               status: ProviderStatus = .ok) -> ProviderReading {
+        var p = provider(id, status: status)
+        if status == .ok {
+            p.windows = (fiveUsed.map { [window("5-hour", $0, resetIn: 3600)] } ?? [])
+                      + (weekUsed.map { [window("Week", $0, resetIn: weekResetIn)] } ?? [])
+        }
+        return ProviderReading(quota: p, source: mac, generatedAt: now, origin: .collector)
+    }
+
+    @Test func useFirstWeighsWeeklyWasteByFiveHourRoom() throws {
+        // 40 % used in 6 days: at that pace 53.3 % of the week is left unused at the reset in 24 h → 2.22 %/h,
+        // scaled by the 90 % left in the 5-hour window → 2.0.
+        let score = try #require(usage(.claude, fiveUsed: 10, weekUsed: 40).quota.useFirstScore(now: now))
+        #expect(abs(score - 2.0) < 0.001)
+        let r = [usage(.codex, fiveUsed: 10, weekUsed: 90),                       // on pace to use it all: 0
+                 usage(.gemini, fiveUsed: 100, weekUsed: 40),                     // 5-hour window spent: 0
+                 usage(.muse, fiveUsed: 10, weekUsed: 10, weekResetIn: 6 * 86_400),  // waste far off: 0.19
+                 usage(.grok, fiveUsed: nil, weekUsed: nil, status: .signedOut),  // nothing to rank
+                 usage(.claude, fiveUsed: 10, weekUsed: 40)]                      // 2.0
+        #expect(ProviderSort.useFirst.apply(to: r, now: now).map(\.id) == [.claude, .muse, .codex, .gemini, .grok])
+    }
+
+    @Test func useFirstWithoutAWeeklyWindowMeasuresTheFiveHour() throws {
+        // 50 % used 4 h into the window: that pace leaves 37.5 % unused in the last hour.
+        let score = try #require(usage(.codex, fiveUsed: 50, weekUsed: nil).quota.useFirstScore(now: now))
+        #expect(abs(score - 37.5) < 0.001)
+        #expect(usage(.claude, fiveUsed: nil, weekUsed: nil).quota.useFirstScore(now: now) == nil)
     }
 }

@@ -9,6 +9,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Your Mac") { SyncStatusHeader() }
+
                 Section {
                     ForEach(store.readings) { r in
                         let on = store.tracked.contains(r.id)

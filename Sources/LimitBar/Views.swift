@@ -1,4 +1,5 @@
 import AppKit
+import LimitBarKit
 import ServiceManagement
 import SwiftUI
 
@@ -86,6 +87,8 @@ final class PanelState: ObservableObject {
 
     @Published var page: Page { didSet { UserDefaults.standard.set(page.rawValue, forKey: "panelPage") } }
     @Published var range: Range { didSet { UserDefaults.standard.set(range.rawValue, forKey: "usageRange") } }
+    /// How the Limits page orders providers (the same choices as on the iPhone).
+    @Published var sort: ProviderSort { didSet { UserDefaults.standard.set(sort.rawValue, forKey: "limitsSort") } }
     /// The tallest the panel may be on this screen, and whether its content needs to scroll to fit;
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
@@ -94,6 +97,7 @@ final class PanelState: ObservableObject {
     init() {
         page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
         range = Range(rawValue: UserDefaults.standard.string(forKey: "usageRange") ?? "") ?? .week
+        sort = ProviderSort(rawValue: UserDefaults.standard.string(forKey: "limitsSort") ?? "") ?? .standard
     }
 }
 
@@ -138,7 +142,11 @@ struct PanelView: View {
 
     @ViewBuilder private var limits: some View {
         Hairline()
-        ForEach(Array(store.installed.enumerated()), id: \.element) { i, v in
+        let ordered = ui.sort.apply(to: store.installed, now: Date()) { v in
+            store.snaps[v].map(CompanionExport.provider)
+                ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: .cli, status: .unknown)
+        }
+        ForEach(Array(ordered.enumerated()), id: \.element) { i, v in
             if i > 0 { Hairline() }
             VendorSection(vendor: v, snap: store.snaps[v], busy: store.busy.contains(v),
                           signIn: { SignInWindow.show(v) { store.refreshOne(v) } })
@@ -158,6 +166,19 @@ struct PanelView: View {
             } else {
                 FooterButton(title: store.busy.isEmpty ? "Refresh" : "Refreshing…") { store.refresh(force: true) }
                     .disabled(!store.busy.isEmpty)
+                if ui.page == .limits {
+                    Menu {
+                        Picker("Sort", selection: $ui.sort) {
+                            ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 11, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Sort: \(ui.sort.title)")
+                    .accessibilityLabel("Sort")
+                }
             }
             Spacer()
             HStack(spacing: 6) {

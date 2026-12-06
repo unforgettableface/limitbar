@@ -285,5 +285,8 @@ struct ProviderWidget: Widget {
 
 @main
 struct LimitBarWidgets: WidgetBundle {
-    var body: some Widget { ProviderWidget() }
+    var body: some Widget {
+        ProviderWidget()
+        RoomLiveActivity()
+    }
 }

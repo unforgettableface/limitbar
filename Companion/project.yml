@@ -37,6 +37,7 @@ targets:
         CFBundleDisplayName: Room
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification, fetch]
+        NSSupportsLiveActivities: true
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).refresh"]
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)

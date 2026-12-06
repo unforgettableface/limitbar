@@ -28,6 +28,7 @@ final class CompanionStore: ObservableObject {
     private init() {
         snapshot = files.loadState()
         settings = files.loadSettings()
+        RoomTracking.shared.refresh(snapshot.readings)
         #if DEBUG
         importDebugEnvelope()
         #endif
@@ -60,6 +61,10 @@ final class CompanionStore: ObservableObject {
     var tracked: [ProviderID] { settings.selection.tracked(available: readings, tier: tier) }
     var trackedReadings: [ProviderReading] { tracked.compactMap { id in readings.first { $0.id == id } } }
     var lockedReadings: [ProviderReading] { readings.filter { !tracked.contains($0.id) } }
+    /// Something the dashboard should say even in its minimal look: demo data, a silent Mac, an iCloud problem.
+    var needsAttention: Bool {
+        snapshot.nonRealOrigin != nil || (macIsSilent && snapshot.hasRealData) || cloudIssue != nil
+    }
     var macIsSilent: Bool { FreshnessPolicy.standard.macIsSilent(lastGeneratedAt: snapshot.latestGeneratedAt, now: now) }
 
     // MARK: sync
@@ -145,6 +150,7 @@ final class CompanionStore: ObservableObject {
 
     private func persist(reloadWidgets: Bool) {
         try? files.saveState(snapshot)
+        RoomTracking.shared.refresh(readings)
         if reloadWidgets { WidgetCenter.shared.reloadAllTimelines() }
     }
 

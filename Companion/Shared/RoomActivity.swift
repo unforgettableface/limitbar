@@ -1,0 +1,75 @@
+import ActivityKit
+import LimitBarKit
+import SwiftUI
+
+/// Ring colours a user can give a provider. They tint only the Live Activity / Dynamic Island ring, so a model can
+/// be told apart at a glance; in-app rings and bars keep their level colours.
+enum RingColor: String, Codable, CaseIterable, Hashable, Sendable {
+    case orange, blue, green, purple, pink, teal, yellow, red, indigo, white
+
+    var color: Color {
+        switch self {
+        case .orange: return .orange
+        case .blue: return .blue
+        case .green: return .green
+        case .purple: return .purple
+        case .pink: return .pink
+        case .teal: return .teal
+        case .yellow: return .yellow
+        case .red: return .red
+        case .indigo: return .indigo
+        case .white: return .white
+        }
+    }
+    var name: String { rawValue.capitalized }
+
+    /// A stable default per provider, so two live providers rarely start out the same colour.
+    static func `default`(for id: ProviderID) -> RingColor {
+        let all = RingColor.allCases
+        return all[Int(id.rawValue.unicodeScalars.reduce(0) { ($0 &* 31 &+ $1.value) } % UInt32(all.count - 1))]
+    }
+}
+
+/// One Live Activity for all live-tracked providers. iOS shows at most one activity in the compact Dynamic
+/// Island (others shrink to minimal), so several providers share one activity: up to two rings each side.
+struct RoomActivityAttributes: ActivityAttributes {
+    struct Ring: Codable, Hashable, Identifiable, Sendable {
+        var id: String              // provider id
+        var name: String
+        var window: String          // "5-hour", "Week", …
+        var usedPercent: Double?
+        var resetsAt: Date?
+        var color: RingColor
+        var stale: Bool
+    }
+    struct ContentState: Codable, Hashable, Sendable {
+        var rings: [Ring]
+    }
+    static let maxRings = 4
+}
+
+/// A small coloured progress ring for the Live Activity and Dynamic Island: the fraction used, in the user's colour.
+struct ActivityRing: View {
+    var ring: RoomActivityAttributes.Ring
+    var lineWidth: CGFloat = 3
+    var showsPercent = false
+
+    var body: some View {
+        let fraction = min(1, max(0, (ring.usedPercent ?? 0) / 100))
+        ZStack {
+            Circle().stroke(ring.color.color.opacity(0.25), lineWidth: lineWidth)
+            Circle().trim(from: 0, to: fraction)
+                .stroke(ring.color.color.opacity(ring.stale ? 0.5 : 1),
+                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            if showsPercent {
+                Text(QuotaFormat.percent(ring.usedPercent))
+                    .font(.system(.callout, design: .rounded).weight(.semibold)).monospacedDigit()
+                    .minimumScaleFactor(0.5).lineLimit(1)
+                    .padding(lineWidth + 2)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("\(ring.name) \(ring.window): \(QuotaFormat.percent(ring.usedPercent)) used")
+    }
+}

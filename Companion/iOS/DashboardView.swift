@@ -3,46 +3,71 @@ import SwiftUI
 
 struct DashboardView: View {
     @EnvironmentObject private var store: CompanionStore
+    @StateObject private var tracking = RoomTracking.shared
     @State private var showSettings = false
+    @State private var notifyFor: ProviderReading?
+    @State private var colorFor: ProviderReading?
     @AppStorage("dashboard.sort") private var sort = ProviderSort.standard
+    @State private var barVisible = false
+    @State private var hideBar: Task<Void, Never>?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
         NavigationStack {
             Group {
                 if store.snapshot.isEmpty { EmptyStateView() } else { list }
             }
-            .navigationTitle("Room")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Settings")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Picker("Sort", selection: $sort) {
-                            Text("Default order").tag(ProviderSort.standard)
-                            Text("5-hour reset soonest").tag(ProviderSort.fiveHourSoonest)
-                            Text("Weekly reset soonest").tag(ProviderSort.weekSoonest)
-                            Text("Any reset soonest").tag(ProviderSort.resetSoonest)
-                        }
-                    } label: { Image(systemName: "arrow.up.arrow.down") }
-                        .accessibilityLabel("Sort")
+            .toolbar(.hidden, for: .navigationBar)
+            .overlay(alignment: .bottom) {
+                if barVisible || voiceOver || store.snapshot.isEmpty {
+                    BottomBar(sort: $sort, showSettings: $showSettings, onTouch: revealBar)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.easeInOut(duration: 0.25), value: barVisible)
             .refreshable { await store.sync(reason: "pull") }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(store) }
+            .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
+            .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium]) }
+            .alert("Room", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(tracking.message ?? "") }
+        }
+    }
+
+    /// The bar shows while scrolling and for a moment after, then gets out of the way.
+    private func revealBar() {
+        barVisible = true
+        hideBar?.cancel()
+        hideBar = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { barVisible = false }
         }
     }
 
     private var list: some View {
         List {
-            Section { SyncStatusHeader() }
+            if store.needsAttention { Section { SyncStatusHeader(problemsOnly: true) } }
             Section {
                 ForEach(sort.apply(to: store.trackedReadings, now: store.now)) { r in
-                    NavigationLink(value: r.id) { ProviderCard(reading: r, now: store.now) }
+                    NavigationLink(value: r.id) {
+                        ProviderCard(reading: r, now: store.now, live: tracking.isLive(r.id),
+                                     alerting: AlertWindow.allCases.contains { tracking.alert(r.id, $0) != nil })
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button { tracking.toggleLive(r.id) } label: {
+                            Label(tracking.isLive(r.id) ? "Stop live" : "Live",
+                                  systemImage: tracking.isLive(r.id) ? "stop.circle" : "dot.radiowaves.left.and.right")
+                        }
+                        .tint(tracking.isLive(r.id) ? .gray : .green)
+                        Button { notifyFor = r } label: { Label("Notify", systemImage: "bell") }
+                            .tint(.orange)
+                    }
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        Button { colorFor = r } label: { Label("Color", systemImage: "paintpalette") }
+                            .tint(tracking.color(r.id).color)
+                    }
                 }
-            } header: {
-                Text("Tracked")
             } footer: {
                 if let limit = store.tier.providerLimit {
                     Text("Free tracks \(limit) providers. Change which ones in Settings.")
@@ -53,14 +78,62 @@ struct DashboardView: View {
                     ForEach(store.lockedReadings) { r in LockedRow(reading: r) }
                 }
             }
+            Color.clear.frame(height: 40).listRowBackground(Color.clear)    // room above the bar
         }
+        .contentMargins(.top, 12, for: .scrollContent)
+        .modifier(RevealOnScroll(reveal: revealBar))
         .navigationDestination(for: ProviderID.self) { id in ProviderDetailView(id: id) }
+    }
+}
+
+/// Settings on the left, sort on the right: shown only while the list moves.
+private struct BottomBar: View {
+    @Binding var sort: ProviderSort
+    @Binding var showSettings: Bool
+    var onTouch: () -> Void
+
+    var body: some View {
+        HStack {
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Settings")
+            Spacer()
+            Menu {
+                Picker("Sort", selection: $sort) {
+                    ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+            } label: {
+                Image(systemName: "arrow.up.arrow.down").font(.title3).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Sort")
+            .accessibilityValue(sort.title)
+            .onTapGesture { onTouch() }
+        }
+        .padding(.horizontal, 12)
+        .background(Capsule().fill(.regularMaterial).shadow(color: .black.opacity(0.12), radius: 8, y: 2))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+    }
+}
+
+/// Calls `reveal` whenever the user scrolls.
+private struct RevealOnScroll: ViewModifier {
+    var reveal: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in if phase != .idle { reveal() } }
+        } else {
+            content.simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in reveal() })
+        }
     }
 }
 
 /// Where the numbers come from and how current they are.
 struct SyncStatusHeader: View {
     @EnvironmentObject private var store: CompanionStore
+    /// On the dashboard only what needs attention shows; the Macs and their ages live in Settings.
+    var problemsOnly = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -68,7 +141,7 @@ struct SyncStatusHeader: View {
                 SampleDataBadge(origin: origin)
                 Text("These numbers are demo data, not from your Mac.").font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(store.snapshot.envelopes, id: \.envelope.source.id) { s in
+            ForEach(problemsOnly ? [] : store.snapshot.envelopes, id: \.envelope.source.id) { s in
                 HStack {
                     Image(systemName: "laptopcomputer")
                     Text(s.envelope.source.name).font(.subheadline.weight(.medium))
@@ -86,7 +159,7 @@ struct SyncStatusHeader: View {
             if let issue = store.cloudIssue {
                 Label(issue, systemImage: "icloud.slash").font(.footnote).foregroundStyle(.secondary)
             }
-            if store.syncing { ProgressView().controlSize(.small) }
+            if store.syncing, !problemsOnly { ProgressView().controlSize(.small) }
         }
         .padding(.vertical, 2)
     }
@@ -95,6 +168,8 @@ struct SyncStatusHeader: View {
 struct ProviderCard: View {
     var reading: ProviderReading
     var now: Date
+    var live = false
+    var alerting = false
 
     var body: some View {
         let q = reading.quota
@@ -111,6 +186,9 @@ struct ProviderCard: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(q.name).font(.headline)
                     if let plan = q.plan { Text(plan).font(.caption).foregroundStyle(.secondary) }
+                    Spacer(minLength: 0)
+                    if live { Image(systemName: "dot.radiowaves.left.and.right").font(.caption).foregroundStyle(.green) }
+                    if alerting { Image(systemName: "bell.fill").font(.caption).foregroundStyle(.orange) }
                 }
                 if q.hasReading {
                     ForEach(q.windows.prefix(ProviderSort.cardWindowLimit)) { w in
@@ -128,8 +206,9 @@ struct ProviderCard: View {
     }
 
     private func accessibilityText(_ q: ProviderQuota, _ f: Freshness) -> String {
-        guard q.hasReading else { return "\(q.name): \(QuotaFormat.status(q))" }
-        return q.windows.prefix(ProviderSort.cardWindowLimit).map { QuotaFormat.accessibility(q, $0, freshness: f, now: now) }.joined(separator: ". ")
+        let marks = (live ? ". Live" : "") + (alerting ? ". Reset alert on" : "")
+        guard q.hasReading else { return "\(q.name): \(QuotaFormat.status(q))\(marks)" }
+        return q.windows.prefix(ProviderSort.cardWindowLimit).map { QuotaFormat.accessibility(q, $0, freshness: f, now: now) }.joined(separator: ". ") + marks
     }
 }
 
