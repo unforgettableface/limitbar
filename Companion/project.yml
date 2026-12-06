@@ -80,6 +80,17 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion.tests
         GENERATE_INFOPLIST_FILE: YES
+  LimitBarCompanionUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: LimitBarCompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LimitBarCompanion
   LimitBarSync:
     type: application
     platform: macOS
@@ -109,6 +120,6 @@ targets:
 schemes:
   LimitBarCompanion:
     build: { targets: { LimitBarCompanion: all, LimitBarWidgets: all } }
-    test: { targets: [LimitBarCompanionTests] }
+    test: { targets: [LimitBarCompanionTests, LimitBarCompanionUITests] }
   LimitBarSync:
     build: { targets: { LimitBarSync: all } }

@@ -52,7 +52,18 @@ private struct CompactRings: View {
     }
 }
 
-/// Clear cards: the ring with the percentage inside and the provider's name below.
+/// Liquid Glass, clear variant, just behind the ring (iOS 26+); nothing on older systems.
+private struct ClearGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.padding(4).glassEffect(.clear, in: Circle())
+        } else {
+            content.padding(4)
+        }
+    }
+}
+
+/// No panels: each ring sits on clear glass, the percentage inside and the provider's name below.
 private struct LockScreenRings: View {
     var rings: [RoomActivityAttributes.Ring]
     var body: some View {
@@ -61,6 +72,7 @@ private struct LockScreenRings: View {
                 VStack(spacing: 6) {
                     ActivityRing(ring: r, lineWidth: 6, showsPercent: true)
                         .frame(width: 58, height: 58)
+                        .modifier(ClearGlass())
                     Text(r.name).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                     if let reset = r.resetsAt, reset > Date() {
                         Text(timerInterval: Date()...reset, countsDown: true)
@@ -70,9 +82,7 @@ private struct LockScreenRings: View {
                         Text(r.window).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                .padding(10)
                 .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.ultraThinMaterial.opacity(0.5)))
             }
         }
     }

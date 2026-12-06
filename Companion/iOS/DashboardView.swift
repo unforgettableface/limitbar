@@ -18,10 +18,11 @@ struct DashboardView: View {
                 if store.snapshot.isEmpty { EmptyStateView() } else { list }
             }
             .toolbar(.hidden, for: .navigationBar)
-            .overlay(alignment: .bottom) {
+            .overlay(alignment: .bottomTrailing) {
                 if barVisible || voiceOver || store.snapshot.isEmpty {
-                    BottomBar(sort: $sort, showSettings: $showSettings, onTouch: revealBar)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    ControlPill(sort: $sort, showSettings: $showSettings)
+                        .padding(.trailing, 16).padding(.bottom, 8)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: barVisible)
@@ -57,7 +58,7 @@ struct DashboardView: View {
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button { tracking.toggleLive(r.id) } label: {
                             Label(tracking.isLive(r.id) ? "Stop live" : "Live",
-                                  systemImage: tracking.isLive(r.id) ? "stop.circle" : "dot.radiowaves.left.and.right")
+                                  systemImage: tracking.isLive(r.id) ? "stop.circle" : "smallcircle.filled.circle")
                         }
                         .tint(tracking.isLive(r.id) ? .gray : .green)
                         Button { notifyFor = r } label: { Label("Notify", systemImage: "bell") }
@@ -86,43 +87,47 @@ struct DashboardView: View {
     }
 }
 
-/// Settings on the left, sort on the right: shown only while the list moves.
-private struct BottomBar: View {
+/// Sort and settings in one small pill at the bottom right, shown only while the list moves.
+private struct ControlPill: View {
     @Binding var sort: ProviderSort
     @Binding var showSettings: Bool
-    var onTouch: () -> Void
 
     var body: some View {
-        HStack {
-            Button { showSettings = true } label: {
-                Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Settings")
-            Spacer()
+        HStack(spacing: 2) {
             Menu {
                 Picker("Sort", selection: $sort) {
                     ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             } label: {
-                Image(systemName: "arrow.up.arrow.down").font(.title3).frame(width: 44, height: 44)
+                Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 40)
             }
             .accessibilityLabel("Sort")
             .accessibilityValue(sort.title)
-            .onTapGesture { onTouch() }
+            Divider().frame(height: 20)
+            Button { showSettings = true } label: {
+                Image(systemName: "gearshape").frame(width: 44, height: 40)
+            }
+            .accessibilityLabel("Settings")
         }
-        .padding(.horizontal, 12)
-        .background(Capsule().fill(.regularMaterial).shadow(color: .black.opacity(0.12), radius: 8, y: 2))
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
+        .font(.body.weight(.medium))
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 4)
+        .background(Capsule().fill(.regularMaterial))
+        .overlay(Capsule().stroke(Color.primary.opacity(0.08)))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
     }
 }
 
-/// Calls `reveal` whenever the user scrolls.
+/// Calls `reveal` whenever the list moves: its scroll offset changes (iOS 18+), or a drag starts.
 private struct RevealOnScroll: ViewModifier {
     var reveal: () -> Void
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in if phase != .idle { reveal() } }
+            content
+                .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { old, new in
+                    if abs(new - old) > 0.5 { reveal() }
+                }
+                .onScrollPhaseChange { _, phase in if phase != .idle { reveal() } }
         } else {
             content.simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in reveal() })
         }
@@ -187,7 +192,10 @@ struct ProviderCard: View {
                     Text(q.name).font(.headline)
                     if let plan = q.plan { Text(plan).font(.caption).foregroundStyle(.secondary) }
                     Spacer(minLength: 0)
-                    if live { Image(systemName: "dot.radiowaves.left.and.right").font(.caption).foregroundStyle(.green) }
+                    if live {
+                        Image(systemName: "smallcircle.filled.circle").font(.caption)
+                            .foregroundStyle(RoomTracking.shared.color(reading.id).color)
+                    }
                     if alerting { Image(systemName: "bell.fill").font(.caption).foregroundStyle(.orange) }
                 }
                 if q.hasReading {
