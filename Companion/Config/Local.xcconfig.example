@@ -1,0 +1,3 @@
+// Copy to Local.xcconfig (git-ignored). Your Apple Developer team and a bundle-id prefix you own.
+DEVELOPMENT_TEAM = ABCDE12345
+LB_BUNDLE_PREFIX = com.example.limitbar

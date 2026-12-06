@@ -22,22 +22,133 @@ final class Store: ObservableObject {
     private var lastAccountCheck = Date.distantPast
     private var lastCodexServer = Date.distantPast
     private var claudeAccount: (signedIn: Bool, plan: String)?
+    /// Web providers: failures in a row and the earliest next try (backoff, Retry-After).
+    private var failures: [Vendor: Int] = [:]
+    private var notBefore: [Vendor: Date] = [:]
 
     private var cacheFile: String { "\(Paths.cache)/state.json" }
+    /// Muse, Devin and Claude Duet are cached apart, so state.json stays readable by upstream LimitBar (rollback).
+    private var webCacheFile: String { "\(Paths.cache)/state-web.json" }
+    /// Last normalized Duet promotional-credit reading (dollars, reset, end); nil until a verified source fills it.
+    private static var promoFile: String { "\(Paths.cache)/duet-promo.json" }
+    /// Duet promo reader state: nil = fine; otherwise shown on the Duet row next to the last good promo.
+    private var promoStatus: String?
+    private var promoBusy = false, promoLast = Date.distantPast, promoNotBefore = Date.distantPast, promoFailures = 0
+    private var promoExpired = false
+
+    private func duetSnap() -> Snapshot {
+        var st = promoStatus
+        if st == nil, !ProviderSettings.signedIn(.duet) { st = "sign in to claude.ai under Providers to read it" }
+        let c = snaps[.claude].flatMap { $0.state == .disabled ? nil : $0 }   // Duet's source even when Claude's row is off
+        return WebParse.duet(from: c, promo: Store.duetPromo, promoStatus: st)
+    }
+
+    private func pollPromo(force: Bool) {
+        guard ProviderSettings.enabled(.duet), ProviderSettings.signedIn(.duet), !promoBusy, !promoExpired || force,
+              Date() < (Store.duetPromo?.endsAt ?? DuetPromo.defaultEnd),           // retired: never asked again
+              promoNotBefore <= Date() else { return }
+        let age = Date().timeIntervalSince(promoLast)
+        if age < webMinGap { return }
+        let resetPassed = Store.duetPromo?.resetsAt.map { $0 < Date() } ?? false
+        guard force || resetPassed || age > 30 * 60 else { return }
+        promoBusy = true
+        let org = ProviderSettings.duetOrg
+        dispatchPrecondition(condition: .onQueue(.main))
+        MainActor.assumeIsolated {
+            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""],
+                           anchor: org == nil ? URL(string: "https://claude.ai/new") : nil, timeout: 45) { [weak self] e in
+                guard let self = self else { return }
+                self.promoBusy = false
+                self.promoLast = Date()
+                switch WebParse.duetPromo(e) {
+                case .ok(let p):
+                    if let o = e.data["org"] as? String { ProviderSettings.duetOrg = o }
+                    self.promoFailures = 0; self.promoStatus = nil; self.promoExpired = false
+                    if let p = p, let d = try? { let x = JSONEncoder(); x.dateEncodingStrategy = .iso8601; return try x.encode(p) }() {
+                        Paths.write(d, to: Store.promoFile)
+                    } else {
+                        try? FileManager.default.removeItem(atPath: Store.promoFile)
+                        self.promoStatus = "none on this account"
+                    }
+                case .signedOut:
+                    self.promoExpired = true
+                    self.promoStatus = "claude.ai session expired — sign in again under Providers"
+                case .staleOrg:
+                    ProviderSettings.duetOrg = nil; self.promoLast = .distantPast      // rediscover on the next tick
+                case .failed(let msg, let retry):
+                    self.promoFailures += 1
+                    self.promoNotBefore = Date().addingTimeInterval(Backoff.delay(failures: self.promoFailures, retryAfter: retry))
+                    self.promoStatus = "couldn't read — \(msg)"
+                }
+                if ProviderSettings.enabled(.duet) { self.snaps[.duet] = self.duetSnap() }
+                self.saveCache()
+            }
+        }
+    }
+
+    static var duetPromo: DuetPromo? {
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return (try? Data(contentsOf: URL(fileURLWithPath: Store.promoFile)))
+            .flatMap { try? dec.decode(DuetPromo.self, from: $0) }
+    }
     private let home = CLI.home
 
     /// Slow safety net per source even when nothing moved (another machine may spend the same quota).
-    private let idleInterval: [Vendor: TimeInterval] = [.claude: 20 * 60, .gemini: 30 * 60, .codex: 30 * 60, .grok: 30 * 60]
+    private let idleInterval: [Vendor: TimeInterval] = [.claude: 20 * 60, .gemini: 30 * 60, .codex: 30 * 60, .grok: 30 * 60,
+                                                        .muse: 30 * 60, .devin: 30 * 60, .geminiApp: 30 * 60]
     /// Minimum gap between polls when activity moved.
     private let busyInterval: [Vendor: TimeInterval] = [.claude: 60, .gemini: 5 * 60, .codex: 60, .grok: 5 * 60]
+    /// Web providers are never asked more often than this, even on hover or Refresh.
+    private let webMinGap: TimeInterval = 2 * 60
     /// A missing CLI is looked for again this often (it may have just been installed).
     private let missingInterval: TimeInterval = 5 * 60
 
-    /// Vendors the menu bar shows: everything whose CLI exists. Missing ones are listed in the panel only.
+    /// Vendors the panel lists: turned on, and for CLI vendors installed. Missing ones get one quiet line.
     var installed: [Vendor] {
         Vendor.allCases.filter { v in
+            guard ProviderSettings.enabled(v) else { return false }
             guard let s = snaps[v] else { return true }
-            return s.state != .missing
+            return s.state != .missing && s.state != .disabled
+        }
+    }
+    /// Vendors the menu bar shows: the panel's, minus those switched off for the bar.
+    var inBar: [Vendor] { installed.filter { ProviderSettings.inBar($0) } }
+
+    /// Settings changed (Providers page): re-publish so the bar and panel redraw, fetch what was turned on.
+    func settingsChanged(_ v: Vendor) {
+        if ProviderSettings.enabled(v) {
+            if snaps[v]?.state == .disabled { snaps[v] = nil }
+            if v == .duet { snaps[.duet] = duetSnap() } else { refreshOne(v) }
+        } else {
+            snaps[v] = .status(v, .disabled)
+        }
+        objectWillChange.send()
+        saveCache()
+    }
+
+    /// Explicit refresh of one provider (after sign-in), still subject to backoff.
+    func refreshOne(_ v: Vendor) {
+        if v == .duet {                       // after a claude.ai sign-in: read the promo now
+            promoExpired = false; promoNotBefore = .distantPast; promoFailures = 0; promoStatus = nil; promoLast = .distantPast
+            snaps[.duet] = duetSnap(); pollPromo(force: true); return
+        }
+        if v.kind == .web { notBefore[v] = nil; failures[v] = 0 }
+        if !busy.contains(v) { schedule(v, force: true) }
+    }
+
+    /// Sign-out: the provider's private web store is deleted; the last reading is dropped.
+    func signOut(_ v: Vendor) {
+        MainActor.assumeIsolated {          // called from the panel, on the main thread
+            SignInWindow.signOut(v) { [weak self] in
+                guard let self = self else { return }
+                if v == .duet {
+                    try? FileManager.default.removeItem(atPath: Store.promoFile); ProviderSettings.duetOrg = nil
+                    self.promoStatus = nil; self.snaps[.duet] = self.duetSnap(); self.saveCache(); return
+                }
+                self.snaps[v] = .status(v, .signedOut)
+                self.failures[v] = 0; self.notBefore[v] = nil
+                self.saveCache()
+            }
         }
     }
 
@@ -58,15 +169,30 @@ final class Store: ObservableObject {
     /// Called by the timer (every 30 s, cheap checks only), on wake, on hover and from the panel.
     func refresh(force: Bool = false, olderThan: TimeInterval? = nil) {
         guard !asleep else { return }
-        for v in Vendor.allCases where shouldPoll(v, force: force, olderThan: olderThan) {
+        CompanionExport.publish(snaps)          // heartbeat: re-written at most every 10 min when unchanged
+        for v in Vendor.allCases where v.kind != .shared && shouldPoll(v, force: force, olderThan: olderThan) {
             schedule(v, force: force)
         }
+        pollPromo(force: force)
     }
 
     private func shouldPoll(_ v: Vendor, force: Bool, olderThan: TimeInterval?) -> Bool {
-        if busy.contains(v) { return false }
+        // Claude is read for Duet too (same plan pool), even with Claude's own row switched off.
+        let wanted = ProviderSettings.enabled(v) || (v == .claude && ProviderSettings.enabled(.duet))
+        if busy.contains(v) || !wanted { return false }
         let last = lastPoll[v] ?? .distantPast
         let age = Date().timeIntervalSince(last)
+        if v.kind == .web {
+            // Never signed in here: nothing to ask. Backoff and a minimum gap apply even to Refresh.
+            guard ProviderSettings.signedIn(v) else { return snaps[v] == nil }
+            if snaps[v]?.state == .expired, !force { return false }    // only a new sign-in can help
+            if let nb = notBefore[v], nb > Date() { return false }
+            if age < webMinGap { return false }
+            if force { return true }
+            if let o = olderThan { return age > max(o, 10 * 60) }
+            if let s = snaps[v], s.windows.contains(where: { $0.resetPassed }) { return true }
+            return age > idleInterval[v]!
+        }
         if force { return true }
         if let s = snaps[v], s.state == .missing || s.state == .untrusted { return age > missingInterval }
         if v == .claude { return age > 30 }      // the file read is free; the expensive part is gated inside
@@ -90,6 +216,7 @@ final class Store: ObservableObject {
             candidates = [root, String(format: "%@/%04d/%02d/%02d", root, c.component(.year, from: d),
                                        c.component(.month, from: d), c.component(.day, from: d))]
         case .grok: candidates = ["\(home)/.grok/sessions"]
+        case .muse, .devin, .duet, .geminiApp: candidates = []
         }
         if v == .grok, let root = candidates.last, let subs = try? fm.contentsOfDirectory(atPath: root) {
             candidates += subs.map { "\(root)/\($0)" }       // one level down: per-project session folders
@@ -99,6 +226,29 @@ final class Store: ObservableObject {
 
     private func schedule(_ v: Vendor, force: Bool) {
         busy.insert(v)
+        if v.kind == .web {
+            // WebKit lives on the main thread; the fetch itself is asynchronous and bounded (30 s).
+            guard ProviderSettings.signedIn(v) else {
+                busy.remove(v); apply(v, .status(v, .signedOut)); return
+            }
+            let started = Date()
+            dispatchPrecondition(condition: .onQueue(.main))      // timer, wake, hover and panel all call on main
+            MainActor.assumeIsolated { WebFetcher.run(v) { [weak self] e in
+                guard let self = self else { return }
+                let (s, retry) = WebParse.snapshot(v, e)
+                self.busy.remove(v)
+                self.lastPoll[v] = started
+                if s.state == .ok {
+                    self.failures[v] = 0; self.notBefore[v] = nil
+                } else if s.state == .failed {
+                    let n = (self.failures[v] ?? 0) + 1
+                    self.failures[v] = n
+                    self.notBefore[v] = Date().addingTimeInterval(Backoff.delay(failures: n, retryAfter: retry))
+                }
+                self.apply(v, s)
+            } }
+            return
+        }
         let act = activity(v)
         let prev = snaps[v]                        // read on main; fetch runs on the queue
         queue.async { [weak self] in
@@ -151,33 +301,66 @@ final class Store: ObservableObject {
             return s
         case .grok:
             return Fetch.grok()
+        case .muse, .devin, .duet, .geminiApp:
+            return prev ?? .status(v, .failed)       // not reached: these are fetched in schedule / derived
         }
     }
 
     private func apply(_ v: Vendor, _ s: Snapshot) {
-        var s = s
-        if s.state == .failed, var old = snaps[v], old.state == .ok, !old.windows.isEmpty {
-            old.error = "Couldn't read — showing last known values" + (s.error.map { " (\($0))" } ?? "")   // our own fixed texts
-            s = old
-        }
-        if s.plan.isEmpty, s.state == .ok { s.plan = snaps[v]?.plan ?? "" }
-        snaps[v] = s
+        // "Expired" only after a good reading (kept in the cache across launches); closing the sign-in window
+        // without signing in stays plain "signed out".
+        snaps[v] = Store.merge(old: snaps[v], new: s, hadSession: false)
+        if v == .claude, ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() }
         saveCache()
+    }
+
+    /// A new reading against the last one. Pure, so tests/web.sh can check it through `LimitBar --parse --prev`.
+    /// - failed: keep the last good numbers with their own (old) time, plus the reason — never shown as fresh;
+    /// - a web provider that had a session and now reads as signed out is *expired*; its last numbers are kept,
+    ///   dimmed, but the bar shows "—";
+    /// - plan names survive a reading that lacks one.
+    static func merge(old: Snapshot?, new s: Snapshot, hadSession: Bool) -> Snapshot {
+        var s = s
+        if s.state == .signedOut, s.vendor.kind == .web, hadSession || old?.state == .ok || old?.state == .expired {
+            s.state = .expired
+            s.error = "Session expired — sign in again under Providers"
+            if let o = old, !o.windows.isEmpty {
+                s.windows = o.windows; s.bar = o.bar; s.measuredAt = o.measuredAt; s.plan = o.plan; s.extras = o.extras
+            }
+        }
+        if s.state == .failed, var o = old, o.state == .ok || o.state == .expired, !o.windows.isEmpty {
+            o.error = "Couldn't read — showing last known values" + (s.error.map { " (\($0))" } ?? "")   // our own fixed texts
+            s = o
+        }
+        if s.plan.isEmpty, s.state == .ok { s.plan = old?.plan ?? "" }
+        return s
     }
 
     // MARK: cache — percentages, reset times and plan names only
 
     private func loadCache() {
-        guard let d = try? Data(contentsOf: URL(fileURLWithPath: cacheFile)) else { return }
+        for file in [cacheFile, webCacheFile] {
+        guard let d = try? Data(contentsOf: URL(fileURLWithPath: file)) else { continue }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         if let s = try? dec.decode([String: Snapshot].self, from: d) {
-            for (k, v) in s { if let vendor = Vendor(rawValue: k), v.state == .ok { snaps[vendor] = v } }
+            for (k, v) in s {
+                guard let vendor = Vendor(rawValue: k), ProviderSettings.enabled(vendor) else { continue }
+                if v.state == .ok || (v.state == .expired && !v.windows.isEmpty) { snaps[vendor] = v }
+            }
         }
+        }
+        // Re-derive Duet so a cached promo window never outlives the promotion.
+        if ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() }
     }
 
     private func saveCache() {
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        let dict = Dictionary(uniqueKeysWithValues: snaps.map { ($0.key.rawValue, $0.value) })
-        if let d = try? enc.encode(dict) { Paths.write(d, to: cacheFile) }
+        // Only readings worth showing again: never an error-only snapshot. No raw response is ever kept.
+        let keep = snaps.filter { $0.value.state == .ok || ($0.value.state == .expired && !$0.value.windows.isEmpty) || $0.key.kind == .cli }
+        let cli = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind == .cli && $0.value.state != .disabled }.map { ($0.key.rawValue, $0.value) })
+        let web = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind != .cli }.map { ($0.key.rawValue, $0.value) })
+        if let d = try? enc.encode(cli) { Paths.write(d, to: cacheFile) }
+        if let d = try? enc.encode(web) { Paths.write(d, to: webCacheFile) }
+        CompanionExport.publish(snaps)          // iPhone companion outbox (no-op when unchanged)
     }
 }

@@ -1,0 +1,110 @@
+import Foundation
+import LimitBarKit
+
+/// Publishes the menu bar's normalized readings for the iPhone companion, as a local "outbox" file:
+/// ~/Library/Caches/limitbar/companion/outbox.v1.json (contract: LimitBarKit.QuotaEnvelope).
+///
+/// This app stays ad-hoc signed and never talks to iCloud itself. The separate, team-signed LimitBar Sync agent
+/// (Companion/MacSync) reads the outbox and saves it to the user's private CloudKit database. Without that agent
+/// the file is just a small local file: the menu bar is unaffected, and deleting it is harmless.
+/// Off switch: `defaults write io.github.dancik.limitbar companion.outbox -bool NO`.
+enum CompanionExport {
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "companion.outbox") == nil || UserDefaults.standard.bool(forKey: "companion.outbox")
+    }
+    static var directory: String {
+        let d = "\(Paths.cache)/companion"
+        try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return d
+    }
+    static var outboxPath: String { "\(directory)/outbox.v1.json" }
+
+    /// A random id made once for this Mac (not a hardware id), so several Macs can publish side by side.
+    static var sourceID: String {
+        let path = "\(directory)/source-id"
+        if let s = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           UUID(uuidString: s) != nil { return s }
+        let s = UUID().uuidString
+        Paths.write(Data(s.utf8), to: path)
+        return s
+    }
+
+    static var source: SourceDevice {
+        SourceDevice(id: sourceID, name: Host.current().localizedName ?? "Mac",
+                     appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+    }
+
+    // MARK: mapping (pure: tests/companion.sh runs it through `LimitBar --export-envelope`)
+
+    static func window(_ w: Window, id: String) -> QuotaWindow {
+        QuotaWindow(id: id, label: w.label, shortLabel: w.short, period: QuotaWindow.period(label: w.label, short: w.short),
+                    usedPercent: w.used, resetsAt: w.resetsAt, resetIsDateOnly: w.resetDateOnly == true)
+    }
+
+    static func provider(_ s: Snapshot) -> ProviderQuota {
+        // Window ids: slug of the label, made unique within the provider.
+        var seen: [String: Int] = [:]
+        var ids: [String] = []
+        for w in s.windows {
+            let base = QuotaWindow.slug(w.label)
+            let n = seen[base, default: 0]; seen[base] = n + 1
+            ids.append(n == 0 ? base : "\(base)-\(n + 1)")
+        }
+        var windows: [QuotaWindow] = []
+        for (w, id) in zip(s.windows, ids) { windows.append(window(w, id: id)) }
+        var headline: String? = nil
+        if let b = s.bar, let i = s.windows.firstIndex(of: b) { headline = ids[i] }
+        let kind: ProviderKind
+        switch s.vendor.kind {
+        case .cli: kind = .cli
+        case .web: kind = .web
+        case .shared: kind = .shared
+        }
+        var balances: [QuotaBalance] = []
+        for x in s.extras ?? [] {
+            balances.append(QuotaBalance(label: x.label, value: x.value, usedPercent: x.used, footnote: x.footnote))
+        }
+        // Store.merge re-sends the last good numbers after a failure with this fixed text, or as `expired`.
+        let failedCarry: Bool = s.error?.hasPrefix("Couldn't read") ?? false
+        let expiredCarry: Bool = s.state == .expired && !s.windows.isEmpty
+        var p = ProviderQuota(id: ProviderID(s.vendor.rawValue), name: s.vendor.name, kind: kind,
+                              status: ProviderStatus(rawValue: s.state.rawValue) ?? .unknown)
+        p.product = s.vendor.product
+        p.plan = s.plan.isEmpty ? nil : s.plan
+        p.headlineWindowID = headline
+        p.windows = windows
+        p.balances = balances
+        p.notes = s.notes
+        p.measuredAt = s.measuredAt
+        p.issue = s.error
+        p.isCarriedOver = failedCarry || expiredCarry
+        if let shared = s.sharedWith { p.sharedWith = ProviderID(shared.rawValue) }
+        return p
+    }
+
+    /// Every provider the panel would list (enabled; missing CLIs included so the phone can say why).
+    static func envelope(_ snaps: [Vendor: Snapshot], source: SourceDevice, now: Date,
+                         origin: DataOrigin = .collector) -> QuotaEnvelope {
+        let providers = Vendor.allCases.compactMap { v -> ProviderQuota? in
+            guard let s = snaps[v], s.state != .disabled else { return nil }
+            return provider(s)
+        }
+        return QuotaEnvelope(origin: origin, generatedAt: now, source: source, providers: providers)
+    }
+
+    // MARK: writing
+
+    private static var lastWritten: QuotaEnvelope?
+
+    /// Writes the outbox when the content changed, or at least every heartbeat so the phone can tell a live Mac
+    /// from a silent one. Cheap: a few KB, only on the main thread's existing save points and the 30 s timer.
+    static func publish(_ snaps: [Vendor: Snapshot], now: Date = Date(), policy: FreshnessPolicy = .standard) {
+        guard enabled else { return }
+        let e = envelope(snaps, source: source, now: now)
+        if let last = lastWritten, last.sameContent(as: e), now.timeIntervalSince(last.generatedAt) < policy.heartbeat { return }
+        guard let data = try? QuotaCodec.encode(e) else { return }
+        Paths.write(data, to: outboxPath)
+        lastWritten = e
+    }
+}

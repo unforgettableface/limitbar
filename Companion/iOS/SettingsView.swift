@@ -1,0 +1,81 @@
+import LimitBarKit
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var store: CompanionStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var limitAlert = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Your Mac") { SyncStatusHeader() }
+
+                Section {
+                    ForEach(store.readings) { r in
+                        let on = store.tracked.contains(r.id)
+                        Button {
+                            if store.toggleTracked(r.id) == .limitReached { limitAlert = true }
+                        } label: {
+                            HStack {
+                                Text(r.quota.name).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                            }
+                        }
+                        .accessibilityValue(on ? "Tracked" : "Not tracked")
+                    }
+                } header: {
+                    Text("Tracked providers")
+                } footer: {
+                    if let limit = store.tier.providerLimit {
+                        Text("The free version tracks up to \(limit) providers on this iPhone and its widgets. Pro (coming later) removes the limit.")
+                    } else {
+                        Text("Pro: every provider can be tracked.")
+                    }
+                }
+
+                Section("Sync") {
+                    LabeledContent("Last successful sync",
+                                   value: store.snapshot.lastSyncSuccess.map { QuotaFormat.age($0, now: store.now) } ?? "never")
+                    if let e = store.snapshot.lastSyncError { Text(e).font(.footnote).foregroundStyle(.secondary) }
+                    ForEach(store.snapshot.sources, id: \.id) { s in
+                        LabeledContent(s.name, value: s.appVersion.map { "Room \($0)" } ?? "")
+                    }
+                    Button("Sync now") { Task { await store.sync() } }
+                }
+
+                Section {
+                    Toggle("Show sample data", isOn: Binding(get: { store.settings.showSampleData },
+                                                             set: { store.setShowSampleData($0) }))
+                } footer: {
+                    Text("Demo numbers, always labelled \"Sample data\". They are replaced as soon as a Mac syncs.")
+                }
+
+                #if DEBUG
+                Section("Development") {
+                    Picker("Tier", selection: Binding(get: { store.settings.debugTier ?? .free },
+                                                      set: { store.setDebugTier($0) })) {
+                        Text("Free").tag(CompanionTier.free)
+                        Text("Pro").tag(CompanionTier.pro)
+                    }
+                    Button("Forget synced data", role: .destructive) { store.resetLocalData() }
+                }
+                #endif
+
+                Section {
+                    Text("Your Mac reads the limits; this iPhone only shows what your Mac publishes to your private iCloud. Nothing here contacts an AI provider, and no account credentials leave the Mac.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .alert("Free limit reached", isPresented: $limitAlert) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Untrack a provider first. Unlimited providers will come with Pro.")
+            }
+        }
+    }
+}

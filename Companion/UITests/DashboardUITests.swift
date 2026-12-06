@@ -1,0 +1,68 @@
+import XCTest
+
+/// The sort/settings pill: hidden at launch, shown while the list scrolls, hidden again a few seconds later.
+final class DashboardUITests: XCTestCase {
+    func testControlPillShowsOnScrollThenHides() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let settings = app.buttons["Settings"]
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "dashboard list")
+        sleep(6)                                    // let any launch-time reveal time out
+        XCTAssertFalse(settings.exists, "pill hidden at launch")
+
+        list.swipeUp()
+        XCTAssertTrue(settings.waitForExistence(timeout: 2), "pill shows while scrolling")
+        XCTAssertTrue(app.buttons["Sort"].exists, "sort is in the pill")
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.lifetime = .keepAlways; add(shot)
+
+        sleep(2)
+        XCTAssertTrue(settings.exists, "pill stays a few seconds")
+        sleep(5)
+        XCTAssertFalse(settings.exists, "pill hides after scrolling stops")
+
+        list.swipeDown()
+        XCTAssertTrue(settings.waitForExistence(timeout: 2), "pill shows again")
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 3), "settings opens")
+    }
+
+    /// Starts live tracking on the first card, captures the Dynamic Island and the Lock Screen card, then stops it.
+    func testLiveActivityRings() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let cell = app.collectionViews.firstMatch.cells.element(boundBy: 0)
+        XCTAssertTrue(cell.waitForExistence(timeout: 10))
+        cell.swipeLeft()
+        let live = app.buttons["Live"]
+        let alreadyLive = !live.waitForExistence(timeout: 2)
+        if !alreadyLive { live.tap() }
+        sleep(2)
+
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        keep(XCUIScreen.main.screenshot(), "dynamic-island")
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.0))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)))
+        sleep(3)
+        keep(XCUIScreen.main.screenshot(), "lock-screen-card")
+        springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
+            .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+        sleep(1)
+
+        app.activate()
+        if !alreadyLive {
+            let c = app.collectionViews.firstMatch.cells.element(boundBy: 0)
+            XCTAssertTrue(c.waitForExistence(timeout: 5))
+            c.swipeLeft()
+            let stop = app.buttons["Stop live"]
+            XCTAssertTrue(stop.waitForExistence(timeout: 3))
+            stop.tap()
+        }
+    }
+
+    private func keep(_ s: XCUIScreenshot, _ name: String) {
+        let a = XCTAttachment(screenshot: s); a.name = name; a.lifetime = .keepAlways; add(a)
+    }
+}

@@ -9,14 +9,14 @@ VERSION="$(cat VERSION)"
 
 if [[ "${2:-}" == "--universal" ]]; then
   # One arch at a time, then lipo: SwiftPM's multi-arch (xcbuild) path rejects the Swift 5 language mode.
-  for a in arm64 x86_64; do swift build -c release --arch "$a"; done
+  for a in arm64 x86_64; do swift build -c release --product LimitBar --arch "$a"; done
   BIN="$(mktemp -d)/LimitBar"
   lipo -create -output "$BIN" \
     "$(swift build -c release --arch arm64 --show-bin-path)/LimitBar" \
     "$(swift build -c release --arch x86_64 --show-bin-path)/LimitBar"
   lipo -info "$BIN"
 else
-  swift build -c release
+  swift build -c release --product LimitBar   # only the menu bar app: never the CloudKit companion targets
   BIN="$(swift build -c release --show-bin-path)/LimitBar"
 fi
 
@@ -32,8 +32,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>io.github.dancik.limitbar</string>
-  <key>CFBundleName</key><string>LimitBar</string>
-  <key>CFBundleDisplayName</key><string>LimitBar</string>
+  <key>CFBundleName</key><string>Room</string>
+  <key>CFBundleDisplayName</key><string>Room</string>
   <key>CFBundleExecutable</key><string>LimitBar</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
