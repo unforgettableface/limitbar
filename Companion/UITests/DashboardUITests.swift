@@ -8,7 +8,7 @@ final class DashboardUITests: XCTestCase {
         let settings = app.buttons["Settings"]
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 10), "dashboard list")
-        sleep(4)                                    // let any launch-time reveal time out
+        sleep(6)                                    // let any launch-time reveal time out
         XCTAssertFalse(settings.exists, "pill hidden at launch")
 
         list.swipeUp()
@@ -16,7 +16,9 @@ final class DashboardUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Sort"].exists, "sort is in the pill")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.lifetime = .keepAlways; add(shot)
 
-        sleep(4)
+        sleep(2)
+        XCTAssertTrue(settings.exists, "pill stays a few seconds")
+        sleep(5)
         XCTAssertFalse(settings.exists, "pill hides after scrolling stops")
 
         list.swipeDown()

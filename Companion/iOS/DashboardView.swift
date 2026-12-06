@@ -20,7 +20,7 @@ struct DashboardView: View {
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
                 if barVisible || voiceOver || store.snapshot.isEmpty {
-                    ControlPill(sort: $sort, showSettings: $showSettings)
+                    ControlPill(sort: $sort, showSettings: $showSettings, touched: revealBar)
                         .padding(.trailing, 16).padding(.bottom, 8)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -36,12 +36,13 @@ struct DashboardView: View {
         }
     }
 
-    /// The bar shows while scrolling and for a moment after, then gets out of the way.
-    private func revealBar() {
+    /// The pill shows while scrolling and for a few seconds after (longer once touched), then gets out of the way.
+    private func revealBar() { revealBar(for: 5) }
+    private func revealBar(for seconds: Double) {
         barVisible = true
         hideBar?.cancel()
         hideBar = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(seconds))
             if !Task.isCancelled { barVisible = false }
         }
     }
@@ -91,30 +92,33 @@ struct DashboardView: View {
 private struct ControlPill: View {
     @Binding var sort: ProviderSort
     @Binding var showSettings: Bool
+    var touched: () -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 10) {
             Menu {
                 Picker("Sort", selection: $sort) {
                     ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             } label: {
-                Image(systemName: "arrow.up.arrow.down").frame(width: 44, height: 40)
+                Image(systemName: "arrow.up.arrow.down").frame(width: 48, height: 44)
             }
+            .simultaneousGesture(TapGesture().onEnded { touched() })
             .accessibilityLabel("Sort")
             .accessibilityValue(sort.title)
-            Divider().frame(height: 20)
+            Divider().frame(height: 22)
             Button { showSettings = true } label: {
-                Image(systemName: "gearshape").frame(width: 44, height: 40)
+                Image(systemName: "gearshape").frame(width: 48, height: 44)
             }
             .accessibilityLabel("Settings")
         }
         .font(.body.weight(.medium))
         .foregroundStyle(.primary)
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 8)
         .background(Capsule().fill(.regularMaterial))
         .overlay(Capsule().stroke(Color.primary.opacity(0.08)))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+        .onChange(of: sort) { touched() }
     }
 }
 

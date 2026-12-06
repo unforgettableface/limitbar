@@ -52,14 +52,13 @@ private struct CompactRings: View {
     }
 }
 
-/// Liquid Glass, clear variant, just behind the ring (iOS 26+); nothing on older systems.
+/// A clear, glass-like disc behind the ring: a faint fill and a hairline edge, no blur. (`glassEffect` is not
+/// drawn in Live Activities, and it hid the rings.)
 private struct ClearGlass: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.padding(4).glassEffect(.clear, in: Circle())
-        } else {
-            content.padding(4)
-        }
+        content.padding(4)
+            .background(Circle().fill(Color.white.opacity(0.08)))
+            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
     }
 }
 

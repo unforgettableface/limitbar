@@ -173,7 +173,7 @@ struct PanelView: View {
                         }
                         .pickerStyle(.inline)
                     } label: {
-                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 11, weight: .medium))
+                        Label("Sort: \(ui.sort.title)", systemImage: "arrow.up.arrow.down").font(.system(size: 12))
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("Sort: \(ui.sort.title)")
