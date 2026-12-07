@@ -35,6 +35,7 @@ targets:
       path: iOS/Info.plist
       properties:
         CFBundleDisplayName: Room
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification, fetch]
         NSSupportsLiveActivities: true
@@ -46,6 +47,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
   LimitBarWidgets:
     type: app-extension
@@ -62,6 +64,7 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Room Widgets
+        CFBundleVersion: "2"
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
