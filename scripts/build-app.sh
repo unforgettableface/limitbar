@@ -32,8 +32,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>io.github.dancik.limitbar</string>
-  <key>CFBundleName</key><string>Room</string>
-  <key>CFBundleDisplayName</key><string>Room</string>
+  <key>CFBundleName</key><string>Roomies</string>
+  <key>CFBundleDisplayName</key><string>Roomies</string>
   <key>CFBundleExecutable</key><string>LimitBar</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

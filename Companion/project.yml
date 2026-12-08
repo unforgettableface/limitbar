@@ -34,8 +34,8 @@ targets:
     info:
       path: iOS/Info.plist
       properties:
-        CFBundleDisplayName: Room
-        CFBundleVersion: "3"
+        CFBundleDisplayName: Roomies
+        CFBundleVersion: "4"
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification, fetch]
         NSSupportsLiveActivities: true
@@ -63,8 +63,8 @@ targets:
     info:
       path: Widgets/Info.plist
       properties:
-        CFBundleDisplayName: Room Widgets
-        CFBundleVersion: "3"
+        CFBundleDisplayName: Roomies Widgets
+        CFBundleVersion: "4"
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
@@ -113,7 +113,7 @@ targets:
     info:
       path: MacSync/Info.plist
       properties:
-        CFBundleDisplayName: Room Sync
+        CFBundleDisplayName: Roomies Sync
         LSUIElement: true
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
     settings:

@@ -66,7 +66,7 @@ final class RoomTracking: ObservableObject {
             live.removeAll { $0 == id.rawValue }
         } else {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-                message = "Live Activities are off for Room. Turn them on in Settings → Room."
+                message = "Live Activities are off for Roomies. Turn them on in Settings → Roomies."
                 return
             }
             guard live.count < RoomActivityAttributes.maxRings else {
@@ -121,7 +121,7 @@ final class RoomTracking: ObservableObject {
         let center = UNUserNotificationCenter.current()
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         guard granted else {
-            message = "Notifications are off for Room. Turn them on in Settings → Notifications → Room."
+            message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
             return
         }
         alerts[a.id] = a

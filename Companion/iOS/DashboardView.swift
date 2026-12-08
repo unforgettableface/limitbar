@@ -30,7 +30,7 @@ struct DashboardView: View {
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(store) }
             .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
             .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium]) }
-            .alert("Room", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
+            .alert("Roomies", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(tracking.message ?? "") }
         }
@@ -161,7 +161,7 @@ struct SyncStatusHeader: View {
                 .accessibilityElement(children: .combine)
             }
             if store.macIsSilent, store.snapshot.hasRealData {
-                Label("Your Mac hasn't published recently. Numbers may be out of date — is Room Sync running and the Mac awake?",
+                Label("Your Mac hasn't published recently. Numbers may be out of date — is Roomies Sync running and the Mac awake?",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.orange)
             }
@@ -269,7 +269,7 @@ struct EmptyStateView: View {
         ContentUnavailableView {
             Label("No Mac has synced yet", systemImage: "laptopcomputer.and.iphone")
         } description: {
-            Text("Room on your Mac reads your AI quotas. Run Room Sync on that Mac, signed in to the same iCloud account as this iPhone, and your limits appear here.")
+            Text("Roomies on your Mac reads your AI quotas. Run Roomies Sync on that Mac, signed in to the same iCloud account as this iPhone, and your limits appear here.")
         } actions: {
             Button { Task { await store.sync() } } label: {
                 if store.syncing { ProgressView() } else { Text("Check again") }

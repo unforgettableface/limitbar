@@ -144,7 +144,7 @@ enum WebParse {
         case "noOrg":
             return (.status(v, .failed, "No Devin organization found — open Usage & Limits once in the sign-in window"), nil)
         default:
-            return (.status(v, .failed, "\(site) changed its usage data — Room needs an update"), nil)
+            return (.status(v, .failed, "\(site) changed its usage data — Roomies needs an update"), nil)
         }
     }
 
@@ -154,7 +154,7 @@ enum WebParse {
         switch e.outcome {
         case "ok":
             guard let p = e.data["promo"] as? [String: Any] else {
-                return e.data["promo"] is NSNull ? .ok(nil) : .failed("claude.ai changed its usage data — Room needs an update", nil)
+                return e.data["promo"] is NSNull ? .ok(nil) : .failed("claude.ai changed its usage data — Roomies needs an update", nil)
             }
             if p["started"] as? Bool == false { return .ok(nil) }
             guard let total = nonNegative(p["limit"]), let left = nonNegative(p["remaining"]), total > 0, left <= total + 0.005 else {
@@ -172,7 +172,7 @@ enum WebParse {
         case "http": return .failed("claude.ai returned HTTP \(e.status ?? 0)", nil)
         case "timeout": return .failed("claude.ai timed out", nil)
         case "network": return .failed("Couldn't reach claude.ai", nil)
-        default: return .failed("claude.ai changed its usage data — Room needs an update", nil)
+        default: return .failed("claude.ai changed its usage data — Roomies needs an update", nil)
         }
     }
     static func isoDate(_ any: Any?) -> Date? {
@@ -188,7 +188,7 @@ enum WebParse {
     /// the normalized form of the usage page's own UsagePageQuery answer (also what a browser-extension bridge
     /// would send, see docs). 5-hour is the headline, the week is a secondary window. Never mixed with `gemini`.
     static func geminiApp(_ d: [String: Any], now: Date) -> Snapshot {
-        let changed = Snapshot.status(.geminiApp, .failed, "Gemini changed its usage data — Room needs an update")
+        let changed = Snapshot.status(.geminiApp, .failed, "Gemini changed its usage data — Roomies needs an update")
         guard let pools = d["pools"] as? [[String: Any]] else { return changed }
         func window(_ type: String, _ label: String, _ short: String) -> (Window?, Bool) {
             guard let p = pools.first(where: { ($0["type"] as? String) == type }) else { return (nil, true) }
@@ -242,7 +242,7 @@ enum WebParse {
     static func muse(_ d: [String: Any], now: Date) -> Snapshot {
         guard let used = percent(d["percentUsed"]) else {
             return .status(.muse, .failed, d["percentUsed"] == nil || d["percentUsed"] is NSNull
-                           ? "muse.ai changed its usage data — Room needs an update"
+                           ? "muse.ai changed its usage data — Roomies needs an update"
                            : "muse.ai reported an invalid usage value")
         }
         var week = Window(label: "Week", short: "w", used: used, resetsAt: nil)
@@ -287,7 +287,7 @@ enum WebParse {
         let (dailyRaw, badD) = hideDaily ? (nil, false) : win("daily", "Day", "24h")
         guard weekly != nil || dailyRaw != nil else {
             return .status(.devin, .failed, badW || badD ? "Devin reported an invalid usage value"
-                                                       : "Devin changed its usage data — Room needs an update")
+                                                       : "Devin changed its usage data — Roomies needs an update")
         }
         let windows = [weekly, dailyRaw].compactMap { $0 }
         var s = Snapshot(vendor: .devin, bar: weekly ?? dailyRaw, windows: windows, measuredAt: now)
