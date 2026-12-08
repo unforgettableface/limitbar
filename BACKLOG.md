@@ -22,4 +22,4 @@ Planned work, not yet released. Shipped changes are in [CHANGELOG.md](CHANGELOG.
 - **Installer: unrelated link at `~/Applications/LimitBar.app`.** When upgrading, a link there is replaced
   even if it points somewhere other than LimitBar (the link's target is never touched). Fix: replace the
   link only when it points to this LimitBar; otherwise leave it and stop.
-- limitbar Grok (08.12): grok 2.0.5 renamed _x.ai/billing → _x.ai/account/usage (fixed, d44780d), but the usage call starts a background node from ~/.grok/runtime/<hash>/node/bin/node, and under cli.sb that spawn fails «Operation not permitted» even with process-exec(*) allowed on STATE/runtime. Next: find the denied operation (sandbox trace) or run grok's usage call outside the sandbox.
+- ~~limitbar Grok (08.12)~~ fixed: d44780d (new usage method) + ae74dc5 (sandbox: /bin/sh → /bin/bash → ~/.grok/runtime node).
