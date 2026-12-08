@@ -35,7 +35,7 @@ targets:
       path: iOS/Info.plist
       properties:
         CFBundleDisplayName: Room
-        CFBundleVersion: "2"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification, fetch]
         NSSupportsLiveActivities: true
@@ -64,7 +64,7 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Room Widgets
-        CFBundleVersion: "2"
+        CFBundleVersion: "3"
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
