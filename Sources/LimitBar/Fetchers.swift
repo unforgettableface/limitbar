@@ -228,7 +228,9 @@ enum Fetch {
         return Snapshot(vendor: .codex, plan: plan, bar: five ?? week, windows: [five, week].compactMap { $0 }, measuredAt: measured)
     }
 
-    // MARK: Grok — Grok Build's ACP extension `_x.ai/billing` (what its /usage screen reads).
+    // MARK: Grok — Grok Build's ACP extension. grok 2.x (agent-host 2.0.5, 30.11.2026) answers `_x.ai/account/usage`
+    // ({kind: planUsage, plan, period, usedPercent 0–100, resetsAtMs}) and no longer knows `_x.ai/billing` («unknown ACP
+    // extension method»), which is why the bar showed nothing for Grok since then. The old method stays as the fallback.
 
     static func grok() -> Snapshot {
         let (b, why) = binary(.grok)
@@ -236,11 +238,19 @@ enum Fetch {
         guard let box = Sandbox.wrap(.grok, link, ["agent", "stdio"]) else {
             return .status(.grok, .failed, "sandbox unavailable — grok not run")
         }
-        switch CLI.rpc(box.argv, binary: box.binary, initialize: ["protocolVersion": 1, "clientCapabilities": [String: Any]()],
-                       method: "_x.ai/billing",
-                       extraEnv: box.env.merging(["GROK_SUBAGENTS": "0", "GROK_MEMORY": "0", "GROK_WEB_FETCH": "0"]) { $1 }) {
+        let env = box.env.merging(["GROK_SUBAGENTS": "0", "GROK_MEMORY": "0", "GROK_WEB_FETCH": "0"]) { $1 }
+        let initialize: [String: Any] = ["protocolVersion": 1, "clientCapabilities": [String: Any]()]
+        if case .ok(let r) = CLI.rpc(box.argv, binary: box.binary, initialize: initialize, method: "_x.ai/account/usage", extraEnv: env),
+           r["usedPercent"] != nil {
+            let weekly = ((r["period"] as? String) ?? "weekly").lowercased().contains("week")
+            let resets = (r["resetsAtMs"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+            let w = Window(label: weekly ? "Weekly credits" : "Credits", short: weekly ? "w" : "",
+                           used: percent(r["usedPercent"]), resetsAt: resets)
+            return Snapshot(vendor: .grok, plan: (r["plan"] as? String) ?? "", bar: w, windows: [w], measuredAt: Date())
+        }
+        switch CLI.rpc(box.argv, binary: box.binary, initialize: initialize, method: "_x.ai/billing", extraEnv: env) {
         case .failed(let e):
-            return .status(.grok, signedOutText(e) ? .signedOut : .failed, signedOutText(e) ? nil : "grok gave no billing answer")
+            return .status(.grok, signedOutText(e) ? .signedOut : .failed, signedOutText(e) ? nil : "grok gave no usage answer")
         case .ok(let r):
             guard let c = r["config"] as? [String: Any] else { return .status(.grok, .failed, "grok gave no billing") }
             let period = c["currentPeriod"] as? [String: Any]
