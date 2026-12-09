@@ -1,5 +1,9 @@
 # Changelog
 
+## Roomies V6 (iPhone)
+
+- Track banked resets as thin, separate dashboard rows ordered by expiry. Enter one deadline, or paste and preview a batch. Rows are stored locally and do not alter provider quota, notifications, or widgets.
+
 ## 1.1.0
 
 - **Usage view.** A **Limits | Usage** switch at the top of the panel. Usage shows, per service, the
