@@ -71,6 +71,10 @@ final class CompanionStore: ObservableObject {
 
     /// Pull changes from CloudKit. Safe to call often: CloudKit returns only what changed since the last token.
     func sync(reason: String = "manual") async {
+        #if DEBUG && targetEnvironment(simulator)
+        // Standalone UI tests do not need an iCloud account or CloudKit entitlements.
+        if ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest") { return }
+        #endif
         // A request during a fetch (say, a push for a newer publish) runs once more afterwards.
         guard !syncing else { syncAgain = true; return }
         syncing = true
