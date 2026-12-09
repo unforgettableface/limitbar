@@ -15,7 +15,7 @@ final class BankedResetUITests: XCTestCase {
         provider.typeText("Test Provider")
         app.buttons["Save"].tap()
         app.navigationBars["Banked resets"].buttons["Done"].tap()
-        let row = app.buttons["banked-reset-row"].matching(NSPredicate(format: "label CONTAINS %@", "Test Provider")).firstMatch
+        let row = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "banked-reset-row", "Test Provider")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Independent reset row"
