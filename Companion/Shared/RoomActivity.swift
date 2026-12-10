@@ -41,9 +41,38 @@ struct RoomActivityAttributes: ActivityAttributes {
         var resetsAt: Date?
         var color: RingColor
         var stale: Bool
+        /// When the provider was last read (nil in activities started by older builds).
+        var takenAt: Date? = nil
+
+        /// The ring as it should look at `now`, without the app running: a window whose reset has passed shows
+        /// no stale percentage, and a reading older than the Live threshold (or an activity iOS marked stale) is
+        /// dimmed. The Lock Screen and Dynamic Island are redrawn by the system, not by the app.
+        func asOf(_ now: Date, systemStale: Bool = false, policy: FreshnessPolicy = .standard) -> Ring {
+            var r = self
+            if let reset = resetsAt, reset <= now {
+                r.usedPercent = nil
+                r.resetsAt = nil
+                r.window = "Reset"
+            }
+            let old = takenAt.map { now.timeIntervalSince($0) > policy.freshFor } ?? false
+            r.stale = stale || old || systemStale
+            return r
+        }
     }
     struct ContentState: Codable, Hashable, Sendable {
         var rings: [Ring]
+
+        /// When iOS should next redraw on its own: the first moment a ring's look changes (a reading stops being
+        /// Live, or a window resets), no later than `fallback` from now and no sooner than a minute.
+        func nextChange(after now: Date, fallback: TimeInterval = 45 * 60,
+                        policy: FreshnessPolicy = .standard) -> Date {
+            var moments = [now.addingTimeInterval(fallback)]
+            for r in rings {
+                if let t = r.takenAt, t.addingTimeInterval(policy.freshFor) > now { moments.append(t.addingTimeInterval(policy.freshFor)) }
+                if let reset = r.resetsAt, reset > now { moments.append(reset) }
+            }
+            return max(now.addingTimeInterval(60), moments.min()!)
+        }
     }
     static let maxRings = 4
 }

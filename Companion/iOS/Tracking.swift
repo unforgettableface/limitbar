@@ -88,15 +88,16 @@ final class RoomTracking: ObservableObject {
             let passed = w?.resetPassed(at: now) ?? false
             return .init(id: id, name: q.name, window: w?.label ?? "",
                          usedPercent: passed ? 0 : w?.usedPercent, resetsAt: passed ? nil : w?.effectiveReset,
-                         color: color(r.id), stale: r.freshness(now: now) >= .stale)
+                         color: color(r.id), stale: r.freshness(now: now) >= .stale,
+                         takenAt: q.measuredAt ?? r.generatedAt)
         }
     }
 
     private func updateActivity() async {
         let rings = rings()
         let current = Activity<RoomActivityAttributes>.activities
-        let content = ActivityContent(state: RoomActivityAttributes.ContentState(rings: rings),
-                                      staleDate: Date().addingTimeInterval(45 * 60))
+        let state = RoomActivityAttributes.ContentState(rings: rings)
+        let content = ActivityContent(state: state, staleDate: state.nextChange(after: Date()))
         if rings.isEmpty {
             for a in current { await a.end(nil, dismissalPolicy: .immediate) }
             return

@@ -23,3 +23,45 @@ final class CompanionTests: XCTestCase {
         XCTAssertEqual(try QuotaCodec.decode(try QuotaCodec.encode(e)).providers.count, e.providers.count)
     }
 }
+
+/// The Live Activity is redrawn by iOS without the app: its rings must age and reset on their own.
+final class LiveActivityFreshnessTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    private func ring(taken: Date?, reset: Date?, used: Double = 62) -> RoomActivityAttributes.Ring {
+        .init(id: "claude", name: "Claude", window: "5-hour", usedPercent: used, resetsAt: reset,
+              color: .orange, stale: false, takenAt: taken)
+    }
+
+    func testFreshRingIsShownAsIs() {
+        let r = ring(taken: t0, reset: t0.addingTimeInterval(3600)).asOf(t0.addingTimeInterval(60))
+        XCTAssertEqual(r.usedPercent, 62); XCTAssertFalse(r.stale); XCTAssertEqual(r.window, "5-hour")
+    }
+
+    func testPassedResetHidesTheOldPercentage() {
+        let r = ring(taken: t0, reset: t0.addingTimeInterval(600)).asOf(t0.addingTimeInterval(601))
+        XCTAssertNil(r.usedPercent); XCTAssertNil(r.resetsAt); XCTAssertEqual(r.window, "Reset")
+    }
+
+    func testOldReadingOrSystemStaleIsDimmed() {
+        XCTAssertTrue(ring(taken: t0, reset: nil).asOf(t0.addingTimeInterval(36 * 60)).stale)
+        XCTAssertFalse(ring(taken: t0, reset: nil).asOf(t0.addingTimeInterval(34 * 60)).stale)
+        XCTAssertTrue(ring(taken: nil, reset: nil).asOf(t0, systemStale: true).stale)
+    }
+
+    func testNextChangeIsTheEarliestAgeingOrReset() {
+        let s = RoomActivityAttributes.ContentState(rings: [
+            ring(taken: t0, reset: t0.addingTimeInterval(20 * 60)),
+            ring(taken: t0, reset: t0.addingTimeInterval(4 * 3600)),
+        ])
+        XCTAssertEqual(s.nextChange(after: t0), t0.addingTimeInterval(20 * 60))
+        XCTAssertEqual(s.nextChange(after: t0.addingTimeInterval(25 * 60)), t0.addingTimeInterval(35 * 60))
+        XCTAssertEqual(RoomActivityAttributes.ContentState(rings: []).nextChange(after: t0), t0.addingTimeInterval(45 * 60))
+        XCTAssertEqual(s.nextChange(after: t0.addingTimeInterval(20 * 60 - 1)), t0.addingTimeInterval(21 * 60 - 1), "never sooner than a minute")
+    }
+
+    func testOlderActivityPayloadWithoutTakenAtStillDecodes() throws {
+        let json = #"{"rings":[{"id":"claude","name":"Claude","window":"Week","usedPercent":10,"color":"blue","stale":false}]}"#
+        let s = try JSONDecoder().decode(RoomActivityAttributes.ContentState.self, from: Data(json.utf8))
+        XCTAssertNil(s.rings[0].takenAt)
+    }
+}

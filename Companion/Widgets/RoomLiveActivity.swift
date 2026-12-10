@@ -7,12 +7,12 @@ import WidgetKit
 struct RoomLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RoomActivityAttributes.self) { context in
-            LockScreenRings(rings: context.state.rings)
+            LockScreenRings(rings: Self.shown(context.state.rings, stale: context.isStale))
                 .padding(16)
                 .activityBackgroundTint(Color.clear)
                 .activitySystemActionForegroundColor(.primary)
         } dynamicIsland: { context in
-            let rings = context.state.rings
+            let rings = Self.shown(context.state.rings, stale: context.isStale)
             let (lead, trail) = Self.split(rings)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
@@ -27,6 +27,12 @@ struct RoomLiveActivity: Widget {
             }
             .keylineTint(rings.first?.color.color ?? .primary)
         }
+    }
+
+    /// Re-evaluated whenever iOS draws the activity, so resets and ageing show even if the app never runs.
+    static func shown(_ rings: [RoomActivityAttributes.Ring], stale: Bool) -> [RoomActivityAttributes.Ring] {
+        let now = Date()
+        return rings.map { $0.asOf(now, systemStale: stale) }
     }
 
     /// One ring: leading only. Two: one each side. Three or four: two leading, the rest trailing.
