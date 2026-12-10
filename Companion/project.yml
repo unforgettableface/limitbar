@@ -1,0 +1,125 @@
+# Entitlements are declared here (XcodeGen rewrites the .entitlements files from these properties).
+# iPhone companion + widgets + the Mac's CloudKit sync agent. Generate with: xcodegen (in this folder).
+# The menu bar app itself is still built by scripts/build-app.sh (SwiftPM, ad-hoc signed) and is unchanged.
+name: LimitBarCompanion
+options:
+  bundleIdPrefix: local.limitbar
+  deploymentTarget: { iOS: "17.0", macOS: "14.0" }
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+packages:
+  LimitBar:
+    path: ..
+targets:
+  LimitBarCompanion:
+    type: application
+    platform: iOS
+    sources: [iOS, Shared]
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+      - package: LimitBar
+        product: LimitBarCloud
+      - target: LimitBarWidgets
+    entitlements:
+      path: Config/App.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
+        com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: Development
+        com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
+        aps-environment: development
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Room
+        UILaunchScreen: {}
+        UIBackgroundModes: [remote-notification, fetch]
+        NSSupportsLiveActivities: true
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).refresh"]
+        LBAppGroup: $(LB_APP_GROUP)
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+  LimitBarWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets, Shared]
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+    entitlements:
+      path: Config/Widgets.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: Room Widgets
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+        LBAppGroup: $(LB_APP_GROUP)
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion.widgets
+  LimitBarCompanionTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: LimitBarCompanion
+      - package: LimitBar
+        product: LimitBarKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion.tests
+        GENERATE_INFOPLIST_FILE: YES
+  LimitBarCompanionUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: LimitBarCompanion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).companion.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LimitBarCompanion
+  LimitBarSync:
+    type: application
+    platform: macOS
+    sources: [MacSync]
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+      - package: LimitBar
+        product: LimitBarCloud
+    entitlements:
+      path: Config/MacSync.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
+        com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: Development
+        com.apple.developer.aps-environment: development
+    info:
+      path: MacSync/Info.plist
+      properties:
+        CFBundleDisplayName: Room Sync
+        LSUIElement: true
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).sync
+        ENABLE_HARDENED_RUNTIME: YES
+schemes:
+  LimitBarCompanion:
+    build: { targets: { LimitBarCompanion: all, LimitBarWidgets: all } }
+    test: { targets: [LimitBarCompanionTests, LimitBarCompanionUITests] }
+  LimitBarSync:
+    build: { targets: { LimitBarSync: all } }

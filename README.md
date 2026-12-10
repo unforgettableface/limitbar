@@ -121,6 +121,17 @@ For the limits, LimitBar runs these commands, and nothing else:
 | Gemini | `agy -p /quota --output-format json` | no model call; in the sandbox below |
 | Grok | `grok agent stdio` → `_x.ai/billing` | in the sandbox below |
 
+**This fork** adds three providers that have no CLI (details: [docs/web-providers.md](docs/web-providers.md)).
+They are off until you sign in under **Providers** and are the one exception to "no credentials": each signs in once
+in its own private LimitBar web session (nothing is read from your browser or keychain), and only percentages, reset
+times, plan names and balance labels leave the vendor's page.
+
+| Service | Source | Notes |
+|---|---|---|
+| Muse (muse.ai) | muse.ai's own settings action `fetchSubscriptionAction` | weekly % used, reset time, additional-token balance |
+| Devin | `GET https://app.devin.ai/api/<org>/billing/quota/usage` | weekly and daily %, resets, plan, overage balance (no % without a total) |
+| Claude Duet | the Claude reading above | Duet shares the Claude plan's 5-hour and weekly limits; shown labelled as shared, never as extra allowance |
+
 For the Usage view, LimitBar itself reads (never writes) the log files listed in
 [Usage](#usage-tokens-per-model) — nothing else in those folders. These logs hold your conversations. Only
 records that carry token counts are looked at: a Claude reply's structure is walked without decoding its
@@ -187,6 +198,8 @@ build/LimitBar.app/Contents/MacOS/LimitBar --usage   # the Usage view's numbers,
 tests/states.sh build/LimitBar.app
 tests/sandbox.sh
 tests/usage.sh build/LimitBar.app
+tests/web.sh build/LimitBar.app            # Muse, Devin, Duet from sanitized fixtures; no network
+build/LimitBar.app/Contents/MacOS/LimitBar --probe --web --verbose   # adds the web providers (signed in only)
 tests/claude-canary.sh                      # needs Claude Code installed; makes no model call
 ```
 

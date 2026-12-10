@@ -1,0 +1,88 @@
+import ActivityKit
+import LimitBarKit
+import SwiftUI
+import WidgetKit
+
+/// Lock Screen card and Dynamic Island for the live-tracked providers (one shared activity, up to 4 rings).
+struct RoomLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: RoomActivityAttributes.self) { context in
+            LockScreenRings(rings: context.state.rings)
+                .padding(16)
+                .activityBackgroundTint(Color.clear)
+                .activitySystemActionForegroundColor(.primary)
+        } dynamicIsland: { context in
+            let rings = context.state.rings
+            let (lead, trail) = Self.split(rings)
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.bottom) {
+                    LockScreenRings(rings: rings).padding(.top, 4)
+                }
+            } compactLeading: {
+                CompactRings(rings: lead)
+            } compactTrailing: {
+                CompactRings(rings: trail)
+            } minimal: {
+                if let first = rings.first { ActivityRing(ring: first, lineWidth: 3).padding(2) }
+            }
+            .keylineTint(rings.first?.color.color ?? .primary)
+        }
+    }
+
+    /// One ring: leading only. Two: one each side. Three or four: two leading, the rest trailing.
+    static func split(_ rings: [RoomActivityAttributes.Ring]) -> ([RoomActivityAttributes.Ring], [RoomActivityAttributes.Ring]) {
+        let r = Array(rings.prefix(RoomActivityAttributes.maxRings))
+        switch r.count {
+        case 0, 1: return (r, [])
+        case 2: return ([r[0]], [r[1]])
+        default: return (Array(r.prefix(2)), Array(r.dropFirst(2)))
+        }
+    }
+}
+
+private struct CompactRings: View {
+    var rings: [RoomActivityAttributes.Ring]
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(rings) { r in
+                ActivityRing(ring: r, lineWidth: rings.count > 1 ? 2.5 : 3)
+                    .frame(width: rings.count > 1 ? 17 : 22, height: rings.count > 1 ? 17 : 22)
+            }
+        }
+    }
+}
+
+/// A clear, glass-like disc behind the ring: a faint fill and a hairline edge, no blur. (`glassEffect` is not
+/// drawn in Live Activities, and it hid the rings.)
+private struct ClearGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        content.padding(4)
+            .background(Circle().fill(Color.white.opacity(0.08)))
+            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+    }
+}
+
+/// No panels: each ring sits on clear glass, the percentage inside and the provider's name below.
+private struct LockScreenRings: View {
+    var rings: [RoomActivityAttributes.Ring]
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            ForEach(rings) { r in
+                VStack(spacing: 6) {
+                    ActivityRing(ring: r, lineWidth: 6, showsPercent: true)
+                        .frame(width: 58, height: 58)
+                        .modifier(ClearGlass())
+                    Text(r.name).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    if let reset = r.resetsAt, reset > Date() {
+                        Text(timerInterval: Date()...reset, countsDown: true)
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).frame(maxWidth: 70)
+                    } else {
+                        Text(r.window).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+}

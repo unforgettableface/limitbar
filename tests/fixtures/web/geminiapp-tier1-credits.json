@@ -1,0 +1,1 @@
+{"outcome":"ok","data":{"tier":"TIER1","pools":[{"type":"GXU_FIVE_HOURLY","used":0.39,"resetsAt":"2026-12-03T07:12:00Z","credits":null},{"type":"GXU_WEEKLY","used":0.08586875,"resetsAt":"2026-12-09T05:00:00Z","credits":null},{"type":"OVERAGE_CREDITS","used":null,"resetsAt":null,"credits":1250}]}}

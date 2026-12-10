@@ -1,0 +1,47 @@
+import BackgroundTasks
+import SwiftUI
+import UIKit
+
+final class CompanionAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ app: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // CloudKit's silent push (database subscription) when a Mac publishes. Needs no user permission.
+        app.registerForRemoteNotifications()
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: CompanionStore.refreshTaskID, using: nil) { task in
+            CompanionStore.scheduleBackgroundRefresh()
+            let work = Task { @MainActor in
+                await CompanionStore.shared.sync(reason: "background")
+                task.setTaskCompleted(success: true)
+            }
+            task.expirationHandler = { work.cancel() }
+        }
+        return true
+    }
+
+    func application(_: UIApplication, didReceiveRemoteNotification _: [AnyHashable: Any],
+                     fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task { @MainActor in
+            let before = CompanionStore.shared.snapshot
+            await CompanionStore.shared.sync(reason: "push")
+            done(CompanionStore.shared.snapshot == before ? .noData : .newData)
+        }
+    }
+}
+
+@main
+struct LimitBarCompanionApp: App {
+    @UIApplicationDelegateAdaptor(CompanionAppDelegate.self) private var appDelegate
+    @StateObject private var store = CompanionStore.shared
+    @Environment(\.scenePhase) private var phase
+
+    var body: some Scene {
+        WindowGroup {
+            DashboardView()
+                .environmentObject(store)
+                .task { await store.sync(reason: "launch") }
+        }
+        .onChange(of: phase) { _, p in
+            if p == .active { Task { await store.sync(reason: "foreground") } }
+            if p == .background { CompanionStore.scheduleBackgroundRefresh() }
+        }
+    }
+}

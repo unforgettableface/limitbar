@@ -1,4 +1,5 @@
 import AppKit
+import LimitBarKit
 import ServiceManagement
 import SwiftUI
 
@@ -8,10 +9,15 @@ enum Marks {
 
     static func image(_ v: Vendor) -> NSImage {
         if let i = cache[v.mark] { return i }
-        let url = Bundle.main.resourceURL?.appendingPathComponent("marks/\(v.mark).svg")
-        let img = url.flatMap { NSImage(contentsOf: $0) } ?? NSImage()
+        let img: NSImage
+        if v.mark.hasPrefix("sf:") {
+            img = NSImage(systemSymbolName: String(v.mark.dropFirst(3)), accessibilityDescription: v.name) ?? NSImage()
+        } else {
+            let url = Bundle.main.resourceURL?.appendingPathComponent("marks/\(v.mark).svg")
+            img = url.flatMap { NSImage(contentsOf: $0) } ?? NSImage()
+        }
         img.size = NSSize(width: 16, height: 16)
-        img.isTemplate = true
+        img.isTemplate = v.markIsTemplate
         cache[v.mark] = img
         return img
     }
@@ -34,17 +40,17 @@ private func isStale(_ s: Snapshot?) -> Bool {
     return Date().timeIntervalSince(m) > staleAfter
 }
 
-// MARK: - Tray: mark + % used, no "%" sign, superscript w for weekly, red ≥ 90, "!"
+// MARK: - Tray: mark + % used, no "%" sign, red ≥ 90, "!"
 
 struct TrayView: View {
     @ObservedObject var store: Store
 
     var body: some View {
         HStack(spacing: 8) {
-            ForEach(store.installed, id: \.self) { v in
+            ForEach(store.inBar, id: \.self) { v in
                 let s = store.snaps[v]
                 HStack(spacing: 3) {
-                    Image(nsImage: Marks.image(v)).renderingMode(.template).resizable()
+                    Image(nsImage: Marks.image(v)).renderingMode(v.markIsTemplate ? .template : .original).resizable()
                         .interpolation(.high).frame(width: 13, height: 13)
                     digit(s)
                 }
@@ -59,13 +65,11 @@ struct TrayView: View {
         let w = s?.state == .ok ? s?.bar : nil
         let shown: Double? = (w == nil || w!.resetPassed) ? nil : w!.used
         let crit = (shown ?? 0) >= 90
-        let weekly = w?.short == "w"
         let bang = s?.otherHot ?? false
         var t = Text(percentText(shown))
             .font(.system(size: 13, weight: crit ? .semibold : .regular).monospacedDigit())
-        if weekly || bang {
-            var sup = Text(weekly ? "w" : "").font(.system(size: 8.5, weight: .medium))
-            if bang { sup = sup + Text("!").font(.system(size: 8.5, weight: .heavy)) }
+        if bang {
+            let sup = Text("!").font(.system(size: 8.5, weight: .heavy))
             t = t + sup.baselineOffset(5)
         }
         return t.foregroundStyle(crit ? Color.hot : Color.primary)
@@ -78,11 +82,13 @@ struct TrayView: View {
 
 /// Which page and range the panel shows; remembered across launches.
 final class PanelState: ObservableObject {
-    enum Page: String { case limits, usage }
+    enum Page: String { case limits, usage, providers }
     enum Range: String { case today, week }
 
     @Published var page: Page { didSet { UserDefaults.standard.set(page.rawValue, forKey: "panelPage") } }
     @Published var range: Range { didSet { UserDefaults.standard.set(range.rawValue, forKey: "usageRange") } }
+    /// How the Limits page orders providers (the same choices as on the iPhone).
+    @Published var sort: ProviderSort { didSet { UserDefaults.standard.set(sort.rawValue, forKey: "limitsSort") } }
     /// The tallest the panel may be on this screen, and whether its content needs to scroll to fit;
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
@@ -91,6 +97,7 @@ final class PanelState: ObservableObject {
     init() {
         page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
         range = Range(rawValue: UserDefaults.standard.string(forKey: "usageRange") ?? "") ?? .week
+        sort = ProviderSort(rawValue: UserDefaults.standard.string(forKey: "limitsSort") ?? "") ?? .standard
     }
 }
 
@@ -105,9 +112,10 @@ struct PanelView: View {
         TimelineView(.periodic(from: .now, by: 30)) { _ in
             VStack(spacing: 0) {
                 Segmented(items: [(PanelState.Page.limits, "Limits", "gauge.medium"),
-                                  (PanelState.Page.usage, "Usage", "chart.bar.fill")],
+                                  (PanelState.Page.usage, "Usage", "chart.bar.fill"),
+                                  (PanelState.Page.providers, "Providers", "switch.2")],
                           selection: $ui.page, height: 22, font: 12)
-                    .padding(EdgeInsets(top: 8, leading: 10, bottom: ui.page == .limits ? 8 : 0, trailing: 10))
+                    .padding(EdgeInsets(top: 8, leading: 10, bottom: ui.page == .usage ? 0 : 8, trailing: 10))
                 // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
                 // for it (many models on Usage).
                 if ui.scrolls {
@@ -124,17 +132,26 @@ struct PanelView: View {
 
     private var middle: some View {
         VStack(spacing: 0) {
-            if ui.page == .usage { UsagePage(store: store, usage: usage, ui: ui) } else { limits }
+            switch ui.page {
+            case .usage: UsagePage(store: store, usage: usage, ui: ui)
+            case .providers: ProvidersPage(store: store)
+            case .limits: limits
+            }
         }
     }
 
     @ViewBuilder private var limits: some View {
         Hairline()
-        ForEach(Array(store.installed.enumerated()), id: \.element) { i, v in
-            if i > 0 { Hairline() }
-            VendorSection(vendor: v, snap: store.snaps[v], busy: store.busy.contains(v))
+        let ordered = ui.sort.apply(to: store.installed, now: Date()) { v in
+            store.snaps[v].map(CompanionExport.provider)
+                ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: .cli, status: .unknown)
         }
-        let missing = Vendor.allCases.filter { !store.installed.contains($0) }
+        ForEach(Array(ordered.enumerated()), id: \.element) { i, v in
+            if i > 0 { Hairline() }
+            VendorSection(vendor: v, snap: store.snaps[v], busy: store.busy.contains(v),
+                          signIn: { SignInWindow.show(v) { store.refreshOne(v) } })
+        }
+        let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
             if !store.installed.isEmpty { Hairline() }
             MissingRow(vendors: missing)
@@ -149,6 +166,19 @@ struct PanelView: View {
             } else {
                 FooterButton(title: store.busy.isEmpty ? "Refresh" : "Refreshing…") { store.refresh(force: true) }
                     .disabled(!store.busy.isEmpty)
+                if ui.page == .limits {
+                    Menu {
+                        Picker("Sort", selection: $ui.sort) {
+                            ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Label("Sort: \(ui.sort.title)", systemImage: "arrow.up.arrow.down").font(.system(size: 12))
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Sort: \(ui.sort.title)")
+                    .accessibilityLabel("Sort")
+                }
             }
             Spacer()
             HStack(spacing: 6) {
@@ -219,7 +249,7 @@ private struct UsagePage: View {
                           selection: $ui.range, height: 18, font: 11)
             }
             .padding(EdgeInsets(top: 7, leading: 12, bottom: 5, trailing: 12))
-            ForEach(store.installed, id: \.self) { v in
+            ForEach(store.installed.filter { $0.kind == .cli }, id: \.self) { v in
                 Hairline()
                 UsageSection(vendor: v, plan: store.snaps[v]?.plan ?? "", usage: usage.summary?.vendors[v],
                              window: window, shown: shown, week: ui.range == .week, reading: usage.reading)
@@ -344,6 +374,7 @@ private struct DayBars: View {
                                                    startPoint: .top, endPoint: .bottom))
         case .codex: AnyShapeStyle(Color.codex)
         case .grok: AnyShapeStyle(Color.grokBar)
+        default: AnyShapeStyle(Color.primary)
         }
     }
 
@@ -358,10 +389,10 @@ private struct DayBars: View {
 private struct VendorMark: View {
     let vendor: Vendor
     var body: some View {
-        let img = Image(nsImage: Marks.image(vendor)).renderingMode(.template).resizable().interpolation(.high)
+        let img = Image(nsImage: Marks.image(vendor)).renderingMode(vendor.markIsTemplate ? .template : .original).resizable().interpolation(.high)
             .frame(width: 16, height: 16)
         switch vendor {
-        case .claude: img.foregroundStyle(Color.claude)
+        case .claude, .duet: img.foregroundStyle(Color.claude)
         case .gemini: img.foregroundStyle(Color.geminiGradient)
         default: img.foregroundStyle(Color.primary)
         }
@@ -390,6 +421,7 @@ private struct VendorSection: View {
     let vendor: Vendor
     let snap: Snapshot?
     let busy: Bool
+    var signIn: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -407,9 +439,20 @@ private struct VendorSection: View {
                 MeterRow(window: w, vendor: vendor,
                          style: i == 0 ? .primary : (w.label == "5-hour" || w.label == "Week" ? .normal : .quiet))
                     .padding(.top, 7)
-                    .opacity(isStale(snap) ? 0.48 : 1)
+                    .opacity(isStale(snap) || snap?.state != .ok ? 0.48 : 1)
             }
-            if snap?.state == .signedOut {
+            ForEach(Array((snap?.extras ?? []).enumerated()), id: \.offset) { _, x in
+                ExtraRow(extra: x, vendor: vendor).padding(.top, 7).opacity(isStale(snap) || snap?.state != .ok ? 0.48 : 1)
+            }
+            if vendor.kind == .web, snap?.state == .signedOut || snap?.state == .expired {
+                HStack(spacing: 6) {
+                    Text(snap?.state == .expired ? "Session expired" : "Signed out")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Spacer()
+                    FooterButton(title: "Sign in…", action: signIn)
+                }
+                .padding(.top, 6)
+            } else if snap?.state == .signedOut {
                 Text("Signed out — \(vendor.loginHint)").font(.system(size: 12)).foregroundStyle(.secondary)
                     .textSelection(.enabled).padding(.top, 7)
             } else if windows.isEmpty {
@@ -418,8 +461,9 @@ private struct VendorSection: View {
             ForEach(snap?.notes ?? [], id: \.self) { n in
                 Text(n).font(.system(size: 11)).foregroundStyle(.tertiary).padding(.top, 6)
             }
-            if let e = snap?.error {
+            if let e = snap?.error, snap?.state != .expired {
                 Text(e).font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 6)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
@@ -435,7 +479,7 @@ private struct VendorSection: View {
         guard let m = snap?.measuredAt else { return "" }
         let s = Int(Date().timeIntervalSince(m))
         let t = s < 60 ? "just now" : s < 3600 ? "\(s / 60) min ago" : s < 86400 ? "\(s / 3600) h ago" : "\(s / 86400) d ago"
-        return "updated " + t
+        return (snap?.state == .ok && !isStale(snap) ? "updated " : "last good ") + t
     }
 }
 
@@ -490,7 +534,11 @@ private struct MeterRow: View {
         let kind = vendor == .gemini ? (window.short == "5h" ? "5-hour · " : "week · ") : ""
         guard let r = window.resetsAt else { return kind.isEmpty ? "" : String(kind.dropLast(3)) }
         let f = DateFormatter()
-        f.dateFormat = Calendar.current.isDateInToday(r) ? "HH:mm" : "EEE HH:mm"
+        if window.resetDateOnly == true {           // the vendor gave a day, not a time: never invent one
+            f.dateFormat = "EEE d MMM"
+            return "resets " + f.string(from: r)
+        }
+        f.dateFormat = Calendar.current.isDateInToday(r) ? "h:mm a" : "EEE h:mm a"
         return kind + (vendor == .grok ? "ends " : "resets ") + f.string(from: r)
     }
 }
@@ -515,7 +563,7 @@ private struct Track: View {
         if hot { Capsule().fill(Color.hot) }
         else {
             switch vendor {
-            case .claude: Capsule().fill(Color.claude)
+            case .claude, .duet: Capsule().fill(Color.claude)
             case .gemini: Capsule().fill(Color.geminiGradient)
             default: Capsule().fill(Color.primary)
             }
@@ -523,3 +571,87 @@ private struct Track: View {
     }
 }
 
+
+
+/// A balance outside the quota windows: a bar only when the vendor gave both balance and total.
+private struct ExtraRow: View {
+    let extra: Extra
+    let vendor: Vendor
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(extra.label).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text([extra.value, extra.footnote].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(width: extra.used == nil ? nil : 118, alignment: .leading)
+            if let u = extra.used {
+                Track(fraction: u / 100, height: 4, vendor: vendor, hot: u >= 90)
+                Text(percentText(u) + "%").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(width: 40, alignment: .trailing)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+/// Providers: turn each on or off, choose which show in the menu bar, sign in to the web providers.
+private struct ProvidersPage: View {
+    @ObservedObject var store: Store
+    @State private var tick = 0          // redraw after a toggle (settings live in UserDefaults)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Vendor.allCases, id: \.self) { v in
+                Hairline()
+                row(v)
+            }
+            Hairline()
+            Text("Muse and Devin are read from their own sites in a private Room web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
+                .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
+        }
+        .id(tick)
+    }
+
+    private func row(_ v: Vendor) -> some View {
+        let on = ProviderSettings.enabled(v)
+        return HStack(spacing: 8) {
+            VendorMark(vendor: v).frame(width: 16, height: 16)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(v.name).font(.system(size: 12, weight: .medium))
+                Text(status(v)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
+                if ProviderSettings.signedIn(v) {
+                    FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
+                } else {
+                    FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }
+                }
+            }
+            Toggle("Bar", isOn: Binding(get: { ProviderSettings.inBar(v) },
+                                        set: { ProviderSettings.setInBar(v, $0); store.settingsChanged(v); tick += 1 }))
+                .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10)).disabled(!on)
+            Toggle("", isOn: Binding(get: { on }, set: { ProviderSettings.setEnabled(v, $0); store.settingsChanged(v); tick += 1 }))
+                .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+        }
+        .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
+    }
+
+    private func status(_ v: Vendor) -> String {
+        guard ProviderSettings.enabled(v) else { return "Off" }
+        switch store.snaps[v]?.state {
+        case .ok?: return v.kind == .shared ? "Shared with Claude" : "OK"
+        case .missing?: return "\(v.cli) not installed"
+        case .untrusted?: return "Not run — unsafe install"
+        case .signedOut?: return "Signed out"
+        case .expired?: return "Session expired"
+        case .failed?: return "Couldn't read"
+        case .disabled?: return "Off"
+        case nil: return v.kind == .web && !ProviderSettings.signedIn(v) ? "Not signed in" : "Waiting"
+        }
+    }
+}
