@@ -5,6 +5,14 @@ struct DashboardView: View {
     @EnvironmentObject private var store: CompanionStore
     @StateObject private var tracking = RoomTracking.shared
     @State private var showSettings = false
+    @State private var showBanked = false
+    @AppStorage("dashboard.bankedResets.v1") private var resetsData = Data()
+    private var resets: [BankedReset] {
+        (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? []
+    }
+    private var resetBinding: Binding<[BankedReset]> {
+        Binding(get: { resets }, set: { if let data = try? JSONEncoder().encode($0) { resetsData = data } })
+    }
     @State private var notifyFor: ProviderReading?
     @State private var colorFor: ProviderReading?
     @AppStorage("dashboard.sort") private var sort = ProviderSort.standard
@@ -15,7 +23,13 @@ struct DashboardView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.snapshot.isEmpty { EmptyStateView() } else { list }
+                if store.snapshot.isEmpty && BankedReset.active(resets, at: store.now).isEmpty {
+                    VStack {
+                        EmptyStateView()
+                        Button("Banked resets", systemImage: "clock.arrow.circlepath") { showBanked = true }
+                            .padding(.bottom, 66)
+                    }
+                } else { list }
             }
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
@@ -28,9 +42,10 @@ struct DashboardView: View {
             .animation(.easeInOut(duration: 0.25), value: barVisible)
             .refreshable { await store.sync(reason: "pull") }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(store) }
+            .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetBinding, now: store.now) }
             .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
             .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium]) }
-            .alert("Room", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
+            .alert("Roomies", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(tracking.message ?? "") }
         }
@@ -51,25 +66,19 @@ struct DashboardView: View {
         List {
             if store.needsAttention { Section { SyncStatusHeader(problemsOnly: true) } }
             Section {
-                ForEach(sort.apply(to: store.trackedReadings, now: store.now)) { r in
-                    NavigationLink(value: r.id) {
-                        ProviderCard(reading: r, now: store.now, live: tracking.isLive(r.id),
-                                     alerting: AlertWindow.allCases.contains { tracking.alert(r.id, $0) != nil })
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button { tracking.toggleLive(r.id) } label: {
-                            Label(tracking.isLive(r.id) ? "Stop live" : "Live",
-                                  systemImage: tracking.isLive(r.id) ? "stop.circle" : "smallcircle.filled.circle")
-                        }
-                        .tint(tracking.isLive(r.id) ? .gray : .green)
-                        Button { notifyFor = r } label: { Label("Notify", systemImage: "bell") }
-                            .tint(.orange)
-                    }
-                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        Button { colorFor = r } label: { Label("Color", systemImage: "paintpalette") }
-                            .tint(tracking.color(r.id).color)
+                ForEach(ResetDashboardRow.ordered(store.trackedReadings, banked: resets, sort: sort, now: store.now)) { row in
+                    switch row {
+                    case .banked(let reset):
+                        Button { showBanked = true } label: { BankedResetRow(reset: reset, now: store.now, estimate: store.resetEstimate(for: reset)) }
+                            .accessibilityIdentifier("banked-reset-row")
+                    case .provider(let r):
+                        providerRow(r)
                     }
                 }
+            } header: {
+                Button("Banked resets", systemImage: "clock.arrow.circlepath") { showBanked = true }
+                    .textCase(nil)
+                    .font(.subheadline)
             } footer: {
                 if let limit = store.tier.providerLimit {
                     Text("Free tracks \(limit) providers. Change which ones in Settings.")
@@ -80,11 +89,31 @@ struct DashboardView: View {
                     ForEach(store.lockedReadings) { r in LockedRow(reading: r) }
                 }
             }
-            Color.clear.frame(height: 40).listRowBackground(Color.clear)    // room above the bar
+            Color.clear.frame(height: 40).listRowBackground(Color.clear)
         }
         .contentMargins(.top, 12, for: .scrollContent)
         .modifier(RevealOnScroll(reveal: revealBar))
         .navigationDestination(for: ProviderID.self) { id in ProviderDetailView(id: id) }
+    }
+
+    private func providerRow(_ r: ProviderReading) -> some View {
+        NavigationLink(value: r.id) {
+            ProviderCard(reading: r, now: store.now, live: tracking.isLive(r.id),
+                         alerting: AlertWindow.allCases.contains { tracking.alert(r.id, $0) != nil })
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button { tracking.toggleLive(r.id) } label: {
+                Label(tracking.isLive(r.id) ? "Stop live" : "Live",
+                      systemImage: tracking.isLive(r.id) ? "stop.circle" : "smallcircle.filled.circle")
+            }
+            .tint(tracking.isLive(r.id) ? .gray : .green)
+            Button { notifyFor = r } label: { Label("Notify", systemImage: "bell") }
+                .tint(.orange)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            Button { colorFor = r } label: { Label("Color", systemImage: "paintpalette") }
+                .tint(tracking.color(r.id).color)
+        }
     }
 }
 
@@ -161,7 +190,7 @@ struct SyncStatusHeader: View {
                 .accessibilityElement(children: .combine)
             }
             if store.macIsSilent, store.snapshot.hasRealData {
-                Label("Your Mac hasn't published recently. Numbers may be out of date — is Room Sync running and the Mac awake?",
+                Label("Your Mac hasn't published recently. Numbers may be out of date — is Roomies Sync running and the Mac awake?",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.orange)
             }
@@ -269,7 +298,7 @@ struct EmptyStateView: View {
         ContentUnavailableView {
             Label("No Mac has synced yet", systemImage: "laptopcomputer.and.iphone")
         } description: {
-            Text("Room on your Mac reads your AI quotas. Run Room Sync on that Mac, signed in to the same iCloud account as this iPhone, and your limits appear here.")
+            Text("Roomies on your Mac reads your AI quotas. Run Roomies Sync on that Mac, signed in to the same iCloud account as this iPhone, and your limits appear here.")
         } actions: {
             Button { Task { await store.sync() } } label: {
                 if store.syncing { ProgressView() } else { Text("Check again") }

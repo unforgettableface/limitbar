@@ -66,7 +66,7 @@ final class RoomTracking: ObservableObject {
             live.removeAll { $0 == id.rawValue }
         } else {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-                message = "Live Activities are off for Room. Turn them on in Settings → Room."
+                message = "Live Activities are off for Roomies. Turn them on in Settings → Roomies."
                 return
             }
             guard live.count < RoomActivityAttributes.maxRings else {
@@ -88,15 +88,16 @@ final class RoomTracking: ObservableObject {
             let passed = w?.resetPassed(at: now) ?? false
             return .init(id: id, name: q.name, window: w?.label ?? "",
                          usedPercent: passed ? 0 : w?.usedPercent, resetsAt: passed ? nil : w?.effectiveReset,
-                         color: color(r.id), stale: r.freshness(now: now) >= .stale)
+                         color: color(r.id), stale: r.freshness(now: now) >= .stale,
+                         takenAt: q.measuredAt ?? r.generatedAt)
         }
     }
 
     private func updateActivity() async {
         let rings = rings()
         let current = Activity<RoomActivityAttributes>.activities
-        let content = ActivityContent(state: RoomActivityAttributes.ContentState(rings: rings),
-                                      staleDate: Date().addingTimeInterval(45 * 60))
+        let state = RoomActivityAttributes.ContentState(rings: rings)
+        let content = ActivityContent(state: state, staleDate: state.nextChange(after: Date()))
         if rings.isEmpty {
             for a in current { await a.end(nil, dismissalPolicy: .immediate) }
             return
@@ -121,7 +122,7 @@ final class RoomTracking: ObservableObject {
         let center = UNUserNotificationCenter.current()
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
         guard granted else {
-            message = "Notifications are off for Room. Turn them on in Settings → Notifications → Room."
+            message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
             return
         }
         alerts[a.id] = a

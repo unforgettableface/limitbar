@@ -1,4 +1,6 @@
-# LimitBar
+# Roomies
+
+Roomies is the project formerly called LimitBar or Room. Upstream references and internal identifiers still use LimitBar.
 
 **How much of your AI coding limits you've used — in the macOS menu bar.** One glance for Claude Code,
 Codex, Gemini (Google Antigravity) and Grok Build; hover for the 5-hour and weekly windows and when

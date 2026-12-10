@@ -55,10 +55,21 @@ struct TrayView: View {
                     digit(s)
                 }
             }
+            if !lapsed.isEmpty {
+                // A site session ended (Muse, Devin…): flag it in the menu bar so it is signed in again.
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.red)
+                    .accessibilityLabel("Sign in again: \(lapsed.map(\.name).joined(separator: ", "))")
+            }
         }
         .padding(.horizontal, 7)
         .frame(height: 22)
         .fixedSize()
+    }
+
+    /// Enabled site providers whose saved session expired.
+    private var lapsed: [Vendor] {
+        Vendor.allCases.filter { $0.kind == .web && ProviderSettings.enabled($0) && store.snaps[$0]?.state == .expired }
     }
 
     private func digit(_ s: Snapshot?) -> some View {
@@ -140,60 +151,113 @@ struct PanelView: View {
         }
     }
 
+    private var limitsVendors: [Vendor] {
+        var out: [Vendor] = []
+        var sawClaude = false
+        for v in store.installed {
+            if v == .claude || v == .duet {
+                if !sawClaude {
+                    out.append(.claude)
+                    sawClaude = true
+                }
+            } else {
+                out.append(v)
+            }
+        }
+        return out
+    }
+
+    private func limitsSnapshot(for v: Vendor) -> Snapshot? {
+        guard v == .claude else { return store.snaps[v] }
+        let claude = ProviderSettings.enabled(.claude) ? store.snaps[.claude] : nil
+        let duet = ProviderSettings.enabled(.duet) ? store.snaps[.duet] : nil
+        return mergedClaudeSnapshot(claude: claude, duet: duet)
+    }
+
+    private func limitsBusy(for v: Vendor) -> Bool {
+        v == .claude ? (store.busy.contains(.claude) || store.busy.contains(.duet)) : store.busy.contains(v)
+    }
+
     @ViewBuilder private var limits: some View {
         Hairline()
-        let ordered = ui.sort.apply(to: store.installed, now: Date()) { v in
-            store.snaps[v].map(CompanionExport.provider)
-                ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: .cli, status: .unknown)
+        let cards = limitsVendors
+        let ordered = ui.sort.apply(to: cards, now: Date()) { v in
+            limitsSnapshot(for: v).map(CompanionExport.provider)
+                ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: v.kind == .web ? .web : .cli, status: .unknown)
         }
         ForEach(Array(ordered.enumerated()), id: \.element) { i, v in
             if i > 0 { Hairline() }
-            VendorSection(vendor: v, snap: store.snaps[v], busy: store.busy.contains(v),
-                          signIn: { SignInWindow.show(v) { store.refreshOne(v) } })
+            VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
+                          signIn: {
+                              let target: Vendor = v == .claude ? .duet : v
+                              SignInWindow.show(target) { store.refreshOne(target) }
+                          })
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
-            if !store.installed.isEmpty { Hairline() }
+            if !cards.isEmpty { Hairline() }
             MissingRow(vendors: missing)
         }
     }
 
     private var footer: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             if ui.page == .usage {
                 FooterButton(title: usage.reading ? "Refreshing…" : "Refresh") { usage.refresh(force: true) }
                     .disabled(usage.reading)
+                    .layoutPriority(2)
             } else {
                 FooterButton(title: store.busy.isEmpty ? "Refresh" : "Refreshing…") { store.refresh(force: true) }
                     .disabled(!store.busy.isEmpty)
+                    .layoutPriority(2)
                 if ui.page == .limits {
-                    Menu {
-                        Picker("Sort", selection: $ui.sort) {
-                            ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label("Sort: \(ui.sort.title)", systemImage: "arrow.up.arrow.down").font(.system(size: 12))
+                    ViewThatFits(in: .horizontal) {
+                        sortMenu(compact: false)
+                        sortMenu(compact: true)
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("Sort: \(ui.sort.title)")
-                    .accessibilityLabel("Sort")
+                    .layoutPriority(1)
                 }
             }
-            Spacer()
-            HStack(spacing: 6) {
-                Text("Launch at Login").font(.system(size: 12))
-                Toggle("", isOn: Binding(get: { login }, set: { on in
+            Spacer(minLength: 4)
+            HStack(spacing: 5) {
+                Toggle(isOn: Binding(get: { login }, set: { on in
                     do {
                         if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                     } catch {}
                     login = SMAppService.mainApp.status == .enabled
-                })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                })) {
+                    Text("Launch at Login").font(.system(size: 12)).lineLimit(1).fixedSize()
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
             }
-            Spacer()
+            .fixedSize()
+            .layoutPriority(2)
+            Spacer(minLength: 4)
             FooterButton(title: "Quit", action: onQuit)
+                .layoutPriority(2)
         }
         .padding(EdgeInsets(top: 6, leading: 8, bottom: 8, trailing: 8))
+    }
+
+    private func sortMenu(compact: Bool) -> some View {
+        Menu {
+            Picker("Sort", selection: $ui.sort) {
+                ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(compact ? "Sort" : "Sort: \(ui.sort.title)", systemImage: "arrow.up.arrow.down")
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sort: \(ui.sort.title)")
+        .accessibilityLabel("Sort")
+        .accessibilityValue(ui.sort.title)
     }
 }
 
@@ -403,16 +467,107 @@ private struct Hairline: View {
     var body: some View { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5) }
 }
 
+/// A round, filled sign-in button for a provider whose sign-in lapsed: red when the session expired, orange when
+/// signed out. Icon only; the label and tooltip carry the words.
+private struct SignInAlertButton: View {
+    let title: String
+    let tint: Color
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(tint.opacity(hover ? 1 : 0.88)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("\(title): your session on this site ended")
+        .accessibilityLabel(title)
+    }
+}
+
+/// Combines Claude (CLI) and Claude Duet (shared quota + promo credit) into a single Claude card snapshot.
+/// Uses one reading per window (never summing the two sources), falls back when only one source is available,
+/// and keeps reset times and promotional credit visible.
+func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
+    let claudeUsable = claude.flatMap { $0.state == .disabled ? nil : $0 }
+    let duetUsable = duet.flatMap { $0.state == .disabled ? nil : $0 }
+    guard claudeUsable != nil || duetUsable != nil else { return nil }
+    if claudeUsable == nil, var d = duetUsable {
+        d.vendor = .claude
+        d.sharedWith = nil
+        d.notes = d.notes.filter { !$0.hasPrefix("Same 5-hour and weekly limits") }
+        return d
+    }
+    if duetUsable == nil { return claudeUsable }
+    guard let c = claudeUsable, let d = duetUsable else { return claudeUsable ?? duetUsable }
+
+    var windows: [Window] = []
+    var seen = Set<String>()
+    func appendUnique(_ list: [Window]) {
+        for w in list {
+            let key = w.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if seen.insert(key).inserted { windows.append(w) }
+        }
+    }
+    appendUnique(c.windows)
+    appendUnique(d.windows)
+
+    var extras: [Extra] = []
+    var seenExtras = Set<String>()
+    for x in (c.extras ?? []) + (d.extras ?? []) {
+        let key = x.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if seenExtras.insert(key).inserted { extras.append(x) }
+    }
+
+    let state: VendorState
+    if c.state == .ok || d.state == .ok || !windows.isEmpty {
+        state = .ok
+    } else {
+        state = c.state != .missing ? c.state : d.state
+    }
+
+    let measuredAt: Date? = [c.measuredAt, d.measuredAt].compactMap { $0 }.max()
+
+    var notes: [String] = []
+    var seenNotes = Set<String>()
+    for n in c.notes + d.notes {
+        if n.hasPrefix("Same 5-hour and weekly limits") { continue }
+        if seenNotes.insert(n).inserted { notes.append(n) }
+    }
+
+    var merged = Snapshot(vendor: .claude,
+                          state: state,
+                          plan: !c.plan.isEmpty ? c.plan : d.plan,
+                          bar: c.bar ?? windows.first,
+                          windows: windows,
+                          notes: notes,
+                          measuredAt: measuredAt,
+                          error: c.error ?? d.error,
+                          extras: extras.isEmpty ? nil : extras,
+                          sharedWith: nil)
+    if merged.bar == nil { merged.bar = windows.first }
+    return merged
+}
+
 private struct FooterButton: View {
     let title: String
     let action: () -> Void
     @State private var hover = false
     var body: some View {
         Button(action: action) {
-            Text(title).font(.system(size: 12)).padding(.horizontal, 6).padding(.vertical, 4)
+            Text(title)
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
                 .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(hover ? 0.1 : 0)))
         }
         .buttonStyle(.plain)
+        .fixedSize()
         .onHover { hover = $0 }
     }
 }
@@ -425,14 +580,17 @@ private struct VendorSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
                 VendorMark(vendor: vendor).frame(width: 18, height: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(vendor.name).font(.system(size: 13, weight: .semibold)).tracking(-0.2)
-                    Text(planLine).font(.system(size: 11)).foregroundStyle(.secondary)
-                }
+                Text(vendor.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .tracking(-0.2)
+                    .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(ageText).font(.system(size: 11)).foregroundStyle(.tertiary).padding(.top, 1)
+                Text(ageText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
             }
             let windows = snap?.windows ?? []
             ForEach(Array(windows.enumerated()), id: \.offset) { i, w in
@@ -445,11 +603,15 @@ private struct VendorSection: View {
                 ExtraRow(extra: x, vendor: vendor).padding(.top, 7).opacity(isStale(snap) || snap?.state != .ok ? 0.48 : 1)
             }
             if vendor.kind == .web, snap?.state == .signedOut || snap?.state == .expired {
+                let expired = snap?.state == .expired
                 HStack(spacing: 6) {
-                    Text(snap?.state == .expired ? "Session expired" : "Signed out")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(expired ? Color.red : Color.orange)
+                    Text(expired ? "Session expired" : "Signed out")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(expired ? Color.red : Color.orange)
                     Spacer()
-                    FooterButton(title: "Sign in…", action: signIn)
+                    SignInAlertButton(title: expired ? "Sign in again" : "Sign in…", tint: expired ? .red : .orange,
+                                      action: signIn)
                 }
                 .padding(.top, 6)
             } else if snap?.state == .signedOut {
@@ -467,11 +629,6 @@ private struct VendorSection: View {
             }
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
-    }
-
-    private var planLine: String {
-        let plan = snap?.plan ?? ""
-        return plan.isEmpty ? vendor.product : "\(vendor.product) · \(plan)"
     }
 
     private var ageText: String {
@@ -609,7 +766,7 @@ private struct ProvidersPage: View {
                 row(v)
             }
             Hairline()
-            Text("Muse and Devin are read from their own sites in a private Room web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
+            Text("Muse and Devin are read from their own sites in a private Roomies web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
                 .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
         }
@@ -626,7 +783,13 @@ private struct ProvidersPage: View {
             }
             Spacer(minLength: 4)
             if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
-                if ProviderSettings.signedIn(v) {
+                let lapsed = store.snaps[v]?.state == .expired || store.snaps[v]?.state == .signedOut
+                if lapsed && on {
+                    // The saved session no longer works: ask to sign in again, loudly, instead of offering Sign out.
+                    SignInAlertButton(title: "Sign in again", tint: store.snaps[v]?.state == .expired ? .red : .orange) {
+                        SignInWindow.show(v) { store.refreshOne(v); tick += 1 }
+                    }
+                } else if ProviderSettings.signedIn(v) {
                     FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
                 } else {
                     FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }

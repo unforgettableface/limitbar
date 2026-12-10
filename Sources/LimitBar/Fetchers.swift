@@ -210,8 +210,10 @@ enum Fetch {
             let credits = ((r["rateLimitResetCredits"] as? [String: Any])?["credits"] as? [[String: Any]] ?? [])
                 .filter { ($0["status"] as? String) == "available" }
                 .compactMap { date($0["expiresAt"]) }.sorted()
-            if let next = credits.first {
-                s.notes.append("\(credits.count) free full reset\(credits.count == 1 ? "" : "s") · next expires \(relativeDay(next))")
+            if !credits.isEmpty {
+                let days = credits.map(relativeDay).joined(separator: ", ")
+                s.notes.append(credits.count == 1 ? "1 free full reset · expires \(days)"
+                                                  : "\(credits.count) free full resets · expire \(days)")
             }
             return s
         }

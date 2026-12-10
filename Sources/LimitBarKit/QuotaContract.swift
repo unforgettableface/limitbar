@@ -136,7 +136,7 @@ public struct QuotaWindow: Codable, Hashable, Sendable, Identifiable {
     public static func period(label: String, short: String) -> WindowPeriod {
         let l = label.lowercased(), s = short.lowercased()
         if s == "5h" || l.contains("5-hour") || l.contains("5 hour") || l.contains("session") { return .fiveHour }
-        if l.contains("credit") { return .credit }
+        if l.contains("credit") || l == "duet" { return .credit }      // "Duet": Claude Duet's promotional credit
         if s == "w" || l.contains("week") || l == "7d" || s == "7d" { return .week }
         if s == "d" || l.contains("day") || l.contains("daily") { return .day }
         if l.contains("month") { return .month }

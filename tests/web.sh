@@ -79,13 +79,13 @@ check geminiapp geminiapp-tier1-credits.json "d['plan']=='Google AI Pro' and d['
 # --- Claude Duet: Claude's pool, labelled shared ---
 check duet claude-ok.json "d['vendor']=='duet' and d['sharedWith']=='claude' and d['bar']['used']==10 and d['plan']=='Pro' and 'not an extra allowance' in d['notes'][0]" "mirrors Claude, labelled shared"
 END=1798790400   # 2027-01-01 08:00 UTC = just after Dec 31 2026 11:59 PM PT
-check duet claude-ok.json "d['bar']['label']=='Promo credit' and 72 < d['bar']['used'] < 73 and [w['label'] for w in $W][0]=='Promo credit' and len($W)>1" "promo credit is the Duet headline, plan limits listed after" --promo "$F/duet-promo.json"
+check duet claude-ok.json "d['bar']['label']=='Duet' and 72 < d['bar']['used'] < 73 and [w['label'] for w in $W][0]=='Duet' and len($W)>1" "promo credit is the Duet headline, plan limits listed after" --promo "$F/duet-promo.json"
 check duet claude-ok.json "d['extras'][0]['value']=='\$137.29 left of \$500' and 'Dec 31' in d['extras'][0]['footnote'] and d['bar']['resetsAt']=='2026-12-04T23:00:00Z'" "promo balance, weekly reset, end date" --promo "$F/duet-promo.json"
-check duet claude-ok.json "d['bar']['label']=='Promo credit'" "still shown at Dec 31 11:59:59 PM PT" --promo "$F/duet-promo.json" --now $((END-1))
-check duet claude-ok.json "d['bar']['label']!='Promo credit' and 'extras' not in d and not any('romotional' in n for n in d['notes'])" "retired automatically on Jan 1" --promo "$F/duet-promo.json" --now $END
+check duet claude-ok.json "d['bar']['label']=='Duet'" "still shown at Dec 31 11:59:59 PM PT" --promo "$F/duet-promo.json" --now $((END-1))
+check duet claude-ok.json "d['bar']['label']!='Duet' and 'extras' not in d and not any('romotional' in n for n in d['notes'])" "retired automatically on Jan 1" --promo "$F/duet-promo.json" --now $END
 check duet claude-ok.json "'extras' not in d and any('not readable yet' in n for n in d['notes'])" "no promo source: says so, invents nothing"
 check duet claude-ok.json "not any('romotional' in n for n in d['notes'])" "no promo source after the end: nothing shown" --now $END
-check duet claude-ok.json "'extras' not in d and d['bar']['label']!='Promo credit'" "balance above total is rejected" --promo "$F/duet-promo-invalid.json"
+check duet claude-ok.json "'extras' not in d and d['bar']['label']!='Duet'" "balance above total is rejected" --promo "$F/duet-promo-invalid.json"
 check duet claude-signedout.json "d['state']=='signedOut' and $W==[]" "Claude signed out → Duet unavailable"
 
 # --- Claude Duet promotional credit from claude.ai's usage answer (shape seen live 2026-12-02) ---
@@ -95,9 +95,9 @@ pcheck() {  # pcheck <fixture> <expr> <what> [extra args]
   if /usr/bin/python3 -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if ($expr) else 1)" "$out"; then echo "ok   duet-promo/$fx: $what"
   else echo "FAIL duet-promo/$fx: $what"; echo "$out" | head -40; fail=1; fi
 }
-pcheck duetpromo-ok.json "d['bar']['label']=='Promo credit' and round(d['bar']['used'])==73 and d['extras'][0]['value']=='\$137.29 left of \$500'" "live shape: 73 %, \$137.29 left of \$500 (matches the Duet page)"
+pcheck duetpromo-ok.json "d['bar']['label']=='Duet' and round(d['bar']['used'])==73 and d['extras'][0]['value']=='\$137.29 left of \$500'" "live shape: 73 %, \$137.29 left of \$500 (matches the Duet page)"
 pcheck duetpromo-ok.json "d['bar']['resetsAt']=='2026-12-04T23:00:00Z' and d['promo']['endsAt']=='2027-01-01T07:59:59Z'" "reset Fri 6 PM ET, ends Dec 31 11:59 PM PT"
-pcheck duetpromo-ok.json "d['bar']['label']!='Promo credit' and 'extras' not in d" "retired after its own end time" --now 1798790399
+pcheck duetpromo-ok.json "d['bar']['label']!='Duet' and 'extras' not in d" "retired after its own end time" --now 1798790399
 pcheck duetpromo-none.json "d['read']=='none' and 'extras' not in d and any('none on this account' in n for n in d['notes'])" "account without the promotion"
 pcheck duetpromo-notstarted.json "d['read']=='none' and 'extras' not in d" "promotion not started"
 pcheck duetpromo-invalid.json "d['read']=='failed' and 'extras' not in d and any('invalid' in n for n in d['notes'])" "negative balance rejected"

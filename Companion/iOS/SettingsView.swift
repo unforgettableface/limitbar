@@ -41,7 +41,7 @@ struct SettingsView: View {
                                    value: store.snapshot.lastSyncSuccess.map { QuotaFormat.age($0, now: store.now) } ?? "never")
                     if let e = store.snapshot.lastSyncError { Text(e).font(.footnote).foregroundStyle(.secondary) }
                     ForEach(store.snapshot.sources, id: \.id) { s in
-                        LabeledContent(s.name, value: s.appVersion.map { "Room \($0)" } ?? "")
+                        LabeledContent(s.name, value: s.appVersion.map { "Roomies \($0)" } ?? "")
                     }
                     Button("Sync now") { Task { await store.sync() } }
                 }
@@ -63,6 +63,12 @@ struct SettingsView: View {
                     Button("Forget synced data", role: .destructive) { store.resetLocalData() }
                 }
                 #endif
+
+                Section("About") {
+                    if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                        LabeledContent("Roomies", value: "V\(build)")
+                    }
+                }
 
                 Section {
                     Text("Your Mac reads the limits; this iPhone only shows what your Mac publishes to your private iCloud. Nothing here contacts an AI provider, and no account credentials leave the Mac.")
