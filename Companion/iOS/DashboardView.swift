@@ -70,6 +70,7 @@ struct DashboardView: View {
                     switch row {
                     case .banked(let reset):
                         Button { showBanked = true } label: { BankedResetRow(reset: reset, now: store.now, estimate: store.resetEstimate(for: reset)) }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("banked-reset-row")
                     case .provider(let r):
                         providerRow(r)

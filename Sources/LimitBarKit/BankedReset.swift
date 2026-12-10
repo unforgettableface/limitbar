@@ -33,6 +33,27 @@ public struct BankedReset: Identifiable, Codable, Equatable, Sendable {
         }
     }
 
+    /// When to spend it. Each banked reset needs time to be used, so the lead time grows with the count:
+    /// start using (yellow) within 3 days per reset of the deadline, running out (red) within 1 day per reset.
+    public enum UseTiming: Equatable, Sendable { case later, startUsing, runningOut }
+
+    public func useTiming(at now: Date) -> UseTiming {
+        let left = expiryBoundary.timeIntervalSince(now), n = Double(max(1, count))
+        guard left > 0 else { return .later }
+        if left <= 86_400 * n { return .runningOut }
+        if left <= 3 * 86_400 * n { return .startUsing }
+        return .later
+    }
+
+    /// "41 h" under three days, else "5 d 3 h"; nil once expired.
+    public func countdown(at now: Date) -> String? {
+        let left = expiryBoundary.timeIntervalSince(now)
+        guard left > 0 else { return nil }
+        let hours = Int(left / 3600)
+        if hours < 72 { return hours == 0 ? "\(max(1, Int(left / 60))) min" : "\(hours) h" }
+        return "\(hours / 24) d \(hours % 24) h"
+    }
+
     public func isUrgent(at now: Date) -> Bool {
         includesTime && expiryBoundary > now && expiryBoundary.timeIntervalSince(now) <= 86_400
     }

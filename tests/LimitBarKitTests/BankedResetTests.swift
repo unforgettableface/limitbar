@@ -57,4 +57,22 @@ import Testing
         let rows = ResetDashboardRow.ordered(cards, banked: resets, sort: .standard, now: now).map(\.id)
         #expect(rows == [.banked(resets[0].id)] + sorted + [.banked(resets[1].id)])
     }
+
+    @Test func useTimingTurnsYellowThenRedAsTheDeadlineNears() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func r(_ hours: Double, count: Int = 1) -> BankedReset {
+            BankedReset(provider: "Codex", count: count, date: t0.addingTimeInterval(hours * 3600), includesTime: true, timeZone: .gmt)
+        }
+        #expect(r(100).useTiming(at: t0) == .later)
+        #expect(r(72).useTiming(at: t0) == .startUsing)
+        #expect(r(25).useTiming(at: t0) == .startUsing)
+        #expect(r(24).useTiming(at: t0) == .runningOut)
+        #expect(r(-1).useTiming(at: t0) == .later)
+        #expect(r(100, count: 2).useTiming(at: t0) == .startUsing, "two resets need twice the lead time")
+        #expect(r(41.5).countdown(at: t0) == "41 h")
+        #expect(r(123).countdown(at: t0) == "5 d 3 h")
+        #expect(r(0.5).countdown(at: t0) == "30 min")
+        #expect(r(-1).countdown(at: t0) == nil)
+    }
+
 }

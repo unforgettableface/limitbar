@@ -1,6 +1,7 @@
 import LimitBarKit
 import SwiftUI
 
+/// A thin reset row: what it is, when it expires and how long is left, with a small pill once it is time to use it.
 struct BankedResetRow: View {
     let reset: BankedReset
     let now: Date
@@ -8,25 +9,34 @@ struct BankedResetRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        let urgent = reset.isUrgent(at: now)
+        let timing = reset.useTiming(at: now)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        VStack(alignment: .leading, spacing: 4) {
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        VStack(alignment: .leading, spacing: 3) {
             layout {
-                Label {
-                    Text("\(reset.provider) · \(reset.count == 1 ? "Banked reset" : "\(reset.count) banked resets")")
-                        .font(.subheadline.weight(.medium))
-                } icon: {
-                    Image(systemName: urgent ? "clock.badge.exclamationmark" : "clock.arrow.circlepath")
-                        .foregroundStyle(urgent ? Color.orange : Color.secondary)
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("\(reset.provider) · \(reset.count == 1 ? "reset" : "\(reset.count) resets")")
+                    .font(.subheadline.weight(.medium)).lineLimit(1)
+                    .layoutPriority(1)
+                if let pill = Self.pill(timing) {
+                    Text(pill.title)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(pill.text)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(pill.fill))
+                        .accessibilityIdentifier("banked-reset-pill")
                 }
-                .layoutPriority(1)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
-                Text(expiryText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(urgent ? Color.orange : Color.secondary)
-                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+                VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
+                    Text(dateText).font(.caption.monospacedDigit())
+                    if let left = reset.countdown(at: now) {
+                        Text("\(left) left").font(.caption2.monospacedDigit())
+                            .foregroundStyle(timing == .runningOut ? Color.red : Color.secondary)
+                    }
+                }
+                .foregroundStyle(.secondary)
             }
             if let estimate {
                 let duration = Duration.seconds(Int(estimate.timeFromExpiryToRefill))
@@ -35,21 +45,29 @@ struct BankedResetRow: View {
                     ? "At this pace: you may use all weekly quota before expiry. Refill is \(duration) after expiry."
                     : "At this pace: about \(estimate.remainingPercentAtExpiry)% weekly quota left at expiry, \(duration) before refill."
                 Text(summary)
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("banked-reset-pacing")
             }
         }
         .foregroundStyle(.primary)
-        .padding(.vertical, 2)
+        .padding(.vertical, 1)
         .accessibilityElement(children: .combine)
     }
 
-    private var expiryText: String {
+    static func pill(_ t: BankedReset.UseTiming) -> (title: String, fill: Color, text: Color)? {
+        switch t {
+        case .later: return nil
+        case .startUsing: return ("Start using", .yellow, .black)
+        case .runningOut: return ("Use now", .red, .white)
+        }
+    }
+
+    private var dateText: String {
         let format = DateFormatter()
         format.timeZone = reset.timeZone
-        format.setLocalizedDateFormatFromTemplate(reset.includesTime ? "MMMd jmm z" : "MMMd")
-        return "Expires \(format.string(from: reset.date))"
+        format.setLocalizedDateFormatFromTemplate(reset.includesTime ? "EEEMMMd jmm" : "EEEMMMd")
+        return format.string(from: reset.date)
     }
 }
 
