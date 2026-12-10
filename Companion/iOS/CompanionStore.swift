@@ -18,16 +18,21 @@ final class CompanionStore: ObservableObject {
     @Published private(set) var syncing = false
     @Published private(set) var cloudIssue: String?
     @Published var now = Date()
+    @Published private(set) var resetPacing = ResetPacing()
 
     private let files = CompanionConfig.files
     private lazy var cloud = CloudQuotaSync(containerID: CompanionConfig.cloudContainer)
     private var tickTimer: AnyCancellable?
     private var syncAgain = false
     private let tokenKey = "cloud.changeToken"
+    private let pacingKey = "local.resetPacing.v1"
 
     private init() {
         snapshot = files.loadState()
         settings = files.loadSettings()
+        if let data = UserDefaults.standard.data(forKey: pacingKey),
+           let prior = try? JSONDecoder().decode(ResetPacing.self, from: data) { resetPacing = prior }
+        recordResetPacing(in: snapshot.readings)
         RoomTracking.shared.refresh(snapshot.readings)
         #if DEBUG
         importDebugEnvelope()
@@ -101,7 +106,9 @@ final class CompanionStore: ObservableObject {
                 result = try await cloud.fetchChanges(since: nil)
             }
             var changed = false
-            for e in result.envelopes where QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot) == .accepted {
+            for e in result.envelopes.sorted(by: { $0.generatedAt < $1.generatedAt })
+                where QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot) == .accepted {
+                recordResetPacing(in: snapshot.readings)
                 changed = true
             }
             if let t = result.newToken { UserDefaults.standard.set(t, forKey: tokenKey) }
@@ -144,7 +151,22 @@ final class CompanionStore: ObservableObject {
     func resetLocalData() {
         snapshot = .empty
         UserDefaults.standard.removeObject(forKey: tokenKey)
+        UserDefaults.standard.removeObject(forKey: pacingKey)
+        resetPacing = ResetPacing()
         persist(reloadWidgets: true)
+    }
+
+    func resetEstimate(for reset: BankedReset) -> ResetPacing.Estimate? {
+        guard !macIsSilent, cloudIssue == nil, let reading = snapshot.reading(.codex) else { return nil }
+        return resetPacing.estimate(for: reset, current: reading, now: now)
+    }
+
+    private func recordResetPacing(in readings: [ProviderReading]) {
+        guard let reading = readings.first(where: { $0.id == .codex }) else { return }
+        var updated = resetPacing
+        guard updated.record(reading, now: Date()), let data = try? JSONEncoder().encode(updated) else { return }
+        resetPacing = updated
+        UserDefaults.standard.set(data, forKey: pacingKey)
     }
 
     private func saveSettings() {

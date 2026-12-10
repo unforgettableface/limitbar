@@ -4,6 +4,7 @@ import SwiftUI
 struct BankedResetRow: View {
     let reset: BankedReset
     let now: Date
+    var estimate: ResetPacing.Estimate? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -11,20 +12,33 @@ struct BankedResetRow: View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        layout {
-            Label {
-                Text("\(reset.provider) · \(reset.count == 1 ? "Banked reset" : "\(reset.count) banked resets")")
-                    .font(.subheadline.weight(.medium))
-            } icon: {
-                Image(systemName: urgent ? "clock.badge.exclamationmark" : "clock.arrow.circlepath")
+        VStack(alignment: .leading, spacing: 4) {
+            layout {
+                Label {
+                    Text("\(reset.provider) · \(reset.count == 1 ? "Banked reset" : "\(reset.count) banked resets")")
+                        .font(.subheadline.weight(.medium))
+                } icon: {
+                    Image(systemName: urgent ? "clock.badge.exclamationmark" : "clock.arrow.circlepath")
+                        .foregroundStyle(urgent ? Color.orange : Color.secondary)
+                }
+                .layoutPriority(1)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
+                Text(expiryText)
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(urgent ? Color.orange : Color.secondary)
+                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
             }
-            .layoutPriority(1)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
-            Text(expiryText)
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(urgent ? Color.orange : Color.secondary)
-                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+            if let estimate {
+                let duration = Duration.seconds(Int(estimate.timeFromExpiryToRefill))
+                    .formatted(.units(allowed: [.days, .hours], width: .abbreviated, maximumUnitCount: 1))
+                let summary = estimate.remainingPercentAtExpiry == 0
+                    ? "At this pace: you may use all weekly quota before expiry. Refill is \(duration) after expiry."
+                    : "At this pace: about \(estimate.remainingPercentAtExpiry)% weekly quota left at expiry, \(duration) before refill."
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("banked-reset-pacing")
+            }
         }
         .foregroundStyle(.primary)
         .padding(.vertical, 2)

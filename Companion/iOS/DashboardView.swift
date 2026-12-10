@@ -69,7 +69,7 @@ struct DashboardView: View {
                 ForEach(ResetDashboardRow.ordered(store.trackedReadings, banked: resets, sort: sort, now: store.now)) { row in
                     switch row {
                     case .banked(let reset):
-                        Button { showBanked = true } label: { BankedResetRow(reset: reset, now: store.now) }
+                        Button { showBanked = true } label: { BankedResetRow(reset: reset, now: store.now, estimate: store.resetEstimate(for: reset)) }
                             .accessibilityIdentifier("banked-reset-row")
                     case .provider(let r):
                         providerRow(r)
