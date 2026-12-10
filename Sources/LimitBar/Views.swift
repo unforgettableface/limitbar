@@ -55,10 +55,21 @@ struct TrayView: View {
                     digit(s)
                 }
             }
+            if !lapsed.isEmpty {
+                // A site session ended (Muse, Devin…): flag it in the menu bar so it is signed in again.
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.red)
+                    .accessibilityLabel("Sign in again: \(lapsed.map(\.name).joined(separator: ", "))")
+            }
         }
         .padding(.horizontal, 7)
         .frame(height: 22)
         .fixedSize()
+    }
+
+    /// Enabled site providers whose saved session expired.
+    private var lapsed: [Vendor] {
+        Vendor.allCases.filter { $0.kind == .web && ProviderSettings.enabled($0) && store.snaps[$0]?.state == .expired }
     }
 
     private func digit(_ s: Snapshot?) -> some View {
@@ -428,6 +439,25 @@ private struct Hairline: View {
     var body: some View { Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 0.5) }
 }
 
+/// A filled, coloured button for a provider whose sign-in lapsed: red when the session expired, orange when signed out.
+private struct SignInAlertButton: View {
+    let title: String
+    let tint: Color
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(tint.opacity(hover ? 1 : 0.88)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help("Your session on this site ended. Sign in again to keep its quota up to date.")
+    }
+}
+
 private struct FooterButton: View {
     let title: String
     let action: () -> Void
@@ -470,11 +500,15 @@ private struct VendorSection: View {
                 ExtraRow(extra: x, vendor: vendor).padding(.top, 7).opacity(isStale(snap) || snap?.state != .ok ? 0.48 : 1)
             }
             if vendor.kind == .web, snap?.state == .signedOut || snap?.state == .expired {
+                let expired = snap?.state == .expired
                 HStack(spacing: 6) {
-                    Text(snap?.state == .expired ? "Session expired" : "Signed out")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(expired ? Color.red : Color.orange)
+                    Text(expired ? "Session expired" : "Signed out")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(expired ? Color.red : Color.orange)
                     Spacer()
-                    FooterButton(title: "Sign in…", action: signIn)
+                    SignInAlertButton(title: expired ? "Sign in again" : "Sign in…", tint: expired ? .red : .orange,
+                                      action: signIn)
                 }
                 .padding(.top, 6)
             } else if snap?.state == .signedOut {
@@ -651,7 +685,13 @@ private struct ProvidersPage: View {
             }
             Spacer(minLength: 4)
             if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
-                if ProviderSettings.signedIn(v) {
+                let lapsed = store.snaps[v]?.state == .expired || store.snaps[v]?.state == .signedOut
+                if lapsed && on {
+                    // The saved session no longer works: ask to sign in again, loudly, instead of offering Sign out.
+                    SignInAlertButton(title: "Sign in again", tint: store.snaps[v]?.state == .expired ? .red : .orange) {
+                        SignInWindow.show(v) { store.refreshOne(v); tick += 1 }
+                    }
+                } else if ProviderSettings.signedIn(v) {
                     FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
                 } else {
                     FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }
