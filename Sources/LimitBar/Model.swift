@@ -21,8 +21,8 @@ enum Vendor: String, CaseIterable, Codable {
     static var cliCases: [Vendor] { allCases.filter { $0.kind == .cli } }
 
     var name: String {
-        ["claude": "Claude", "gemini": "Gemini", "codex": "Codex", "grok": "Grok",
-         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini App"][rawValue]!
+        ["claude": "Claude", "gemini": "Antigravity", "codex": "Codex", "grok": "Grok",
+         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini"][rawValue]!
     }
     /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out. Web providers have none.
     var cli: String { ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok"][rawValue] ?? "" }
@@ -40,7 +40,7 @@ enum Vendor: String, CaseIterable, Codable {
     /// An SVG in Resources/marks, or an SF Symbol (prefixed "sf:").
     var mark: String {
         ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai",
-         "muse": "muse", "devin": "sf:d.circle", "duet": "claude",
+         "muse": "muse", "devin": "devin", "duet": "claude",
          "geminiapp": "gemini-app"][rawValue]!
     }
     /// Muse and Gemini App keep their artwork's own colours; every other mark is tinted as a template.

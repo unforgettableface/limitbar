@@ -308,8 +308,7 @@ enum WebParse {
             var s = Snapshot(vendor: .duet, bar: w, windows: [w], measuredAt: p.measuredAt)
             s.sharedWith = .claude
             s.extras = [Extra(label: "Promotional credit", value: p.valueText, used: nil,
-                              footnote: "Weekly until \(DuetPromo.endText(end0)) · used before plan limits")]
-            s.notes = ["Promotional credit is used first, then the Claude plan's shared limits (not read yet)"]
+                              footnote: p.footnote(end: end0))]
             if let st = promoStatus { s.error = st }
             return s
         }
@@ -327,10 +326,9 @@ enum WebParse {
             s.bar = w
             s.windows = [w] + c.windows
             s.extras = [Extra(label: "Promotional credit", value: p.valueText, used: nil,
-                              footnote: "Weekly until \(DuetPromo.endText(end)) · used before plan limits")]
+                              footnote: p.footnote(end: end))]
             if s.state != .ok, c.windows.isEmpty { s.state = .ok; s.error = "Claude plan limits not read" }
             s.measuredAt = p.measuredAt
-            s.notes = ["Promotional credit is used first, then the Claude plan's shared limits"]
             if let st = promoStatus { s.error = st }      // last good promo kept, marked (expired / couldn't read)
         } else {
             s.notes.append("Weekly promotional credit until \(DuetPromo.endText(end)): \(promoStatus ?? "not readable yet")")
@@ -936,9 +934,21 @@ struct DuetPromo: Codable, Equatable {
 
     func window(now: Date) -> Window? {
         guard total.isFinite, left.isFinite, total > 0, left >= 0, left <= total else { return nil }
-        return Window(label: "Promo credit", short: "w", used: utilization ?? (total - left) / total * 100, resetsAt: resetsAt)
+        return Window(label: "Duet", short: "w", used: utilization ?? (total - left) / total * 100, resetsAt: resetsAt)
     }
     var valueText: String { String(format: "$%.2f left of $%.0f", left, total) }
+    /// "Refills Fri Dec 12, 6:00 PM · weekly until Jan 8 · used before plan limits"
+    func footnote(end: Date) -> String {
+        var parts: [String] = []
+        if let r = resetsAt, r > Date() {
+            let f = DateFormatter(); f.dateFormat = "EEE MMM d, h:mm a"
+            parts.append("Refills \(f.string(from: r))")
+        }
+        parts.append("weekly until \(DuetPromo.endText(end))")
+        parts.append("used before plan limits")
+        let s = parts.joined(separator: " · ")
+        return s.prefix(1).uppercased() + s.dropFirst()
+    }
     static func endText(_ d: Date) -> String {
         let f = DateFormatter(); f.dateFormat = "MMM d"
         f.timeZone = TimeZone(identifier: "America/Los_Angeles")

@@ -79,6 +79,7 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         #expect(QuotaWindow.period(label: "Week", short: "w") == .week)
         #expect(QuotaWindow.period(label: "Day", short: "d") == .day)
         #expect(QuotaWindow.period(label: "Promo credit", short: "w") == .credit)
+        #expect(QuotaWindow.period(label: "Duet", short: "w") == .credit)
         #expect(QuotaWindow.period(label: "Gemini Test Model", short: "w") == .week)
     }
 
