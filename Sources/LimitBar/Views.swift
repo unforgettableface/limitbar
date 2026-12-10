@@ -159,41 +159,66 @@ struct PanelView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             if ui.page == .usage {
                 FooterButton(title: usage.reading ? "Refreshing…" : "Refresh") { usage.refresh(force: true) }
                     .disabled(usage.reading)
+                    .layoutPriority(2)
             } else {
                 FooterButton(title: store.busy.isEmpty ? "Refresh" : "Refreshing…") { store.refresh(force: true) }
                     .disabled(!store.busy.isEmpty)
+                    .layoutPriority(2)
                 if ui.page == .limits {
-                    Menu {
-                        Picker("Sort", selection: $ui.sort) {
-                            ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label("Sort: \(ui.sort.title)", systemImage: "arrow.up.arrow.down").font(.system(size: 12))
+                    ViewThatFits(in: .horizontal) {
+                        sortMenu(compact: false)
+                        sortMenu(compact: true)
                     }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("Sort: \(ui.sort.title)")
-                    .accessibilityLabel("Sort")
+                    .layoutPriority(1)
                 }
             }
-            Spacer()
-            HStack(spacing: 6) {
-                Text("Launch at Login").font(.system(size: 12))
-                Toggle("", isOn: Binding(get: { login }, set: { on in
+            Spacer(minLength: 4)
+            HStack(spacing: 5) {
+                Text("Launch at Login")
+                    .font(.system(size: 12))
+                    .lineLimit(1)
+                    .fixedSize()
+                Toggle("Launch at Login", isOn: Binding(get: { login }, set: { on in
                     do {
                         if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                     } catch {}
                     login = SMAppService.mainApp.status == .enabled
-                })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
             }
-            Spacer()
+            .fixedSize()
+            .layoutPriority(2)
+            Spacer(minLength: 4)
             FooterButton(title: "Quit", action: onQuit)
+                .layoutPriority(2)
         }
         .padding(EdgeInsets(top: 6, leading: 8, bottom: 8, trailing: 8))
+    }
+
+    private func sortMenu(compact: Bool) -> some View {
+        Menu {
+            Picker("Sort", selection: $ui.sort) {
+                ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(compact ? "Sort" : "Sort: \(ui.sort.title)", systemImage: "arrow.up.arrow.down")
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sort: \(ui.sort.title)")
+        .accessibilityLabel("Sort")
+        .accessibilityValue(ui.sort.title)
     }
 }
 
