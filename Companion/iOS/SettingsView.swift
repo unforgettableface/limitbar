@@ -5,6 +5,12 @@ struct SettingsView: View {
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
     @State private var limitAlert = false
+    @AppStorage("dashboard.bankedResets.v1") private var resetsData = Data()
+    @State private var showBanked = false
+    private var resetsBinding: Binding<[BankedReset]> {
+        Binding(get: { (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? [] },
+                set: { if let d = try? JSONEncoder().encode($0) { resetsData = d; BankedResetMirror.save(d) } })
+    }
 
     var body: some View {
         NavigationStack {
@@ -34,6 +40,15 @@ struct SettingsView: View {
                     } else {
                         Text("Pro: every provider can be tracked.")
                     }
+                }
+
+                Section {
+                    Button { showBanked = true } label: {
+                        LabeledContent("Banked resets", value: "\(BankedReset.active(resetsBinding.wrappedValue, at: .now).count) upcoming")
+                    }
+                    .accessibilityIdentifier("settings-banked-resets")
+                } header: { Text("Banked resets") } footer: {
+                    Text("When a provider gives you a reset, add it here and the app counts down to it. Passed resets move to Expired and are deleted after a week.")
                 }
 
                 Section("Sync") {
@@ -77,6 +92,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, now: .now) }
             .alert("Free limit reached", isPresented: $limitAlert) {
                 Button("OK", role: .cancel) {}
             } message: {

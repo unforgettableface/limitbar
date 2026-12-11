@@ -11,7 +11,7 @@ struct DashboardView: View {
         (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? []
     }
     private var resetBinding: Binding<[BankedReset]> {
-        Binding(get: { resets }, set: { if let data = try? JSONEncoder().encode($0) { resetsData = data } })
+        Binding(get: { resets }, set: { if let data = try? JSONEncoder().encode($0) { resetsData = data; BankedResetMirror.save(data) } })
     }
     @State private var notifyFor: ProviderReading?
     @State private var colorFor: ProviderReading?
@@ -43,6 +43,11 @@ struct DashboardView: View {
             .refreshable { await store.sync(reason: "pull") }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(store) }
             .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetBinding, now: store.now) }
+            .onAppear {
+                let tidied = BankedResetUpkeep.tidy(resetsData, now: .now)
+                if tidied != resetsData { resetsData = tidied }
+                BankedResetMirror.save(resetsData)
+            }
             .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
             .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium]) }
             .alert("Roomies", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
@@ -69,7 +74,7 @@ struct DashboardView: View {
                 ForEach(ResetDashboardRow.ordered(store.trackedReadings, banked: resets, sort: sort, now: store.now)) { row in
                     switch row {
                     case .banked(let reset):
-                        Button { showBanked = true } label: { BankedResetRow(reset: reset, now: store.now, estimate: store.resetEstimate(for: reset)) }
+                        Button { showBanked = true } label: { if let d = ResetDeadline.upcoming(readings: [], banked: [reset], now: store.now).first { ResetDeadlineRow(deadline: d, now: store.now).padding(.vertical, 2) } }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("banked-reset-row")
                     case .provider(let r):
@@ -361,5 +366,38 @@ struct ProviderDetailView: View {
         } else {
             ContentUnavailableView("Provider not found", systemImage: "questionmark")
         }
+    }
+}
+
+
+/// Keeps the banked list tidy: passed resets stay under Expired for a week, then are deleted.
+enum BankedResetUpkeep {
+    static let seedKey = "dashboard.bankedResets.seed.20261211"
+
+    static func tidy(_ data: Data, now: Date) -> Data {
+        var list = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
+        let before = list
+        list.removeAll { $0.provider.hasPrefix("Test ") }                       // early test entries
+        list.removeAll { now.timeIntervalSince($0.expiryBoundary) > 7 * 86_400 }
+        if !UserDefaults.standard.bool(forKey: seedKey) {
+            UserDefaults.standard.set(true, forKey: seedKey)
+            list = BankedReset.merging(seed(), into: list)
+        }
+        guard list != before else { return data }
+        return (try? JSONEncoder().encode(list)) ?? data
+    }
+
+    /// The resets Jose had banked on Dec 11, 2026.
+    private static func seed() -> [BankedReset] {
+        let ny = TimeZone(identifier: "America/New_York") ?? .current
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = ny
+        func at(_ m: Int, _ d: Int, _ h: Int, _ min: Int) -> Date {
+            cal.date(from: DateComponents(year: 2026, month: m, day: d, hour: h, minute: min)) ?? .now
+        }
+        return [
+            BankedReset(provider: "ChatGPT", date: at(12, 12, 13, 42), includesTime: true, timeZone: ny),
+            BankedReset(provider: "ChatGPT", date: at(12, 26, 0, 46), includesTime: true, timeZone: ny),
+            BankedReset(provider: "Claude", count: 2, date: at(12, 15, 23, 59), includesTime: true, timeZone: ny),
+        ]
     }
 }

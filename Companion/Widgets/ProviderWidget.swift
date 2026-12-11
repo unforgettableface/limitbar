@@ -283,10 +283,90 @@ struct ProviderWidget: Widget {
     }
 }
 
+// MARK: - Reset deadlines (banked resets, independent of any provider)
+
+struct ResetsEntry: TimelineEntry {
+    var date: Date
+    var deadlines: [ResetDeadline]
+}
+
+struct ResetsTimelineProvider: TimelineProvider {
+    private static func deadlines(at now: Date) -> [ResetDeadline] {
+        ResetDeadline.upcoming(readings: [], banked: BankedResetMirror.load(), now: now)
+    }
+
+    func placeholder(in _: Context) -> ResetsEntry {
+        let now = Date()
+        return ResetsEntry(date: now, deadlines: ResetDeadline.upcoming(readings: [], banked: [
+            BankedReset(provider: "Codex", count: 1, date: now.addingTimeInterval(30 * 3600), includesTime: true, timeZone: .current),
+            BankedReset(provider: "Claude", count: 2, date: now.addingTimeInterval(5 * 86_400), includesTime: false, timeZone: .current),
+        ], now: now))
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (ResetsEntry) -> Void) {
+        let now = Date(), list = Self.deadlines(at: now)
+        completion(context.isPreview && list.isEmpty ? placeholder(in: context) : ResetsEntry(date: now, deadlines: list))
+    }
+
+    func getTimeline(in _: Context, completion: @escaping (Timeline<ResetsEntry>) -> Void) {
+        let now = Date()
+        // Redraw every 15 minutes so bars shrink and countdowns tick; passed resets drop off on their own.
+        let dates = (0..<16).map { now.addingTimeInterval(Double($0) * 900) }
+        completion(Timeline(entries: dates.map { ResetsEntry(date: $0, deadlines: Self.deadlines(at: $0)) },
+                            policy: .after(now.addingTimeInterval(4 * 3600))))
+    }
+}
+
+struct ResetsWidgetView: View {
+    @Environment(\.widgetFamily) private var family
+    var entry: ResetsEntry
+
+    private var limit: Int {
+        switch family {
+        case .systemMedium: return 4
+        case .systemLarge: return 8
+        case .accessoryRectangular: return 2
+        default: return 3
+        }
+    }
+
+    var body: some View {
+        if entry.deadlines.isEmpty {
+            MessageView(symbol: "clock.arrow.circlepath", title: "No banked resets",
+                        subtitle: "Add them in the app", family: family)
+        } else if family == .accessoryInline, let r = entry.deadlines.first {
+            Text("\(r.title) resets in \(r.countdown(at: entry.date))")
+        } else {
+            VStack(alignment: .leading, spacing: family == .accessoryRectangular ? 3 : 7) {
+                if family != .accessoryRectangular {
+                    Label("Reset deadlines", systemImage: "clock.arrow.circlepath")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                ForEach(entry.deadlines.prefix(limit)) { r in
+                    ResetDeadlineRow(deadline: r, now: entry.date, compact: true)
+                }
+                if family != .accessoryRectangular { Spacer(minLength: 0) }
+            }
+        }
+    }
+}
+
+struct ResetsWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: CompanionConfig.resetsWidgetKind, provider: ResetsTimelineProvider()) { entry in
+            ResetsWidgetView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
+        }
+        .configurationDisplayName("Reset deadlines")
+        .description("Your banked resets as thin bars, soonest first, whatever the provider.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline])
+    }
+}
+
 @main
 struct LimitBarWidgets: WidgetBundle {
     var body: some Widget {
         ProviderWidget()
+        ResetsWidget()
         RoomLiveActivity()
     }
 }

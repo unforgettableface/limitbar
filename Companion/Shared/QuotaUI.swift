@@ -1,5 +1,6 @@
 import LimitBarKit
 import SwiftUI
+import WidgetKit
 
 // Shared by the iPhone app and its widgets: the same colours, ring and freshness wording everywhere.
 
@@ -139,6 +140,27 @@ enum CompanionConfig {
     }
     static var files: CompanionFiles { CompanionFiles(directory: sharedDirectory) }
     static let widgetKind = "LimitBarProviderWidget"
+    static let resetsWidgetKind = "LimitBarResetsWidget"
+}
+
+/// Banked resets live in the app's own defaults; this copy in the App Group lets the widgets read them.
+enum BankedResetMirror {
+    static var url: URL { CompanionConfig.sharedDirectory.appendingPathComponent("banked-resets.v1.json") }
+
+    static func load() -> [BankedReset] {
+        guard let d = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([BankedReset].self, from: d)) ?? []
+    }
+
+    static func save(_ data: Data) {
+        guard (try? Data(contentsOf: url)) != data else { return }
+        var opts: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+        opts.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        try? data.write(to: url, options: opts)
+        WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.resetsWidgetKind)
+    }
 }
 
 /// Phase 1: no purchases yet. Release builds are always free; DEBUG builds may override in Settings.
@@ -150,5 +172,83 @@ struct LocalEntitlements: EntitlementSource {
         #else
         return .free
         #endif
+    }
+}
+
+// MARK: - Reset deadlines: every upcoming reset, from any provider or banked, as one list
+
+struct ResetDeadline: Identifiable {
+    var id: String
+    var title: String
+    var detail: String
+    var date: Date
+    /// The span the thin bar is drawn against: full bar = this much time left.
+    var horizon: TimeInterval
+    var tint: Color
+
+    func fraction(at now: Date) -> Double { min(1, max(0, date.timeIntervalSince(now) / horizon)) }
+
+    func countdown(at now: Date) -> String {
+        let s = max(0, Int(date.timeIntervalSince(now)))
+        let d = s / 86_400, h = (s % 86_400) / 3600, m = (s % 3600) / 60
+        if d >= 2 { return h > 0 ? "\(d) d \(h) h" : "\(d) d" }
+        if s >= 3600 { return "\(s / 3600) h" + (s < 10 * 3600 && m > 0 ? " \(m) m" : "") }
+        return "\(max(1, m)) m"
+    }
+
+    static func upcoming(readings: [ProviderReading], banked: [BankedReset], now: Date) -> [ResetDeadline] {
+        var out: [ResetDeadline] = []
+        var seen = Set<String>()
+        for r in readings {
+            for w in r.quota.windows {
+                guard let d = w.effectiveReset, d > now else { continue }
+                // One provider often reports several windows that reset together: show that moment once.
+                let key = "\(r.id.rawValue)|\(Int(d.timeIntervalSince1970 / 60))"
+                guard seen.insert(key).inserted else { continue }
+                let left = d.timeIntervalSince(now)
+                let horizon: TimeInterval = left <= 5 * 3600 ? 5 * 3600 : left <= 86_400 ? 86_400 : 7 * 86_400
+                out.append(ResetDeadline(id: "w|" + key + "|" + w.id, title: r.quota.name, detail: w.label,
+                                         date: d, horizon: horizon, tint: .accentColor))
+            }
+        }
+        for b in BankedReset.active(banked, at: now) {
+            let tint: Color = switch b.useTiming(at: now) {
+            case .runningOut: .red
+            case .startUsing: .yellow
+            case .later: .green
+            }
+            out.append(ResetDeadline(id: "b|\(b.id)", title: b.count > 1 ? "\(b.provider) ×\(b.count)" : b.provider,
+                                     detail: "banked", date: b.expiryBoundary, horizon: 7 * 86_400, tint: tint))
+        }
+        return out.sorted { $0.date < $1.date }
+    }
+}
+
+struct ResetDeadlineRow: View {
+    var deadline: ResetDeadline
+    var now: Date
+    var compact = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 2 : 3) {
+            HStack(spacing: 4) {
+                Text(deadline.title).font(compact ? .caption2.weight(.semibold) : .subheadline.weight(.semibold)).lineLimit(1)
+                if !compact {
+                    Text(deadline.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(deadline.countdown(at: now)).font((compact ? Font.caption2 : .caption).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(deadline.tint.opacity(0.18))
+                    Capsule().fill(deadline.tint).frame(width: g.size.width * deadline.fraction(at: now))
+                }
+            }
+            .frame(height: compact ? 2 : 3)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(deadline.title) \(deadline.detail) resets in \(deadline.countdown(at: now))")
     }
 }
