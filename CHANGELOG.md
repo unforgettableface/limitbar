@@ -1,5 +1,14 @@
 # Changelog
 
+## Roomies V10
+
+- **iPhone: Roomies Pro.** Free tracks up to 3 providers; Roomies Pro, a monthly auto-renewing subscription
+  bought in the app through Apple (StoreKit 2), tracks every provider on the phone and in its widgets. Settings
+  has Get Roomies Pro, Restore purchases and Manage subscription. `Companion/Roomies.storekit` lets you test
+  purchases locally. Setup steps: `docs/selling.md`.
+- **Mac: stays free.** No license check or paywall.
+- **Acknowledgements** on both apps with LimitBar's MIT License (copyright dancik).
+
 ## Roomies V6 (iPhone)
 
 - Track banked resets as thin, separate dashboard rows ordered by expiry. Enter one deadline, or paste and preview a batch. Rows are stored locally and do not alter provider quota, notifications, or widgets.

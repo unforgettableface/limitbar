@@ -7,6 +7,11 @@ struct SettingsView: View {
     @State private var limitAlert = false
     @AppStorage("dashboard.bankedResets.v1") private var resetsData = Data()
     @State private var showBanked = false
+    @ObservedObject private var pro = ProStore.shared
+    @State private var showPaywall = false
+    @State private var showManage = false
+    @State private var restoring = false
+    @State private var restoreMessage: String?
     private var resetsBinding: Binding<[BankedReset]> {
         Binding(get: { (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? [] },
                 set: { if let d = try? JSONEncoder().encode($0) { resetsData = d; BankedResetMirror.save(d) } })
@@ -16,6 +21,31 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Your Mac") { SyncStatusHeader() }
+
+                Section {
+                    if pro.isPro {
+                        LabeledContent("Roomies Pro", value: pro.activeProductName ?? "Active")
+                        Button("Manage subscription") { showManage = true }
+                    } else {
+                        Button { showPaywall = true } label: {
+                            Label("Get Roomies Pro", systemImage: "sparkles")
+                        }
+                        .accessibilityIdentifier("settings-get-pro")
+                    }
+                    Button(restoring ? "Restoring…" : "Restore purchases") {
+                        restoring = true
+                        Task {
+                            restoreMessage = await pro.restore()
+                            restoring = false
+                        }
+                    }
+                    .disabled(restoring)
+                    if let m = restoreMessage { Text(m).font(.footnote).foregroundStyle(.secondary) }
+                } header: {
+                    Text("Roomies Pro")
+                } footer: {
+                    Text("Pro tracks every provider on this iPhone and in its widgets. The Mac app stays free. Subscriptions renew automatically until cancelled in your Apple Account settings.")
+                }
 
                 Section {
                     ForEach(store.readings) { r in
@@ -36,7 +66,7 @@ struct SettingsView: View {
                     Text("Tracked providers")
                 } footer: {
                     if let limit = store.tier.providerLimit {
-                        Text("The free version tracks up to \(limit) providers on this iPhone and its widgets. Pro (coming later) removes the limit.")
+                        Text("The free version tracks up to \(limit) providers on this iPhone and its widgets. Roomies Pro removes the limit.")
                     } else {
                         Text("Pro: every provider can be tracked.")
                     }
@@ -83,6 +113,7 @@ struct SettingsView: View {
                     if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                         LabeledContent("Roomies", value: "V\(build)")
                     }
+                    NavigationLink("Acknowledgements") { AcknowledgementsView() }
                 }
 
                 Section {
@@ -93,10 +124,13 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, now: .now) }
+            .sheet(isPresented: $showPaywall) { PaywallView() }
+            .manageSubscriptionsSheet(isPresented: $showManage)
             .alert("Free limit reached", isPresented: $limitAlert) {
+                Button("See Roomies Pro") { showPaywall = true }
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Untrack a provider first. Unlimited providers will come with Pro.")
+                Text("Untrack a provider first, or get Roomies Pro to track them all.")
             }
         }
     }

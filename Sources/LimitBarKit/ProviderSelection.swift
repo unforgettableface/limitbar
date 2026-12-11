@@ -1,7 +1,7 @@
 import Foundation
 
-/// What the user has unlocked. Phase 1 has no purchase flow: the tier comes from an `EntitlementSource`
-/// (always `.free` in release builds today), so StoreKit can be added later without touching the rules below.
+/// What the user has unlocked. The tier comes from an `EntitlementSource`: on the iPhone, an active Roomies Pro
+/// App Store subscription (StoreKit 2, mirrored into `CompanionSettings.storeEntitled` for the widgets).
 public enum CompanionTier: String, Codable, Sendable {
     case free, pro
     /// Providers tracked at once on the phone and its widgets; nil = unlimited.
@@ -15,7 +15,8 @@ public protocol EntitlementSource: Sendable {
 /// Which providers the phone tracks (dashboard, widget picker, later notifications and Watch).
 /// Free: up to `freeLimit`. Untracked providers are still listed, locked, so nothing synced is hidden silently.
 public struct ProviderSelection: Codable, Hashable, Sendable {
-    public static let freeLimit = 2
+    /// Providers the free tier tracks at once; Roomies Pro removes the limit. Jose's call: 2 or 3 (V10: 3).
+    public static let freeLimit = 3
 
     /// The user's explicit choice, in their order. Empty and `isCustomized == false` = "use the default".
     public private(set) var chosen: [ProviderID]
@@ -72,6 +73,9 @@ public struct CompanionSettings: Codable, Hashable, Sendable {
     /// Development override of the tier (DEBUG builds only honour it).
     public var debugTier: CompanionTier?
     public var showSampleData: Bool
+    /// Mirror of the App Store entitlement (Roomies Pro subscription), written by the app after StoreKit checks it,
+    /// so widgets can read the tier without StoreKit. nil on files written before V10 (= not entitled).
+    public var storeEntitled: Bool?
 
     public init(selection: ProviderSelection = ProviderSelection(), debugTier: CompanionTier? = nil,
                 showSampleData: Bool = false) {

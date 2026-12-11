@@ -78,7 +78,10 @@ targets:
   LimitBarCompanionTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - Tests
+      - path: Roomies.storekit
+        buildPhase: resources
     dependencies:
       - target: LimitBarCompanion
       - package: LimitBar
@@ -128,6 +131,8 @@ targets:
 schemes:
   LimitBarCompanion:
     build: { targets: { LimitBarCompanion: all, LimitBarWidgets: all } }
+    # Local StoreKit testing: Run from Xcode uses Roomies.storekit instead of App Store Connect.
+    run: { storeKitConfiguration: Roomies.storekit }
     test: { targets: [LimitBarCompanionTests, LimitBarCompanionUITests] }
   LimitBarSync:
     build: { targets: { LimitBarSync: all } }

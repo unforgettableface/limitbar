@@ -87,7 +87,7 @@ struct DashboardView: View {
                     .font(.subheadline)
             } footer: {
                 if let limit = store.tier.providerLimit {
-                    Text("Free tracks \(limit) providers. Change which ones in Settings.")
+                    Text("Free tracks \(limit) providers. Change which ones, or get Roomies Pro for all of them, in Settings.")
                 }
             }
             if !store.lockedReadings.isEmpty {

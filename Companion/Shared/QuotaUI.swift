@@ -163,15 +163,15 @@ enum BankedResetMirror {
     }
 }
 
-/// Phase 1: no purchases yet. Release builds are always free; DEBUG builds may override in Settings.
+/// Pro comes from the Roomies Pro App Store subscription (checked by ProStore in the app, mirrored into the shared
+/// settings file so widgets see it too). DEBUG builds may still force a tier in Settings.
 struct LocalEntitlements: EntitlementSource {
     var settings: CompanionSettings
     var tier: CompanionTier {
         #if DEBUG
-        return settings.debugTier ?? .free
-        #else
-        return .free
+        if let forced = settings.debugTier { return forced }
         #endif
+        return settings.storeEntitled == true ? .pro : .free
     }
 }
 

@@ -223,28 +223,30 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
     @Test func defaultTracksProvidersWithNumbersUpToFreeLimit() {
         let r = readings([.claude, .gemini, .codex, .muse], withNumbers: [.codex, .muse, .claude])
         let sel = ProviderSelection()
-        #expect(sel.tracked(available: r, tier: .free) == [.claude, .codex])
+        #expect(ProviderSelection.freeLimit == 3)
+        #expect(sel.tracked(available: r, tier: .free) == [.claude, .codex, .muse])
         #expect(sel.tracked(available: r, tier: .pro).count == 4)
     }
 
     @Test func toggleRespectsLimit() {
-        let r = readings([.claude, .codex, .muse], withNumbers: [.claude, .codex, .muse])
+        let r = readings([.claude, .codex, .muse, .devin], withNumbers: [.claude, .codex, .muse, .devin])
         var sel = ProviderSelection()
-        #expect(sel.toggle(.muse, available: r, tier: .free) == .limitReached)
+        #expect(sel.toggle(.devin, available: r, tier: .free) == .limitReached)
         #expect(sel.toggle(.codex, available: r, tier: .free) == .removed)
-        #expect(sel.toggle(.muse, available: r, tier: .free) == .added)
-        #expect(sel.tracked(available: r, tier: .free) == [.claude, .muse])
+        #expect(sel.toggle(.devin, available: r, tier: .free) == .added)
+        #expect(sel.tracked(available: r, tier: .free) == [.claude, .muse, .devin])
     }
 
     /// Pro → free keeps the first choices and locks the rest; upgrading again restores them.
     @Test func downgradeLocksUpgradeRestores() {
-        let r = readings([.claude, .codex, .muse, .devin], withNumbers: [.claude, .codex, .muse, .devin])
+        let all: [ProviderID] = [.claude, .codex, .muse, .devin, .gemini]
+        let r = readings(all, withNumbers: Set(all))
         var sel = ProviderSelection()
         sel.toggle(.claude, available: r, tier: .pro)       // remove claude under Pro
-        #expect(sel.tracked(available: r, tier: .pro) == [.codex, .muse, .devin])
-        #expect(sel.tracked(available: r, tier: .free) == [.codex, .muse])
-        #expect(!sel.isTracked(.devin, available: r, tier: .free))
-        #expect(sel.tracked(available: r, tier: .pro) == [.codex, .muse, .devin])
+        #expect(sel.tracked(available: r, tier: .pro) == [.codex, .muse, .devin, .gemini])
+        #expect(sel.tracked(available: r, tier: .free) == [.codex, .muse, .devin])
+        #expect(!sel.isTracked(.gemini, available: r, tier: .free))
+        #expect(sel.tracked(available: r, tier: .pro) == [.codex, .muse, .devin, .gemini])
     }
 }
 

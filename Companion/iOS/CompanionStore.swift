@@ -153,6 +153,13 @@ final class CompanionStore: ObservableObject {
         persist(reloadWidgets: true)
     }
 
+    /// Called by ProStore after every StoreKit entitlement check.
+    func setStoreEntitled(_ on: Bool) {
+        guard settings.storeEntitled != on else { return }
+        settings.storeEntitled = on
+        saveSettings()
+    }
+
     func setDebugTier(_ t: CompanionTier?) {
         settings.debugTier = t
         saveSettings()

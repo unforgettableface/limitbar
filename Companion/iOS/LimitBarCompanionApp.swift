@@ -38,9 +38,13 @@ struct LimitBarCompanionApp: App {
             DashboardView()
                 .environmentObject(store)
                 .task { await store.sync(reason: "launch") }
+                .task { await ProStore.shared.start() }
         }
         .onChange(of: phase) { _, p in
-            if p == .active { Task { await store.sync(reason: "foreground") } }
+            if p == .active {
+                Task { await store.sync(reason: "foreground") }
+                Task { await ProStore.shared.refreshEntitlement() }
+            }
             if p == .background { CompanionStore.scheduleBackgroundRefresh() }
         }
     }
