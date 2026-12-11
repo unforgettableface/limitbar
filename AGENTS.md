@@ -1,8 +1,8 @@
-<!-- shared-integration-workflow:v1 -->
-## Shared integration and build handoffs
+<!-- shared-integration-workflow:v2 -->
+## Shared build and GitHub workflow (Jose, Dec 11 2026)
 
-- One integration branch per project: `origin/integration` (or the team-owned fork's `integration` branch if `origin` is upstream). This is the next-build line, not necessarily the production branch. For a new repository, record the initial verified baseline and create this branch from it.
-- At kickoff, fetch the shared remote and record its exact integration commit. Check the latest verified device build, recent PRs, and unmerged handoff work before editing. Start a separate working branch or worktree from the latest integration commit. If the installed build or accepted changes are ahead of it, reconcile those first; do not build from a seed or assume the default branch is current.
-- Before handoff, fetch again and integrate newer shared changes. Run focused checks, review all included files, then push/open or update a PR on the authorized remote. Merge tested work into integration when authorized. Fix ordinary bugs there with a small tested follow-up rather than maintaining parallel versions indefinitely. Keep production and public releases separate.
-- Build only from the exact merged commit after it passes the affected tests. Verify inherited features and approved icon/artwork against the last accepted build; for apps, report the visible V-number, exact commit, and what actually ran on the device or simulator. Do not silently replace assets or drop earlier work to make a build compile.
-- Handoff record: integration commit · working commit/PR · tests and gaps · approved asset reference · build and install status · changes still outside integration. Keep unpushed work explicit. Share only approved source, never credentials, private logs, or test device data. If a safe push or merge is blocked, say why and leave a recoverable checkpoint.
+- `main` on the team's own remote is the one line for this project. There is no separate integration branch.
+- Before editing, fetch the remote and start from the latest `main` plus anything installed on Jose's devices that is not in it yet. Never build from an older seed.
+- After each build that is installed on Jose's devices: fetch, merge the latest `main` into the work (never overwrite another agent's commits), confirm it still builds, then push straight to `main`. No pull request step is needed.
+- Versions are whole numbers: every new installed build takes the next V number (V17, V18, ...). Set both MARKETING_VERSION and CURRENT_PROJECT_VERSION to that number, so the app shows it, and tag the pushed commit `V<number>` on GitHub. No 1.0 or 1.1 style versions.
+- Keep the approved icon and earlier features; do not drop work to make a build compile. Never push credentials, private logs or test device data.
