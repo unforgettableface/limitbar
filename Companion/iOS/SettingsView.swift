@@ -28,7 +28,7 @@ struct SettingsView: View {
                         Button("Manage subscription") { showManage = true }
                     } else {
                         Button { showPaywall = true } label: {
-                            Label("Get Roomies Pro", systemImage: "sparkles")
+                            Label("Get More Roomies", systemImage: "sparkles")
                         }
                         .accessibilityIdentifier("settings-get-pro")
                     }
@@ -127,10 +127,10 @@ struct SettingsView: View {
             .sheet(isPresented: $showPaywall) { PaywallView() }
             .manageSubscriptionsSheet(isPresented: $showManage)
             .alert("Free limit reached", isPresented: $limitAlert) {
-                Button("See Roomies Pro") { showPaywall = true }
+                Button("Get More Roomies") { showPaywall = true }
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Untrack a provider first, or get Roomies Pro to track them all.")
+                Text("Untrack a provider first, or tap Get More Roomies to track them all.")
             }
         }
     }

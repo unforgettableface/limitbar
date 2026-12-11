@@ -35,7 +35,7 @@ App Store Connect.
 
 1. `cd Companion && xcodegen`, open `LimitBarCompanion.xcodeproj`.
 2. Run the **LimitBarCompanion** scheme on a simulator or your iPhone. StoreKit uses `Roomies.storekit`.
-3. Settings > Get Roomies Pro > Subscribe. Xcode's Debug > StoreKit > Manage Transactions lets you refund,
+3. Settings > Get More Roomies > Subscribe. Xcode's Debug > StoreKit > Manage Transactions lets you refund,
    expire or renew, and the app follows.
 4. `xcodebuild test -scheme LimitBarCompanion -only-testing:LimitBarCompanionTests ...` runs the purchase tests.
 

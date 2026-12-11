@@ -1,5 +1,16 @@
 # Changelog
 
+## Roomies V13
+
+- **iPhone: "Get More Roomies".** The Settings button that opens the subscription now reads "Get More Roomies"
+  (was "Get Roomies Pro"). The App Store subscription group and product ID are unchanged.
+- **Mac: the menu bar panel opens only when you click.** It no longer opens by itself when the pointer rests
+  on the menu bar, and one click always closes it.
+- **Sync helper must be the Roomies build.** Checked on the iPhone: Roomies showed no Mac readings because the
+  installed "LimitBar Sync" was an older build that publishes to the old `iCloud.local.limitbar` store. Build the
+  `LimitBarSync` scheme in Release (it then publishes to `iCloud.com.joseledea.roomies`, Production) and reinstall
+  it with `Scripts/install-sync-agent.sh`.
+
 ## Roomies V12
 
 - **Weekly reset sort fixed for Claude.** Claude Code's `/usage` text now reads "38% used · 1h 17m of 5h · resets

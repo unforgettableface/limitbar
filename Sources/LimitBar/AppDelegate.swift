@@ -1,10 +1,12 @@
 import AppKit
 import Combine
+import LimitBarKit
 import SwiftUI
 
-/// The status item and its hover panel. Hover opens the panel after 150 ms, leaving the item or the panel
-/// closes it after 250 ms; a click pins it open (click again, or click elsewhere, to close). One
-/// non-activating panel, so it never steals focus from the app you are in.
+/// The status item and its panel. Only a click opens the panel; a click on the item or anywhere else closes
+/// it. Hovering never opens it (V13: hover-open fired when the item resized under a resting pointer, and the
+/// next click then only "pinned" the already-open panel, so closing took two clicks). One non-activating
+/// panel, so it never steals focus from the app you are in.
 final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: owns the tracking areas
     private var item: NSStatusItem!
     private var tray: PassThroughHostingView<TrayView>!
@@ -148,7 +150,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
 
     @objc private func clicked() {
         showTimer?.invalidate()
-        if pinned {
+        if MenuPanelPolicy.click(panelVisible: panel.isVisible) == .close {
             pinned = false
             hide()
         } else {
@@ -169,7 +171,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         let zone = (event.trackingArea?.userInfo?["zone"] as? String) ?? ""
         if zone == "item" { overItem = true } else { overPanel = true }
         hideTimer?.invalidate()
-        if zone == "item" && !panel.isVisible {
+        if MenuPanelPolicy.opensOnHover && zone == "item" && !panel.isVisible {
             showTimer?.invalidate()
             showTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { [weak self] _ in self?.show() }
         }
