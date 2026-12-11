@@ -73,6 +73,7 @@ struct BankedResetRow: View {
 
 struct BankedResetsView: View {
     @Binding var resets: [BankedReset]
+    var reported: [BankedReset] = []
     let now: Date
     @Environment(\.dismiss) private var dismiss
     @State private var editing: BankedReset?
@@ -87,7 +88,11 @@ struct BankedResetsView: View {
                     }
                     Button("Paste reset dates", systemImage: "doc.on.clipboard") { importing = true }
                 } footer: {
-                    Text("Banked resets are separate from your normal quotas and are saved on this iPhone.")
+                    Text("Resets you add are saved on this iPhone. Codex resets come from your Mac on their own.")
+                }
+                let fromMac = BankedReset.active(reported, at: now)
+                if !fromMac.isEmpty {
+                    Section("From your Mac") { ForEach(fromMac) { BankedResetRow(reset: $0, now: now) } }
                 }
                 let active = BankedReset.active(resets, at: now)
                 if !active.isEmpty {
@@ -113,6 +118,7 @@ struct BankedResetsView: View {
 
     private func row(_ reset: BankedReset) -> some View {
         Button { editing = reset } label: { BankedResetRow(reset: reset, now: now) }
+            .buttonStyle(.plain)
             .swipeActions(allowsFullSwipe: false) {
                 Button("Remove", role: .destructive) { resets.removeAll { $0.id == reset.id } }
                 if reset.expiryBoundary > now {

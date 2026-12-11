@@ -53,7 +53,21 @@ struct TrayView: View {
                     Image(nsImage: Marks.image(v)).renderingMode(v.markIsTemplate ? .template : .original).resizable()
                         .interpolation(.high).frame(width: 13, height: 13)
                     digit(s)
+                    if store.barResetTimes, let left = resetText(s) {
+                        Text(left).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                            .accessibilityLabel("resets in \(left)")
+                    }
                 }
+            }
+            if store.barBankedReset, let b = store.bankedResets.first,
+               let left = CompactCountdown.text(to: b.expiryBoundary, now: Date()) {
+                HStack(spacing: 2) {
+                    Image(systemName: "clock.arrow.circlepath").font(.system(size: 10, weight: .semibold))
+                    Text(left).font(.system(size: 12, weight: .medium).monospacedDigit())
+                }
+                .foregroundStyle(b.barTint)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(b.provider) banked reset expires in \(left)")
             }
             if !lapsed.isEmpty {
                 // A site session ended (Muse, Devin…): flag it in the menu bar so it is signed in again.
@@ -70,6 +84,11 @@ struct TrayView: View {
     /// Enabled site providers whose saved session expired.
     private var lapsed: [Vendor] {
         Vendor.allCases.filter { $0.kind == .web && ProviderSettings.enabled($0) && store.snaps[$0]?.state == .expired }
+    }
+
+    private func resetText(_ s: Snapshot?) -> String? {
+        guard s?.state == .ok, let w = s?.bar, !w.resetPassed, let r = w.resetsAt else { return nil }
+        return CompactCountdown.text(to: r, now: Date())
     }
 
     private func digit(_ s: Snapshot?) -> some View {
@@ -174,6 +193,11 @@ struct PanelView: View {
         return mergedClaudeSnapshot(claude: claude, duet: duet)
     }
 
+    private func limitsQuota(for v: Vendor) -> ProviderQuota {
+        limitsSnapshot(for: v).map(CompanionExport.provider)
+            ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: v.kind == .web ? .web : .cli, status: .unknown)
+    }
+
     private func limitsBusy(for v: Vendor) -> Bool {
         v == .claude ? (store.busy.contains(.claude) || store.busy.contains(.duet)) : store.busy.contains(v)
     }
@@ -181,17 +205,21 @@ struct PanelView: View {
     @ViewBuilder private var limits: some View {
         Hairline()
         let cards = limitsVendors
-        let ordered = ui.sort.apply(to: cards, now: Date()) { v in
-            limitsSnapshot(for: v).map(CompanionExport.provider)
-                ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: v.kind == .web ? .web : .cli, status: .unknown)
-        }
-        ForEach(Array(ordered.enumerated()), id: \.element) { i, v in
+        let now = Date()
+        let rows = BankedReset.interleave(ui.sort.apply(to: cards, now: now, quota: limitsQuota), banked: store.bankedResets,
+                                          sort: ui.sort, now: now, quota: limitsQuota)
+        ForEach(Array(rows.enumerated()), id: \.element.rowID) { i, row in
             if i > 0 { Hairline() }
-            VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
-                          signIn: {
-                              let target: Vendor = v == .claude ? .duet : v
-                              SignInWindow.show(target) { store.refreshOne(target) }
-                          })
+            switch row {
+            case .banked(let b):
+                BankedRow(reset: b, now: now)
+            case .card(let v):
+                VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
+                              signIn: {
+                                  let target: Vendor = v == .claude ? .duet : v
+                                  SignInWindow.show(target) { store.refreshOne(target) }
+                              })
+            }
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
@@ -572,6 +600,63 @@ private struct FooterButton: View {
     }
 }
 
+private extension BankedReset.Slot where Card == Vendor {
+    var rowID: String {
+        switch self {
+        case .card(let v): return v.rawValue
+        case .banked(let b): return b.id.uuidString
+        }
+    }
+}
+
+private extension BankedReset {
+    /// Orange rather than yellow: the menu bar can be light.
+    var barTint: Color {
+        switch useTiming(at: Date()) {
+        case .runningOut: return .hot
+        case .startUsing: return .orange
+        case .later: return .primary
+        }
+    }
+}
+
+/// A banked reset as its own thin line in the list, the same row as on the iPhone.
+private struct BankedRow: View {
+    let reset: BankedReset
+    let now: Date
+
+    var body: some View {
+        let timing = reset.useTiming(at: now)
+        HStack(spacing: 6) {
+            Image(systemName: "clock.arrow.circlepath").font(.system(size: 10)).foregroundStyle(.secondary)
+            Text("\(reset.provider) · \(reset.count == 1 ? "reset" : "\(reset.count) resets")")
+                .font(.system(size: 12, weight: .medium)).lineLimit(1)
+            if timing != .later {
+                let urgent = timing == .runningOut
+                Text(urgent ? "Use now" : "Start using").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(urgent ? Color.white : Color.black)
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(urgent ? Color.hot : Color.yellow))
+            }
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(Self.format.string(from: reset.date)).foregroundStyle(.secondary)
+                Text("\(reset.countdown(at: now) ?? "0 min") left")
+                    .foregroundStyle(timing == .runningOut ? Color.hot : Color.secondary)
+            }
+            .font(.system(size: 10).monospacedDigit()).lineLimit(1).fixedSize()
+        }
+        .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+        .accessibilityElement(children: .combine)
+    }
+
+    private static let format: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEMMMd jmm")
+        return f
+    }()
+}
+
 private struct VendorSection: View {
     let vendor: Vendor
     let snap: Snapshot?
@@ -765,6 +850,17 @@ private struct ProvidersPage: View {
                 Hairline()
                 row(v)
             }
+            Hairline()
+            HStack(spacing: 10) {
+                Text("In the menu bar").font(.system(size: 12, weight: .medium))
+                Spacer(minLength: 4)
+                Toggle("Reset times", isOn: $store.barResetTimes)
+                    .help("Time until each limit in the menu bar resets")
+                Toggle("Banked reset", isOn: $store.barBankedReset)
+                    .help("Time until your next banked reset expires")
+            }
+            .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10))
+            .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
             Hairline()
             Text("Muse and Devin are read from their own sites in a private Roomies web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
                 .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)

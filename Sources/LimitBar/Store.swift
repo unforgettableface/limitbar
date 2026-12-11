@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import LimitBarKit
 
 /// Keeps one Snapshot per vendor fresh at the lowest cost:
 /// - one CLI at a time on a serial queue, hard 20–40 s deadlines, whole process group killed;
@@ -12,6 +13,19 @@ import Foundation
 final class Store: ObservableObject {
     @Published private(set) var snaps: [Vendor: Snapshot] = [:]
     @Published private(set) var busy: Set<Vendor> = []
+    /// Menu bar options (Providers page): time until each shown limit resets, and until the next banked reset expires.
+    @Published var barResetTimes = UserDefaults.standard.bool(forKey: "bar.resetTimes") {
+        didSet { UserDefaults.standard.set(barResetTimes, forKey: "bar.resetTimes") }
+    }
+    @Published var barBankedReset = UserDefaults.standard.bool(forKey: "bar.bankedReset") {
+        didSet { UserDefaults.standard.set(barBankedReset, forKey: "bar.bankedReset") }
+    }
+
+    /// Banked resets the enabled providers report, soonest first.
+    var bankedResets: [BankedReset] {
+        let quotas = Vendor.allCases.filter { ProviderSettings.enabled($0) }.compactMap { snaps[$0] }.map(CompanionExport.provider)
+        return BankedReset.active(BankedReset.reported(by: quotas), at: Date())
+    }
 
     private let queue = DispatchQueue(label: "limitbar.fetch", qos: .utility)
     private var timer: Timer?
@@ -292,12 +306,12 @@ final class Store: ObservableObject {
                let m = logs.measuredAt, Date().timeIntervalSince(m) < 10 * 60,
                Date().timeIntervalSince(lastCodexServer) < 30 * 60 {
                 var s = logs
-                s.notes = prev?.notes ?? []
+                s.resetCredits = prev?.resetCredits      // only the app-server reports them
                 return s
             }
             lastCodexServer = Date()
             let s = Fetch.codexFromServer()
-            if s.state == .failed, let logs = Fetch.codexFromLogs() { return logs }
+            if s.state == .failed, var logs = Fetch.codexFromLogs() { logs.resetCredits = prev?.resetCredits; return logs }
             return s
         case .grok:
             return Fetch.grok()

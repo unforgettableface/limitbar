@@ -23,6 +23,6 @@ check "P['muse']['windows'][0]['resetIsDateOnly'] and P['muse']['balances'][0]['
 check "P['duet']['sharedWith']=='claude' and P['duet']['kind']=='shared' and P['duet']['windows'][0]['period']=='credit' and 'usedPercent' not in P['duet']['balances'][0]" "shared pool and promo credit; no % invented for a balance"
 check "'plan' not in P['devin']" "empty plan is omitted, not an empty string"
 # Nothing account-like can leave the Mac: only these keys exist anywhere in the payload.
-check "set(k for p in d['providers'] for k in p) <= {'id','name','product','kind','status','plan','headlineWindowID','windows','balances','notes','measuredAt','issue','isCarriedOver','sharedWith'}" "provider keys are the contract's only"
+check "set(k for p in d['providers'] for k in p) <= {'id','name','product','kind','status','plan','headlineWindowID','windows','balances','notes','measuredAt','issue','isCarriedOver','sharedWith','bankedResets'}" "provider keys are the contract's only"
 if grep -E -q 'auth1_|eyJ[A-Za-z0-9_-]{20}|Bearer |@[a-z0-9-]+\.[a-z]{2,}' <<<"$OUT"; then echo "FAIL token- or email-like string in the envelope"; fail=1; else echo "ok   no token- or email-like strings"; fi
 [[ $fail == 0 ]] && echo "companion: all good" || { echo "companion: FAILED"; exit 1; }

@@ -177,20 +177,23 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
     public var isCarriedOver: Bool
     /// This entry is another provider's pool (Claude Duet → Claude), not an extra allowance.
     public var sharedWith: ProviderID?
+    /// When each banked free reset this provider reports expires, one entry per reset. Nil = it doesn't report them
+    /// (or a Mac older than V14); empty = it reports none left.
+    public var bankedResets: [Date]?
 
     public init(id: ProviderID, name: String, product: String? = nil, kind: ProviderKind, status: ProviderStatus,
                 plan: String? = nil, headlineWindowID: String? = nil, windows: [QuotaWindow] = [],
                 balances: [QuotaBalance] = [], notes: [String] = [], measuredAt: Date? = nil, issue: String? = nil,
-                isCarriedOver: Bool = false, sharedWith: ProviderID? = nil) {
+                isCarriedOver: Bool = false, sharedWith: ProviderID? = nil, bankedResets: [Date]? = nil) {
         self.id = id; self.name = name; self.product = product; self.kind = kind; self.status = status
         self.plan = plan; self.headlineWindowID = headlineWindowID; self.windows = windows; self.balances = balances
         self.notes = notes; self.measuredAt = measuredAt; self.issue = issue; self.isCarriedOver = isCarriedOver
-        self.sharedWith = sharedWith
+        self.sharedWith = sharedWith; self.bankedResets = bankedResets
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, product, kind, status, plan, headlineWindowID, windows, balances, notes, measuredAt, issue,
-             isCarriedOver, sharedWith
+             isCarriedOver, sharedWith, bankedResets
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -208,6 +211,7 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
         issue = try c.decodeIfPresent(String.self, forKey: .issue)
         isCarriedOver = try c.decodeIfPresent(Bool.self, forKey: .isCarriedOver) ?? false
         sharedWith = try c.decodeIfPresent(ProviderID.self, forKey: .sharedWith)
+        bankedResets = try c.decodeIfPresent([Date].self, forKey: .bankedResets)
     }
 
     /// The headline window: the Mac's bar window, else the most-used window.

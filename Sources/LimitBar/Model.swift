@@ -94,6 +94,7 @@ struct Snapshot: Codable, Equatable {
     var measuredAt: Date?         // when the vendor's numbers were taken (not when we looked)
     var error: String?            // last failure, shown dimmed; previous numbers are kept
     var extras: [Extra]? = nil    // balances outside the quota windows (web providers)
+    var resetCredits: [Date]? = nil // expiry of each banked free reset; nil = not reported
     var sharedWith: Vendor? = nil // this entry is another vendor's pool (Claude Duet → Claude), not its own
 
     /// Any window of this vendor at ≥ 90 % other than the one in the bar → "!" next to the digit.

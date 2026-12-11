@@ -14,7 +14,10 @@ struct SettingsView: View {
     @State private var restoreMessage: String?
     private var resetsBinding: Binding<[BankedReset]> {
         Binding(get: { (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? [] },
-                set: { if let d = try? JSONEncoder().encode($0) { resetsData = d; BankedResetMirror.save(d) } })
+                set: { if let d = try? JSONEncoder().encode($0) { resetsData = d; BankedResetUpkeep.run(store.snapshot.readings) } })
+    }
+    private var upcomingResets: Int {
+        BankedReset.active(BankedResetUpkeep.all(manual: resetsBinding.wrappedValue, readings: store.snapshot.readings), at: .now).count
     }
 
     var body: some View {
@@ -74,11 +77,11 @@ struct SettingsView: View {
 
                 Section {
                     Button { showBanked = true } label: {
-                        LabeledContent("Banked resets", value: "\(BankedReset.active(resetsBinding.wrappedValue, at: .now).count) upcoming")
+                        LabeledContent("Banked resets", value: "\(upcomingResets) upcoming")
                     }
                     .accessibilityIdentifier("settings-banked-resets")
                 } header: { Text("Banked resets") } footer: {
-                    Text("When a provider gives you a reset, add it here and the app counts down to it. Passed resets move to Expired and are deleted after a week.")
+                    Text("Codex resets come from your Mac on their own. Other providers don't share theirs, so add those here and the app counts down to them. Passed resets move to Expired and are deleted after a week.")
                 }
 
                 Section("Sync") {
@@ -123,7 +126,7 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, now: .now) }
+            .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, reported: store.reportedResets, now: .now) }
             .sheet(isPresented: $showPaywall) { PaywallView() }
             .manageSubscriptionsSheet(isPresented: $showManage)
             .alert("Free limit reached", isPresented: $limitAlert) {

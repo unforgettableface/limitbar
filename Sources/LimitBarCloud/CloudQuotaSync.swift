@@ -74,7 +74,9 @@ public final class CloudQuotaSync: @unchecked Sendable {
     public func publish(_ e: QuotaEnvelope) async throws {
         try await ensureZone()
         let record = try await currentRecord(for: e)
-        _ = try await db.modifyRecords(saving: [record], deleting: [], savePolicy: .changedKeys, atomically: true)
+        let (saved, _) = try await db.modifyRecords(saving: [record], deleting: [], savePolicy: .changedKeys, atomically: true)
+        // A refused record is reported here, not thrown: without this a rejected publish would look like a success.
+        for result in saved.values { _ = try result.get() }
     }
 
     /// The server's copy of this Mac's record filled with `e` (keeps its change tag), or a new record.

@@ -128,20 +128,40 @@ public enum ResetDashboardRow: Identifiable {
         }
     }
 
-    /// Put upcoming banked expiries alongside trackers without changing their relative order.
+    /// Puts upcoming banked expiries among the trackers without changing the trackers' own order.
     public static func ordered(_ readings: [ProviderReading], banked: [BankedReset],
                                sort: ProviderSort, now: Date) -> [Self] {
-        var remaining = BankedReset.active(banked, at: now)[...]
-        var rows: [Self] = []
-        for card in sort.apply(to: readings, now: now) {
-            let anchor = card.nextReset(after: now, period: sort.period) ?? card.nextReset(after: now)
-            while let entry = remaining.first,
-                  entry.expiryBoundary.timeIntervalSince(now) <= 86_400 ||
-                    entry.expiryBoundary <= (anchor ?? .distantFuture) {
-                rows.append(.banked(remaining.removeFirst()))
+        BankedReset.interleave(sort.apply(to: readings, now: now), banked: banked, sort: sort, now: now) { $0.quota }
+            .map { row in
+                switch row {
+                case .card(let r): .provider(r)
+                case .banked(let b): .banked(b)
+                }
             }
-            rows.append(.provider(card))
+    }
+}
+
+extension BankedReset {
+    public enum Slot<Card> { case card(Card), banked(BankedReset) }
+
+    /// Banked resets as rows of their own in an already sorted list. One that is running out ("Use now") leads the
+    /// list; any other sits before the first card that resets after it expires.
+    public static func interleave<Card>(_ cards: [Card], banked: [Self], sort: ProviderSort, now: Date,
+                                        quota: (Card) -> ProviderQuota) -> [Slot<Card>] {
+        let upcoming = active(banked, at: now)
+        func leads(_ b: Self) -> Bool {
+            b.useTiming(at: now) == .runningOut || b.expiryBoundary.timeIntervalSince(now) <= 86_400
         }
-        return rows + remaining.map(Self.banked)
+        var rows = upcoming.filter(leads).map(Slot<Card>.banked)
+        var waiting = upcoming.filter { !leads($0) }[...]
+        for card in cards {
+            let q = quota(card)
+            let anchor = q.nextReset(after: now, period: sort.period) ?? q.nextReset(after: now)
+            while let b = waiting.first, b.expiryBoundary <= (anchor ?? .distantFuture) {
+                rows.append(.banked(waiting.removeFirst()))
+            }
+            rows.append(.card(card))
+        }
+        return rows + waiting.map(Slot<Card>.banked)
     }
 }

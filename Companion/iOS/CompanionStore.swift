@@ -71,6 +71,8 @@ final class CompanionStore: ObservableObject {
 
     /// One Claude card: Claude Duet's reading is folded into Claude's (see `ClaudeDuetMerge`).
     var readings: [ProviderReading] { ClaudeDuetMerge.apply(snapshot.readings) }
+    /// Banked resets the providers report through the Mac (Codex), whether or not that provider is tracked here.
+    var reportedResets: [BankedReset] { BankedReset.reported(by: snapshot.readings.map(\.quota)) }
     var tier: CompanionTier { LocalEntitlements(settings: settings).tier }
     var tracked: [ProviderID] { ClaudeDuetMerge.tracked(settings.selection.tracked(available: readings, tier: tier)) }
     var trackedReadings: [ProviderReading] { tracked.compactMap { id in readings.first { $0.id == id } } }
@@ -128,6 +130,7 @@ final class CompanionStore: ObservableObject {
             snapshot.lastSyncSuccess = Date()
             snapshot.lastSyncError = cloudIssue
             persist(reloadWidgets: changed)
+            if changed { BankedResetUpkeep.run(snapshot.readings) }
             try? await cloud.ensureSubscription()
         } catch {
             let issue = CloudSyncIssue(error)

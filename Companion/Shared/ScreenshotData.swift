@@ -39,6 +39,7 @@ enum ScreenshotData {
                                         source: SourceDevice(id: "screenshot-mac", name: "MacBook Pro", appVersion: nil),
                                         providers: providers),
                           receivedAt: now, into: &s)
+        s.lastSyncAttempt = now; s.lastSyncSuccess = now
         return s
     }
 }

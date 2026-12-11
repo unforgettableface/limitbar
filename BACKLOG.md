@@ -9,6 +9,7 @@ Planned work, not yet released. Shipped changes are in [CHANGELOG.md](CHANGELOG.
   (`cedar_ember.grants`), but it is empty for the CLI (`ineligible_reason: "surface"`), and `claude /usage`
   prints no resets. Until Claude Code gets them, say so in the Claude details ("limit resets are shown only in
   the Claude app"). When the CLI starts returning them, show "N free resets · next expires …" like Codex.
+  Checked 11.12.2026: the app's own claude.ai session gets `cedar_ember: null` as well.
   Reading claude.ai with browser cookies is ruled out (no tokens, cookies or private APIs).
 
 - **Kiro support.** Read Kiro's remaining credits through its own CLI (`kiro-cli chat --no-interactive

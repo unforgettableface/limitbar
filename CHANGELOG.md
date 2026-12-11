@@ -1,5 +1,22 @@
 # Changelog
 
+## Roomies V14
+
+- **Codex banked resets fill in by themselves.** The Mac already read their expiry dates from the Codex CLI; it now
+  sends them to the iPhone as data (`bankedResets` on a provider, optional, older readers ignore it). A hand-entered
+  "ChatGPT" or "Codex" reset with the same deadline is replaced by the reported one, so it goes away once used.
+  Claude does not share its resets (checked Dec 11 in the claude.ai session too: the field is empty), so those are
+  still added by hand.
+- **Banked resets are their own thin rows again,** with the date, the time left and a yellow "Start using" or red
+  "Use now" pill, on the iPhone list and now in the Mac panel (instead of a note under Codex). A red one leads the
+  list; the others sit by date among the providers.
+- **Mac: reset times in the menu bar.** Providers page, "In the menu bar": "Reset times" adds the time until each
+  limit resets, "Banked reset" adds a countdown to the next banked reset. Both are off until ticked.
+- **Sync says so when iCloud refuses a record.** The helper used to log "published" even when the save was rejected.
+  With that fixed: the Production schema of `iCloud.com.joseledea.roomies` is not deployed yet ("Cannot create new type
+  QuotaEnvelope in production schema"), so Release builds cannot sync. Until it is deployed in the CloudKit
+  Dashboard, install the Debug configuration of both the app and `LimitBarSync` (Development store, works).
+
 ## Roomies V13
 
 - **iPhone: "Get More Roomies".** The Settings button that opens the subscription now reads "Get More Roomies"

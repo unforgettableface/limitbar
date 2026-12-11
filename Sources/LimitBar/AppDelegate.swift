@@ -47,6 +47,15 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         store.$busy.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.resizePanel() }
         }.store(in: &subs)
+        store.$barResetTimes.combineLatest(store.$barBankedReset).dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.resizeItem() }
+        }.store(in: &subs)
+        // Countdowns in the menu bar move on their own, and can change its width.
+        Timer.publish(every: 60, tolerance: 10, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+            guard let self = self, self.store.barResetTimes || self.store.barBankedReset else { return }
+            self.store.objectWillChange.send()
+            DispatchQueue.main.async { self.resizeItem() }
+        }.store(in: &subs)
         // The Usage page changes the panel's height: on every switch and whenever new totals arrive. Each
         // change measures the natural height again (scrolling off) before deciding whether it must scroll.
         Publishers.MergeMany(ui.$page.map { _ in () }.eraseToAnyPublisher(), ui.$range.map { _ in () }.eraseToAnyPublisher(),

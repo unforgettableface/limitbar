@@ -76,6 +76,7 @@ enum CompanionExport {
         p.windows = windows
         p.balances = balances
         p.notes = s.notes
+        p.bankedResets = s.resetCredits
         p.measuredAt = s.measuredAt
         p.issue = s.error
         p.isCarriedOver = failedCarry || expiredCarry

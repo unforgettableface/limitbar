@@ -75,4 +75,61 @@ import Testing
         #expect(r(-1).countdown(at: t0) == nil)
     }
 
+
+    private func codex(_ dates: [Date]?, name: String = "Codex") -> ProviderQuota {
+        ProviderQuota(id: .codex, name: name, kind: .cli, status: .ok, bankedResets: dates)
+    }
+
+    @Test func reportedResetsGroupByMinuteAndKeepTheirIdentity() {
+        let a = instant("2026-12-12T18:42:04Z"), b = instant("2026-12-26T05:46:27Z")
+        let rows = BankedReset.reported(by: [codex([b, a, a.addingTimeInterval(20)]), ProviderQuota(id: .claude, name: "Claude", kind: .cli, status: .ok)])
+        #expect(rows.map(\.count) == [2, 1])
+        #expect(rows.map(\.date) == [a, b])
+        #expect(rows.map(\.id) == BankedReset.reported(by: [codex([a, b])]).map(\.id))
+        #expect(Set(rows.map(\.id)).count == 2)
+        #expect(BankedReset.reported(by: [codex(nil), codex([])]).isEmpty)
+    }
+
+    @Test func reportedResetReplacesItsHandEnteredCopyOnly() throws {
+        let manual = try BankedReset.parse("""
+        ChatGPT | 2026-12-12 13:42 | 1
+        Codex | 2026-12-26 | 1
+        ChatGPT | 2026-12-30 09:00 | 1
+        Claude | 2026-12-12 13:42 | 2
+        """, timeZone: et)
+        let reported = BankedReset.reported(by: [codex([instant("2026-12-12T18:42:04Z"), instant("2026-12-26T05:46:27Z")])])
+        #expect(BankedReset.unreported(manual, reported: reported) == Array(manual[2...]))
+        #expect(BankedReset.unreported(manual, reported: []) == manual)
+    }
+
+    @Test func resetRunningOutLeadsTheListEvenPastOneDay() {
+        let soon = ProviderQuota(id: .claude, name: "Claude", kind: .cli, status: .ok,
+                                 windows: [QuotaWindow(id: "5h", label: "5-hour", shortLabel: "5h", period: .fiveHour,
+                                                       usedPercent: 10, resetsAt: now.addingTimeInterval(3600))])
+        let cards = [ProviderReading(quota: soon, source: mac, generatedAt: now, origin: .collector)]
+        func reset(_ h: Double, _ n: Int) -> BankedReset {
+            BankedReset(provider: "Codex", count: n, date: now.addingTimeInterval(h * 3600), includesTime: true, timeZone: .gmt)
+        }
+        let urgent = reset(40, 2), later = reset(30, 1)
+        #expect(ResetDashboardRow.ordered(cards, banked: [later, urgent], sort: .standard, now: now).map(\.id)
+                == [.banked(urgent.id), .provider(.claude), .banked(later.id)])
+    }
+
+    @Test func bankedResetsSurviveTheEnvelopeAndOlderMacsStayReadable() throws {
+        let d = instant("2026-12-12T18:42:04Z")
+        func round(_ q: ProviderQuota) throws -> ProviderQuota {
+            let e = QuotaEnvelope(origin: .collector, generatedAt: now, source: mac, providers: [q])
+            return try QuotaCodec.decode(QuotaCodec.encode(e)).providers[0]
+        }
+        #expect(try round(codex([d])).bankedResets == [d])
+        #expect(try round(codex([])).bankedResets == [])
+        #expect(try round(codex(nil)).bankedResets == nil)
+    }
+
+    @Test func compactCountdown() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        func s(_ left: Double) -> String? { CompactCountdown.text(to: t.addingTimeInterval(left), now: t) }
+        #expect([s(20), s(45 * 60), s(20.5 * 3600), s(47 * 3600), s(3.4 * 86_400)] == ["1m", "45m", "20h", "47h", "3d"])
+        #expect(s(0) == nil)
+    }
 }

@@ -188,13 +188,9 @@ enum Fetch {
         case .ok(let r):
             guard let rl = r["rateLimits"] as? [String: Any] else { return .status(.codex, .failed, "codex gave no limits") }
             var s = codexSnapshot(rl, used: "usedPercent", reset: "resetsAt", measured: Date())
-            let credits = ((r["rateLimitResetCredits"] as? [String: Any])?["credits"] as? [[String: Any]] ?? [])
-                .filter { ($0["status"] as? String) == "available" }
-                .compactMap { date($0["expiresAt"]) }.sorted()
-            if !credits.isEmpty {
-                let days = credits.map(relativeDay).joined(separator: ", ")
-                s.notes.append(credits.count == 1 ? "1 free full reset · expires \(days)"
-                                                  : "\(credits.count) free full resets · expire \(days)")
+            if let banked = r["rateLimitResetCredits"] as? [String: Any], let credits = banked["credits"] as? [[String: Any]] {
+                s.resetCredits = credits.filter { ($0["status"] as? String) == "available" }
+                    .compactMap { date($0["expiresAt"]) }.sorted()
             }
             return s
         }

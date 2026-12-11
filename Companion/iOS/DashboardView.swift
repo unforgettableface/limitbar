@@ -11,8 +11,10 @@ struct DashboardView: View {
         (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? []
     }
     private var resetBinding: Binding<[BankedReset]> {
-        Binding(get: { resets }, set: { if let data = try? JSONEncoder().encode($0) { resetsData = data; BankedResetMirror.save(data) } })
+        Binding(get: { resets }, set: { if let data = try? JSONEncoder().encode($0) { resetsData = data; BankedResetUpkeep.run(store.snapshot.readings) } })
     }
+    /// Typed in on this iPhone plus those the Mac reads from the providers (Codex).
+    private var allResets: [BankedReset] { BankedResetUpkeep.all(manual: resets, readings: store.snapshot.readings) }
     @State private var notifyFor: ProviderReading?
     @State private var colorFor: ProviderReading?
     @AppStorage("dashboard.sort") private var sort = ProviderSort.standard
@@ -23,7 +25,7 @@ struct DashboardView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if store.snapshot.isEmpty && BankedReset.active(resets, at: store.now).isEmpty {
+                if store.snapshot.isEmpty && BankedReset.active(allResets, at: store.now).isEmpty {
                     VStack {
                         EmptyStateView()
                         Button("Banked resets", systemImage: "clock.arrow.circlepath") { showBanked = true }
@@ -42,11 +44,9 @@ struct DashboardView: View {
             .animation(.easeInOut(duration: 0.25), value: barVisible)
             .refreshable { await store.sync(reason: "pull") }
             .sheet(isPresented: $showSettings) { SettingsView().environmentObject(store) }
-            .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetBinding, now: store.now) }
+            .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetBinding, reported: store.reportedResets, now: store.now) }
             .onAppear {
-                let tidied = BankedResetUpkeep.tidy(resetsData, now: .now)
-                if tidied != resetsData { resetsData = tidied }
-                BankedResetMirror.save(resetsData)
+                BankedResetUpkeep.run(store.snapshot.readings)
             }
             .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
             .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium]) }
@@ -71,10 +71,10 @@ struct DashboardView: View {
         List {
             if store.needsAttention { Section { SyncStatusHeader(problemsOnly: true) } }
             Section {
-                ForEach(ResetDashboardRow.ordered(store.trackedReadings, banked: resets, sort: sort, now: store.now)) { row in
+                ForEach(ResetDashboardRow.ordered(store.trackedReadings, banked: allResets, sort: sort, now: store.now)) { row in
                     switch row {
                     case .banked(let reset):
-                        Button { showBanked = true } label: { if let d = ResetDeadline.upcoming(readings: [], banked: [reset], now: store.now).first { ResetDeadlineRow(deadline: d, now: store.now).padding(.vertical, 2) } }
+                        Button { showBanked = true } label: { BankedResetRow(reset: reset, now: store.now) }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("banked-reset-row")
                     case .provider(let r):
@@ -369,7 +369,33 @@ struct ProviderDetailView: View {
 enum BankedResetUpkeep {
     static let seedKey = "dashboard.bankedResets.seed.20261211"
 
-    static func tidy(_ data: Data, now: Date) -> Data {
+    static let storageKey = "dashboard.bankedResets.v1"
+
+    static func all(manual: [BankedReset], readings: [ProviderReading]) -> [BankedReset] {
+        let reported = BankedReset.reported(by: readings.map(\.quota))
+        return BankedReset.unreported(manual, reported: reported) + reported
+    }
+
+    /// Run when the app opens, after each sync and after each edit: drops old entries and hand-typed copies of resets
+    /// the Mac now reports (so one that gets used disappears instead of falling back to the copy), then hands the
+    /// widgets the full list.
+    @MainActor static func run(_ readings: [ProviderReading]) {
+        #if DEBUG
+        if ScreenshotData.isOn { return }          // demo entries must never reach the real list or the widgets
+        #endif
+        let d = UserDefaults.standard
+        let stored = d.data(forKey: storageKey) ?? Data()
+        var data = tidy(stored, now: .now)
+        let manual = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
+        let kept = BankedReset.unreported(manual, reported: BankedReset.reported(by: readings.map(\.quota)))
+        if kept != manual, let trimmed = try? JSONEncoder().encode(kept) { data = trimmed }
+        if data != stored { d.set(data, forKey: storageKey) }
+        let enc = JSONEncoder()
+        enc.outputFormatting = .sortedKeys         // same list, same bytes: the widgets redraw only on a real change
+        if let full = try? enc.encode(all(manual: kept, readings: readings)) { BankedResetMirror.save(full) }
+    }
+
+    private static func tidy(_ data: Data, now: Date) -> Data {
         var list = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
         let before = list
         list.removeAll { $0.provider.hasPrefix("Test ") }                       // early test entries
