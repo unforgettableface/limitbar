@@ -1,4 +1,5 @@
 import Foundation
+import LimitBarKit
 
 /// Where each vendor's limits come from. Error texts are fixed strings of ours — a CLI's own error message
 /// is only matched against, never stored or shown, so nothing it says can end up in the cache.
@@ -77,15 +78,8 @@ enum Fetch {
         }
         if signedOutText(text) { return .status(.claude, .signedOut) }
         func line(_ title: String, _ label: String, _ short: String) -> Window? {
-            let pat = NSRegularExpression.escapedPattern(for: title) + #":\s*(\d+(?:\.\d+)?)%\s*used(?:\s*·\s*resets\s+([^(\n]+?)\s*\(([^)]+)\))?"#
-            guard let re = try? NSRegularExpression(pattern: pat),
-                  let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                  let r1 = Range(m.range(at: 1), in: text), let used = percent(Double(text[r1])) else { return nil }
-            var reset: Date?
-            if let r2 = Range(m.range(at: 2), in: text), let r3 = Range(m.range(at: 3), in: text) {
-                reset = parseClaudeReset(String(text[r2]), tz: String(text[r3]))
-            }
-            return Window(label: label, short: short, used: used, resetsAt: reset)
+            guard let l = ClaudeUsageText.line(title, in: text), let used = percent(l.used) else { return nil }
+            return Window(label: label, short: short, used: used, resetsAt: l.resetsAt)
         }
         let five = line("Current session", "5-hour", "5h")
         let week = line("Current week (all models)", "Week", "w")
@@ -103,20 +97,7 @@ enum Fetch {
     }
 
     /// "Oct 21 at 9:10pm" / "Oct 24 at 11pm" in the given zone; the year is the next occurrence.
-    static func parseClaudeReset(_ s: String, tz: String) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: tz) ?? .current
-        let year = Calendar.current.component(.year, from: Date())
-        let clean = s.replacingOccurrences(of: " at ", with: " ").uppercased()
-        for fmt in ["MMM d h:mma yyyy", "MMM d ha yyyy", "MMM d H:mm yyyy"] {
-            f.dateFormat = fmt
-            for y in [year, year + 1] {
-                if let d = f.date(from: "\(clean) \(y)"), d > Date().addingTimeInterval(-86400) { return d }
-            }
-        }
-        return nil
-    }
+    static func parseClaudeReset(_ s: String, tz: String) -> Date? { ClaudeUsageText.parseReset(s, tz: tz) }
 
     /// `claude auth status --json`: whether someone is signed in, and the plan ("Max", "Pro").
     /// Its answer also carries the email and organisation; those are never kept or shown.

@@ -69,9 +69,10 @@ final class CompanionStore: ObservableObject {
 
     // MARK: derived
 
-    var readings: [ProviderReading] { snapshot.readings }
+    /// One Claude card: Claude Duet's reading is folded into Claude's (see `ClaudeDuetMerge`).
+    var readings: [ProviderReading] { ClaudeDuetMerge.apply(snapshot.readings) }
     var tier: CompanionTier { LocalEntitlements(settings: settings).tier }
-    var tracked: [ProviderID] { settings.selection.tracked(available: readings, tier: tier) }
+    var tracked: [ProviderID] { ClaudeDuetMerge.tracked(settings.selection.tracked(available: readings, tier: tier)) }
     var trackedReadings: [ProviderReading] { tracked.compactMap { id in readings.first { $0.id == id } } }
     var lockedReadings: [ProviderReading] { readings.filter { !tracked.contains($0.id) } }
     /// Something the dashboard should say even in its minimal look: demo data, a silent Mac, an iCloud problem.

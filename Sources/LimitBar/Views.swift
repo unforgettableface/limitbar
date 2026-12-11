@@ -351,7 +351,7 @@ private struct UsageSection: View {
                 VendorMark(vendor: vendor).frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(vendor.name).font(.system(size: 13, weight: .semibold)).tracking(-0.2)
-                    Text(plan.isEmpty ? vendor.product : "\(vendor.product) · \(plan)")
+                    Text(vendor.product)
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)

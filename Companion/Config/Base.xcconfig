@@ -8,8 +8,8 @@ LB_APP_GROUP = group.$(LB_BUNDLE_PREFIX)
 LB_CLOUD_CONTAINER = iCloud.$(LB_BUNDLE_PREFIX)
 SWIFT_VERSION = 6.0
 CODE_SIGN_STYLE = Automatic
-MARKETING_VERSION = 11
-CURRENT_PROJECT_VERSION = 11
+MARKETING_VERSION = 12
+CURRENT_PROJECT_VERSION = 12
 // Debug builds talk to the CloudKit development environment; Release (TestFlight / App Store) to production.
 LB_CK_ENV = Development
 LB_CK_ENV[config=Release] = Production

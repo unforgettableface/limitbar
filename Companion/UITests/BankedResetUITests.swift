@@ -6,8 +6,11 @@ final class BankedResetUITests: XCTestCase {
         app.launchArguments += ["-RoomiesOfflineUITest"]
         let providerName = "Test " + UUID().uuidString.prefix(6)
         app.launch()
-        let manager = app.buttons["Banked resets"].firstMatch
-        XCTAssertTrue(manager.waitForExistence(timeout: 20))
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 20))
+        settings.tap()
+        let manager = app.buttons["settings-banked-resets"].firstMatch
+        XCTAssertTrue(manager.waitForExistence(timeout: 10))
         manager.tap()
         XCTAssertTrue(app.navigationBars["Banked resets"].waitForExistence(timeout: 5))
         app.buttons["Add a reset"].tap()
@@ -17,6 +20,8 @@ final class BankedResetUITests: XCTestCase {
         provider.typeText(providerName)
         app.buttons["Save"].tap()
         app.navigationBars["Banked resets"].buttons["Done"].tap()
+        let settingsDone = app.navigationBars["Settings"].buttons["Done"]
+        if settingsDone.waitForExistence(timeout: 3) { settingsDone.tap() }
         let row = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "banked-reset-row", providerName)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         let shot = XCTAttachment(screenshot: app.screenshot())

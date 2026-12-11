@@ -81,10 +81,6 @@ struct DashboardView: View {
                         providerRow(r)
                     }
                 }
-            } header: {
-                Button("Banked resets", systemImage: "clock.arrow.circlepath") { showBanked = true }
-                    .textCase(nil)
-                    .font(.subheadline)
             } footer: {
                 if let limit = store.tier.providerLimit {
                     Text("Free tracks \(limit) providers. Change which ones, or get Roomies Pro for all of them, in Settings.")
@@ -229,7 +225,6 @@ struct ProviderCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(q.name).font(.headline)
-                    if let plan = q.plan { Text(plan).font(.caption).foregroundStyle(.secondary) }
                     Spacer(minLength: 0)
                     if live {
                         Image(systemName: "smallcircle.filled.circle").font(.caption)

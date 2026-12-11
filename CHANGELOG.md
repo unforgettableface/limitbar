@@ -1,5 +1,17 @@
 # Changelog
 
+## Roomies V12
+
+- **Weekly reset sort fixed for Claude.** Claude Code's `/usage` text now reads "38% used · 1h 17m of 5h · resets
+  Dec 11 at 4:50pm (America/New_York)", which the old parser missed, so Claude had no reset time and sorted last.
+  The parser (`ClaudeUsageText` in LimitBarKit) now reads both formats, and "Weekly reset soonest" puts Claude in
+  its real place, with unknown resets last.
+- **One Claude card.** On iPhone, Claude Duet is folded into the Claude card: the 5-hour and week bars once, plus
+  Duet's promo credit bar. The ring shows the highest usage, and sorting and the provider limit count it once.
+- **No plan labels.** Provider cards on iPhone and Mac show the name alone (no "Pro", "Plus", "Free").
+- **Banked resets moved to Settings.** The blue "Banked resets" link at the top of the iPhone list is gone; add and
+  edit banked resets in Settings. The banked reset rows still show in the list.
+
 ## Roomies V11
 
 - **iPhone: App Store identity.** The app's bundle ID is now `com.joseledea.roomies` (widgets
