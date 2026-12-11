@@ -30,6 +30,14 @@ final class CompanionStore: ObservableObject {
     private init() {
         snapshot = files.loadState()
         settings = files.loadSettings()
+        #if DEBUG
+        if ScreenshotData.isOn {           // in memory only: nothing below runs, nothing is saved or synced
+            snapshot = ScreenshotData.snapshot()
+            settings.debugTier = .pro
+            settings.selection = ProviderSelection()
+            return
+        }
+        #endif
         if let data = UserDefaults.standard.data(forKey: pacingKey),
            let prior = try? JSONDecoder().decode(ResetPacing.self, from: data) { resetPacing = prior }
         recordResetPacing(in: snapshot.readings)
@@ -76,6 +84,9 @@ final class CompanionStore: ObservableObject {
 
     /// Pull changes from CloudKit. Safe to call often: CloudKit returns only what changed since the last token.
     func sync(reason: String = "manual") async {
+        #if DEBUG
+        if ScreenshotData.isOn { return }
+        #endif
         #if DEBUG && targetEnvironment(simulator)
         // Standalone UI tests do not need an iCloud account or CloudKit entitlements.
         if ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest") { return }
