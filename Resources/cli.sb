@@ -16,6 +16,10 @@
 
 ;; ---- programs ----
 (deny process-exec)
+;; grok 2.x (agent-host 2.0.5) answers its usage through a background service: /bin/sh → /bin/bash → node from its own
+;; runtime (~/.grok/runtime/<hash>/node/bin/node). Without these the usage call fails («Operation not permitted»).
+;; Only the CLI's own state folder's runtime and the two system shells — nothing else in the home folder.
+(allow process-exec* (subpath (string-append (param "STATE") "/runtime")) (literal "/bin/sh") (literal "/bin/bash"))
 (allow process-exec (literal (param "EXEC")) (literal (param "INTERP")) (literal "/usr/bin/env")
                     (subpath (param "EXECDIR")))
 
