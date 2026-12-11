@@ -83,7 +83,7 @@ in the executable's `__TEXT,__entitlements` section and the ad-hoc signature car
 entitlements in an ad-hoc signature stops the app from launching). Check them with
 `segedit <executable> -extract __TEXT __entitlements /dev/stdout`; on a device build, `codesign -d --entitlements -`.
 
-Identifiers derive from `LB_BUNDLE_PREFIX`: app `<prefix>.companion`, widgets `<prefix>.companion.widgets`,
+Identifiers derive from `LB_BUNDLE_PREFIX` (Roomies: `com.joseledea.roomies`): app `<prefix>`, widgets `<prefix>.widgets`,
 agent `<prefix>.sync`, App Group `group.<prefix>`, CloudKit container `iCloud.<prefix>`.
 
 Development hooks: `LimitBar --publish-outbox` writes the outbox once from the cached readings;

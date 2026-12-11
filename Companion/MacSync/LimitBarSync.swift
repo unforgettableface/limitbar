@@ -18,7 +18,7 @@ enum SyncAgent {
     static let outbox = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Caches/limitbar/companion/outbox.v1.json")
     static var containerID: String {
-        Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.local.limitbar"
+        Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.com.joseledea.roomies"
     }
 
     static func log(_ s: String) {

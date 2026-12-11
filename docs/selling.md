@@ -52,7 +52,7 @@ These need your Apple Developer account and your own agreement to Apple's terms,
    (eligible while your proceeds stay under $1 million a year). Enroll before your first sale: the lower rate
    starts after Apple approves you, not retroactively.
 5. **Create the app record** (if not done): My Apps > + > New App, iOS, bundle ID
-   `<your LB_BUNDLE_PREFIX>.companion` from `Companion/Config/Local.xcconfig`.
+   `com.joseledea.roomies` (your `LB_BUNDLE_PREFIX`; the app uses the prefix itself as its bundle ID).
 6. **Subscription group.** Your app > Monetization > Subscriptions > create a group named `Roomies Pro`, with a
    display name and description in at least one language.
 7. **The subscription.** In that group, create a subscription:

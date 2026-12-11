@@ -1,6 +1,6 @@
 // Shared build settings for the companion targets. Identity (team, bundle prefix) lives in Local.xcconfig,
 // which is not committed: copy Local.xcconfig.example to Local.xcconfig and fill in your own.
-LB_BUNDLE_PREFIX = local.limitbar
+LB_BUNDLE_PREFIX = com.joseledea.roomies
 DEVELOPMENT_TEAM =
 #include? "Local.xcconfig"
 
@@ -8,8 +8,8 @@ LB_APP_GROUP = group.$(LB_BUNDLE_PREFIX)
 LB_CLOUD_CONTAINER = iCloud.$(LB_BUNDLE_PREFIX)
 SWIFT_VERSION = 6.0
 CODE_SIGN_STYLE = Automatic
-MARKETING_VERSION = 10
-CURRENT_PROJECT_VERSION = 10
+MARKETING_VERSION = 11
+CURRENT_PROJECT_VERSION = 11
 // Debug builds talk to the CloudKit development environment; Release (TestFlight / App Store) to production.
 LB_CK_ENV = Development
 LB_CK_ENV[config=Release] = Production

@@ -130,9 +130,9 @@ struct SampleDataBadge: View {
 
 enum CompanionConfig {
     /// From Info.plist (set from build settings), so bundle prefixes live in one xcconfig.
-    static var appGroup: String { Bundle.main.object(forInfoDictionaryKey: "LBAppGroup") as? String ?? "group.local.limitbar" }
+    static var appGroup: String { Bundle.main.object(forInfoDictionaryKey: "LBAppGroup") as? String ?? "group.com.joseledea.roomies" }
     static var cloudContainer: String {
-        Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.local.limitbar"
+        Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.com.joseledea.roomies"
     }
     static var sharedDirectory: URL {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)

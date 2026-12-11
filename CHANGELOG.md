@@ -1,5 +1,12 @@
 # Changelog
 
+## Roomies V11
+
+- **iPhone: App Store identity.** The app's bundle ID is now `com.joseledea.roomies` (widgets
+  `com.joseledea.roomies.widgets`, Mac sync helper `com.joseledea.roomies.sync`), with the App Group
+  `group.com.joseledea.roomies` and the iCloud container `iCloud.com.joseledea.roomies`. Installs a new app next
+  to builds made under the old `local.limitbar` IDs, and starts with fresh synced data.
+
 ## Roomies V10
 
 - **iPhone: Roomies Pro.** Free tracks up to 3 providers; Roomies Pro, a monthly auto-renewing subscription
