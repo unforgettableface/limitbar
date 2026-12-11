@@ -28,14 +28,16 @@ targets:
       properties:
         com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
         com.apple.developer.icloud-services: [CloudKit]
-        com.apple.developer.icloud-container-environment: Development
+        com.apple.developer.icloud-container-environment: $(LB_CK_ENV)
         com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
-        aps-environment: development
+        aps-environment: $(LB_APS_ENV)
     info:
       path: iOS/Info.plist
       properties:
         CFBundleDisplayName: Roomies
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
         UIBackgroundModes: [remote-notification, fetch]
         NSSupportsLiveActivities: true
@@ -64,7 +66,9 @@ targets:
       path: Widgets/Info.plist
       properties:
         CFBundleDisplayName: Roomies Widgets
-        CFBundleVersion: "7"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
@@ -108,12 +112,13 @@ targets:
       properties:
         com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
         com.apple.developer.icloud-services: [CloudKit]
-        com.apple.developer.icloud-container-environment: Development
-        com.apple.developer.aps-environment: development
+        com.apple.developer.icloud-container-environment: $(LB_CK_ENV)
+        com.apple.developer.aps-environment: $(LB_APS_ENV)
     info:
       path: MacSync/Info.plist
       properties:
         CFBundleDisplayName: Roomies Sync
+        ITSAppUsesNonExemptEncryption: false
         LSUIElement: true
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
     settings:
