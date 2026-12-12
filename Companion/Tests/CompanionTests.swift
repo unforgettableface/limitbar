@@ -65,3 +65,31 @@ final class LiveActivityFreshnessTests: XCTestCase {
         XCTAssertNil(s.rings[0].takenAt)
     }
 }
+
+extension CompanionTests {
+    @MainActor
+    func testBankedExpiryKeepsMinutesSeparateFromRenewal() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiry = now.addingTimeInterval(7140)
+        for age in [60.0, 86400.0] {
+            let quota = ProviderQuota(id: .codex, name: "Codex", kind: .cli, status: .ok,
+                windows: [QuotaWindow(id: "5h", label: "5-hour", shortLabel: "5h", period: .fiveHour,
+                                      usedPercent: 10, resetsAt: now.addingTimeInterval(3600))],
+                measuredAt: now.addingTimeInterval(-age), bankedResets: [expiry])
+            let source = SourceDevice(id: "fixture", name: "Mac", appVersion: nil)
+            let reading = ProviderReading(quota: quota, source: source, generatedAt: now, origin: .collector)
+            let banked = BankedReset.reported(by: [quota])
+            XCTAssertEqual(banked.map(\.date), [expiry])
+            guard let reset = banked.first else { return }
+            for sort in ProviderSort.allCases {
+                let rows = ResetDashboardRow.ordered([reading], banked: banked, sort: sort, now: now)
+                XCTAssertEqual(rows.map(\.id), [.banked(reset.id), .provider(.codex)])
+            }
+            XCTAssertEqual(BankedResetRow.timeLeft(reset, at: now), "1h 59m")
+            XCTAssertEqual(BankedResetRow.timeLeft(reset, at: expiry.addingTimeInterval(-3600)), "1h")
+            XCTAssertEqual(BankedResetRow.timeLeft(reset, at: expiry.addingTimeInterval(-60)), "1 min")
+            XCTAssertEqual(BankedResetRow.timeLeft(reset, at: expiry.addingTimeInterval(-1)), "<1 min")
+            XCTAssertNil(BankedResetRow.timeLeft(reset, at: expiry))
+        }
+    }
+}

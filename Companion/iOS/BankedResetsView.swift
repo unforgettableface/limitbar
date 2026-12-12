@@ -6,37 +6,26 @@ struct BankedResetRow: View {
     let reset: BankedReset
     let now: Date
     var estimate: ResetPacing.Estimate? = nil
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     var body: some View {
-        let timing = reset.useTiming(at: now)
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
         VStack(alignment: .leading, spacing: 3) {
-            layout {
-                Image(systemName: "clock.arrow.circlepath")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("\(reset.provider) · \(reset.count == 1 ? "reset" : "\(reset.count) resets")")
-                    .font(.subheadline.weight(.medium)).lineLimit(1)
-                    .layoutPriority(1)
-                if let pill = Self.pill(timing) {
-                    Text(pill.title)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(pill.text)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(pill.fill))
-                        .accessibilityIdentifier("banked-reset-pill")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    title
+                    badge
+                    Spacer(minLength: 2)
+                    VStack(alignment: .trailing, spacing: 1) { deadline; remaining }
                 }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 2) }
-                VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 1) {
-                    Text(dateText).font(.caption.monospacedDigit())
-                    if let left = reset.countdown(at: now) {
-                        Text("\(left) left").font(.caption2.monospacedDigit())
-                            .foregroundStyle(timing == .runningOut ? Color.red : Color.secondary)
+                // Reflow whole elements rather than squeezing a pill or splitting the clock.
+                VStack(alignment: .leading, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { title; badge }
+                        VStack(alignment: .leading, spacing: 3) { title; badge }
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack { deadline; Spacer(minLength: 4); remaining }
+                        VStack(alignment: .leading, spacing: 2) { deadline; remaining }
                     }
                 }
-                .foregroundStyle(.secondary)
             }
             if let estimate {
                 let duration = Duration.seconds(Int(estimate.timeFromExpiryToRefill))
@@ -55,6 +44,48 @@ struct BankedResetRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var title: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("\(reset.provider) · \(reset.count == 1 ? "reset" : "\(reset.count) resets")")
+                .font(.subheadline.weight(.medium))
+        }
+    }
+
+    @ViewBuilder private var badge: some View {
+        if let pill = Self.pill(reset.useTiming(at: now)) {
+            Text(pill.title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(pill.text)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Capsule().fill(pill.fill))
+                .accessibilityIdentifier("banked-reset-pill")
+        }
+    }
+
+    private var deadline: some View {
+        Text(dateText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var remaining: some View {
+        if let left = Self.timeLeft(reset, at: now) {
+            Text("Expires in \(left)").font(.caption2.monospacedDigit())
+                .foregroundStyle(reset.useTiming(at: now) == .runningOut ? Color.red : Color.secondary)
+        }
+    }
+
+    /// In the last day, dropping the minutes can understate the window by almost an hour.
+    static func timeLeft(_ reset: BankedReset, at now: Date) -> String? {
+        let seconds = reset.expiryBoundary.timeIntervalSince(now)
+        guard seconds > 0 else { return nil }
+        if seconds < 60 { return "<1 min" }
+        if seconds >= 86_400 { return reset.countdown(at: now) }
+        let minutes = Int(seconds / 60)
+        if minutes < 60 { return "\(minutes) min" }
+        return "\(minutes / 60)h" + (minutes % 60 == 0 ? "" : " \(minutes % 60)m")
+    }
+
     static func pill(_ t: BankedReset.UseTiming) -> (title: String, fill: Color, text: Color)? {
         switch t {
         case .later: return nil
@@ -66,7 +97,7 @@ struct BankedResetRow: View {
     private var dateText: String {
         let format = DateFormatter()
         format.timeZone = reset.timeZone
-        format.setLocalizedDateFormatFromTemplate(reset.includesTime ? "EEEMMMd jmm" : "EEEMMMd")
+        format.setLocalizedDateFormatFromTemplate(reset.includesTime ? "MMMd jmm" : "EEEMMMd")
         return format.string(from: reset.date)
     }
 }
