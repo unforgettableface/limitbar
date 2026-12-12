@@ -16,11 +16,11 @@ enum PanelSurface {
     static let solidLight = Color(red: 0.953, green: 0.957, blue: 0.969)
 }
 
-private struct SolidPanelKey: EnvironmentKey { static let defaultValue = false }
+private struct PanelLookKey: EnvironmentKey { static let defaultValue: PanelState.Look = .glass }
 extension EnvironmentValues {
-    var solidPanel: Bool {
-        get { self[SolidPanelKey.self] }
-        set { self[SolidPanelKey.self] = newValue }
+    var panelLook: PanelState.Look {
+        get { self[PanelLookKey.self] }
+        set { self[PanelLookKey.self] = newValue }
     }
 }
 
@@ -33,14 +33,17 @@ struct PanelBackdrop: View {
 
     var body: some View {
         let dark = scheme == .dark
-        let solid = ui.solid || reduceTransparency
+        let effectiveLook: PanelState.Look = reduceTransparency ? .solid : ui.look
         Group {
-            if solid {
+            switch effectiveLook {
+            case .solid:
                 dark ? PanelSurface.solidDark : PanelSurface.solidLight
-            } else {
-                // Airy adaptive legibility veil on top of the native macOS Liquid Glass pass.
+            case .glass:
                 (dark ? Color(red: 0.05, green: 0.06, blue: 0.09) : Color(red: 0.97, green: 0.98, blue: 1.0))
-                    .opacity(0.10)
+                    .opacity(0.08)
+            case .clear:
+                (dark ? Color.black : Color.white)
+                    .opacity(dark ? 0.03 : 0.04)
             }
         }
         .accessibilityHidden(true)
@@ -57,10 +60,10 @@ struct PanelRim: View {
 
     var body: some View {
         let dark = scheme == .dark
-        let solid = ui.solid || reduceTransparency
+        let effectiveLook: PanelState.Look = reduceTransparency ? .solid : ui.look
         let shape = RoundedRectangle(cornerRadius: PanelSurface.cornerRadius, style: .continuous)
         ZStack {
-            if solid {
+            if effectiveLook == .solid {
                 shape.strokeBorder(dark ? Color.white.opacity(0.11) : Color.black.opacity(0.10), lineWidth: 0.5)
             } else {
                 // Outer hairline anchors Light glass on pure white backgrounds and Dark glass on dark ones.
@@ -69,9 +72,9 @@ struct PanelRim: View {
                 shape.inset(by: 0.5).strokeBorder(
                     LinearGradient(
                         stops: [
-                            .init(color: .white.opacity(dark ? 0.30 : 0.65), location: 0),
-                            .init(color: .white.opacity(dark ? 0.09 : 0.22), location: 0.45),
-                            .init(color: .white.opacity(dark ? 0.18 : 0.42), location: 1),
+                            .init(color: .white.opacity(dark ? 0.34 : 0.70), location: 0),
+                            .init(color: .white.opacity(dark ? 0.10 : 0.24), location: 0.45),
+                            .init(color: .white.opacity(dark ? 0.20 : 0.46), location: 1),
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -85,9 +88,9 @@ struct PanelRim: View {
     }
 }
 
-/// Opt-in fine, low-opacity pearlescent rim glow around the panel perimeter.
-/// OFF by default and separate from Glass/Solid. Never runs timers when closed or under Reduce Motion,
-/// and uses zero Gaussian blur filters so open-panel CPU stays negligible.
+/// Opt-in jewel-fine prismatic rainbow rim around the panel perimeter.
+/// OFF by default and separate from Clear/Glass/Solid. Never runs timers when closed or under Reduce Motion,
+/// and uses zero Gaussian blur filters so open-panel CPU stays low.
 struct OptionalEdgeGlow: View {
     @ObservedObject var ui: PanelState
     @Environment(\.colorScheme) private var scheme
@@ -104,10 +107,10 @@ struct OptionalEdgeGlow: View {
     var body: some View {
         if ui.edgeGlow && ui.visible {
             if reduceMotion {
-                EdgeGlowRim(angle: 0, dark: scheme == .dark)
+                EdgeGlowRim(angle: 18, dark: scheme == .dark)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 6.0)) { ctx in
-                    let angle = (ctx.date.timeIntervalSinceReferenceDate * 6.0).truncatingRemainder(dividingBy: 360)
+                TimelineView(.animation(minimumInterval: 1.0 / 8.0)) { ctx in
+                    let angle = (ctx.date.timeIntervalSinceReferenceDate * 12.0).truncatingRemainder(dividingBy: 360)
                     EdgeGlowRim(angle: angle, dark: scheme == .dark)
                 }
             }
@@ -115,33 +118,28 @@ struct OptionalEdgeGlow: View {
     }
 }
 
-/// Pure stroke-only fine rim (1.0 pt edge + 2.5 pt whisper-soft inner wash, clipped to the panel curve).
-/// Encodes the uneven two-lobe falloff directly in gradient alpha stops so no offscreen mask pass is needed.
+/// Multi-stroke feathered prismatic rim clipped strictly inside the panel's 20 pt curve (zero Gaussian blur passes).
 struct EdgeGlowRim: View {
     var angle: Double
     var dark: Bool
 
-    private func spectrum(scale: Double) -> AngularGradient {
-        AngularGradient(
-            stops: [
-                .init(color: Color(red: 0.94, green: 0.72, blue: 0.48).opacity(0.18 * scale), location: 0.00),
-                .init(color: Color(red: 0.88, green: 0.56, blue: 0.68).opacity(1.00 * scale), location: 0.16),
-                .init(color: Color(red: 0.58, green: 0.68, blue: 0.96).opacity(0.28 * scale), location: 0.36),
-                .init(color: Color(red: 0.50, green: 0.82, blue: 0.86).opacity(0.15 * scale), location: 0.50),
-                .init(color: Color(red: 0.64, green: 0.86, blue: 0.72).opacity(0.75 * scale), location: 0.68),
-                .init(color: Color(red: 0.94, green: 0.72, blue: 0.48).opacity(0.20 * scale), location: 0.86),
-                .init(color: Color(red: 0.94, green: 0.72, blue: 0.48).opacity(0.18 * scale), location: 1.00),
-            ],
-            center: .center,
-            angle: .degrees(angle)
-        )
-    }
+    private static let prism: [Color] = [
+        Color(red: 1.00, green: 0.38, blue: 0.54), // coral rose
+        Color(red: 0.72, green: 0.42, blue: 1.00), // violet
+        Color(red: 0.22, green: 0.74, blue: 0.98), // sky cyan
+        Color(red: 0.20, green: 0.86, blue: 0.62), // emerald mint
+        Color(red: 0.98, green: 0.76, blue: 0.18), // amber gold
+        Color(red: 1.00, green: 0.52, blue: 0.32), // tangerine
+        Color(red: 1.00, green: 0.38, blue: 0.54), // loop seamlessly
+    ]
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PanelSurface.cornerRadius, style: .continuous)
+        let spectrum = AngularGradient(colors: Self.prism, center: .center, angle: .degrees(angle))
         ZStack {
-            shape.strokeBorder(spectrum(scale: dark ? 0.14 : 0.11), lineWidth: 2.5)
-            shape.strokeBorder(spectrum(scale: dark ? 0.40 : 0.34), lineWidth: 1.0)
+            shape.strokeBorder(spectrum, lineWidth: 6.0).opacity(dark ? 0.10 : 0.08)
+            shape.strokeBorder(spectrum, lineWidth: 3.0).opacity(dark ? 0.28 : 0.24)
+            shape.strokeBorder(spectrum, lineWidth: 1.5).opacity(dark ? 0.85 : 0.78)
         }
         .clipShape(shape)
         .allowsHitTesting(false)
@@ -150,20 +148,21 @@ struct EdgeGlowRim: View {
 }
 
 /// Quiet legibility well for grouped sections on top of the unified panel surface.
-/// Uses concentric 10 pt corners and avoids per-card NSVisualEffectViews or radial color blobs.
+/// Uses concentric 10 pt corners and adapts seamlessly across Clear, Glass, and Solid looks.
 struct PanelCard: ViewModifier {
     var radius: CGFloat = PanelSurface.cardRadius
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.solidPanel) private var solid
+    @Environment(\.panelLook) private var look
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let dark = scheme == .dark
-        let opaque = solid || reduceTransparency
+        let effectiveLook: PanelState.Look = reduceTransparency ? .solid : look
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         content.background {
-            if opaque {
+            switch effectiveLook {
+            case .solid:
                 shape
                     .fill(dark ? Color(red: 0.16, green: 0.17, blue: 0.20) : Color.white)
                     .overlay(
@@ -173,9 +172,9 @@ struct PanelCard: ViewModifier {
                         )
                     )
                     .shadow(color: dark ? .clear : Color.black.opacity(0.03), radius: 1.5, y: 0.5)
-            } else {
+            case .glass:
                 shape
-                    .fill(dark ? Color.white.opacity(0.045) : Color.white.opacity(0.34))
+                    .fill(dark ? Color.white.opacity(0.045) : Color.white.opacity(0.32))
                     .overlay {
                         if dark {
                             shape.strokeBorder(
@@ -201,6 +200,33 @@ struct PanelCard: ViewModifier {
                         }
                     }
                     .shadow(color: dark ? .clear : Color.black.opacity(0.03), radius: 2, y: 1)
+            case .clear:
+                shape
+                    .fill(dark ? Color.black.opacity(0.16) : Color.white.opacity(0.16))
+                    .overlay {
+                        if dark {
+                            shape.strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.22), Color.white.opacity(0.08)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.5
+                            )
+                        } else {
+                            ZStack {
+                                shape.strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
+                                shape.inset(by: 0.5).strokeBorder(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.55), Color.white.opacity(0.20)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.5
+                                )
+                            }
+                        }
+                    }
             }
         }
     }

@@ -114,6 +114,7 @@ struct TrayView: View {
 final class PanelState: ObservableObject {
     enum Page: String { case limits, usage, providers }
     enum Range: String { case today, week }
+    enum Look: String, CaseIterable { case clear, glass, solid }
 
     @Published var page: Page { didSet { UserDefaults.standard.set(page.rawValue, forKey: "panelPage") } }
     @Published var range: Range { didSet { UserDefaults.standard.set(range.rawValue, forKey: "usageRange") } }
@@ -123,11 +124,15 @@ final class PanelState: ObservableObject {
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
     @Published var scrolls = false
-    /// "Solid" look: opaque panel fallback for maximum contrast.
-    @Published var solid = UserDefaults.standard.bool(forKey: "panelSolid") {
-        didSet { UserDefaults.standard.set(solid, forKey: "panelSolid") }
+    /// Panel backdrop material: Clear (ultra-transparent Liquid Glass), Glass (frosted), or Solid (opaque).
+    @Published var look: Look {
+        didSet {
+            UserDefaults.standard.set(look.rawValue, forKey: "panelLook")
+            UserDefaults.standard.set(look == .solid, forKey: "panelSolid")
+        }
     }
-    /// Optional fine low-opacity rim glow; off by default and separate from Glass/Solid.
+    var solid: Bool { look == .solid }
+    /// Optional jewel-fine rainbow rim around the panel edge; off by default and separate from Clear/Glass/Solid.
     @Published var edgeGlow = UserDefaults.standard.bool(forKey: "panelEdgeGlow") {
         didSet { UserDefaults.standard.set(edgeGlow, forKey: "panelEdgeGlow") }
     }
@@ -140,6 +145,11 @@ final class PanelState: ObservableObject {
         page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
         range = Range(rawValue: UserDefaults.standard.string(forKey: "usageRange") ?? "") ?? .week
         sort = ProviderSort(rawValue: UserDefaults.standard.string(forKey: "limitsSort") ?? "") ?? .standard
+        if let raw = UserDefaults.standard.string(forKey: "panelLook"), let saved = Look(rawValue: raw) {
+            look = saved
+        } else {
+            look = UserDefaults.standard.bool(forKey: "panelSolid") ? .solid : .glass
+        }
     }
 }
 
@@ -158,7 +168,7 @@ struct PanelView: View {
                 panelContent
             }
         }
-        .environment(\.solidPanel, ui.solid)
+        .environment(\.panelLook, ui.look)
         .foregroundStyle(Ink.main, Ink.detail, Ink.faint)
         .tint(Ink.accent)
     }
@@ -260,12 +270,13 @@ struct PanelView: View {
                     .panelCard()
             }
         }
-        if ui.addingReset == nil, !cards.contains(.claude), let first = canAdd.first {
+        if ui.addingReset == nil, let first = canAdd.first {
+            let target = canAdd.contains(.claude) ? Vendor.claude : first
             HStack {
-                ExpandableAddResetButton(vendorName: first.name) { ui.addingReset = first }
+                ExpandableAddResetButton(vendorName: target.name, prominent: true) { ui.addingReset = target }
                 Spacer()
             }
-            .padding(.horizontal, 2)
+            .padding(.top, 2)
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
@@ -763,6 +774,59 @@ func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
     return merged
 }
 
+/// Active-always AppKit tracking overlay so hover works inside a non-activating, non-key menu-bar panel
+/// even while another application is frontmost. Never intercepts clicks.
+private struct AlwaysHoverView: NSViewRepresentable {
+    var onChange: (Bool) -> Void
+
+    func makeNSView(context: Context) -> TrackingNSView { TrackingNSView(onChange: onChange) }
+    func updateNSView(_ nsView: TrackingNSView, context: Context) { nsView.onChange = onChange }
+
+    final class TrackingNSView: NSView {
+        var onChange: (Bool) -> Void
+        private var area: NSTrackingArea?
+        private var inside = false
+
+        init(onChange: @escaping (Bool) -> Void) {
+            self.onChange = onChange
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError("not used") }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+            addTrackingArea(a)
+            area = a
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            if !inside { inside = true; onChange(true) }
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            if inside { inside = false; onChange(false) }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil, inside {
+                inside = false
+                DispatchQueue.main.async { self.onChange(false) }
+            }
+        }
+    }
+}
+
+private extension View {
+    func alwaysHover(_ perform: @escaping (Bool) -> Void) -> some View {
+        background(AlwaysHoverView(onChange: perform))
+    }
+}
+
 private struct FooterButton: View {
     let title: String
     let action: () -> Void
@@ -779,7 +843,7 @@ private struct FooterButton: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .onHover { hover = $0 }
+        .alwaysHover { hover = $0 }
     }
 }
 
@@ -812,6 +876,7 @@ private struct TightLabel: LabelStyle {
 /// Compact `+` glass pill at rest that expands bouncily to `+ Add reset` on hover without changing row height.
 private struct ExpandableAddResetButton: View {
     let vendorName: String
+    var prominent: Bool = false
     let action: () -> Void
     @State private var hover = false
     @State private var pressed = false
@@ -826,12 +891,14 @@ private struct ExpandableAddResetButton: View {
 
     var body: some View {
         let dark = scheme == .dark
+        let height: CGFloat = prominent ? 22 : 20
+        let restMinWidth: CGFloat = prominent ? 24 : 20
         Button(action: action) {
-            HStack(spacing: expanded ? 3 : 0) {
+            HStack(spacing: expanded ? (prominent ? 4 : 3) : 0) {
                 Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: prominent ? 11 : 10, weight: .bold))
                 Text("Add reset")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: prominent ? 11 : 10, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize()
                     .frame(width: expanded ? nil : 0, alignment: .leading)
@@ -839,14 +906,14 @@ private struct ExpandableAddResetButton: View {
                     .opacity(expanded ? 1 : 0)
             }
             .foregroundStyle(Ink.accent)
-            .padding(.horizontal, expanded ? 6.5 : 5.5)
-            .frame(minWidth: 20, minHeight: 20, maxHeight: 20)
+            .padding(.horizontal, expanded ? (prominent ? 8.5 : 6.5) : (prominent ? 6.5 : 5.5))
+            .frame(minWidth: restMinWidth, minHeight: height, maxHeight: height)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Ink.accent.opacity(expanded ? (dark ? 0.24 : 0.16) : (dark ? 0.14 : 0.10)))
+                    .fill(Ink.accent.opacity(expanded ? (dark ? 0.26 : 0.18) : (dark ? 0.16 : 0.12)))
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(Ink.accent.opacity(expanded ? 0.38 : 0.22), lineWidth: 0.5)
+                            .strokeBorder(Ink.accent.opacity(expanded ? 0.44 : 0.28), lineWidth: 0.5)
                     )
             )
             .scaleEffect(pressed ? 0.94 : 1.0)
@@ -855,7 +922,7 @@ private struct ExpandableAddResetButton: View {
         .buttonStyle(.plain)
         .animation(.spring(response: 0.30, dampingFraction: 0.64), value: expanded)
         .animation(.spring(response: 0.22, dampingFraction: 0.58), value: pressed)
-        .onHover { hover = $0 }
+        .alwaysHover { hover = $0 }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in if !pressed { pressed = true } }
@@ -1078,7 +1145,7 @@ private struct BankedRow: View {
         }
         .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
         .contentShape(Rectangle())
-        .onHover { hover = $0 }
+        .alwaysHover { hover = $0 }
         .contextMenu {
             if let use {
                 Button("I used one", action: use)
@@ -1333,14 +1400,22 @@ private struct ProvidersPage: View {
             HStack(spacing: 10) {
                 Text("Panel look").font(.system(size: 12, weight: .medium))
                 Spacer(minLength: 4)
-                Toggle("Edge glow", isOn: $ui.edgeGlow)
-                    .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10))
-                    .help("Optional fine, low-opacity rim tint around the panel edge")
-                Segmented(items: [(false, "Glass", nil), (true, "Solid", nil)], selection: $ui.solid, height: 18, font: 11)
+                Segmented(items: [(PanelState.Look.clear, "Clear", nil),
+                                  (PanelState.Look.glass, "Glass", nil),
+                                  (PanelState.Look.solid, "Solid", nil)],
+                          selection: $ui.look, height: 20, font: 11)
                     .fixedSize()
-                    .help("Solid is opaque for maximum contrast")
+                    .help("Clear is ultra-transparent, Glass is frosted, Solid is opaque")
             }
-            .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+            .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 10))
+            Hairline()
+            HStack(spacing: 10) {
+                Text("Rainbow edge").font(.system(size: 12, weight: .medium))
+                Spacer(minLength: 4)
+                LiquidGlassSwitch(isOn: $ui.edgeGlow, label: "Rainbow edge")
+                    .help("Optional prismatic rim around the panel perimeter")
+            }
+            .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
             Hairline()
             Text("Muse and Devin are read from their own sites in a private Roomies web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
                 .font(.system(size: 10)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)

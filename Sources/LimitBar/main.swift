@@ -248,7 +248,7 @@ if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {
     let usage = UsageStore()
     usage.refresh()
     while usage.summary == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
-    ui.solid = args.contains("solid")
+    ui.look = args.contains("solid") ? .solid : args.contains("clear") ? .clear : .glass
     ui.edgeGlow = args.contains("edge-glow")
     ui.visible = true
     if args.contains("adding") { ui.addingReset = .claude }

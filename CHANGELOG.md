@@ -1,5 +1,17 @@
 # Changelog
 
+## Roomies V19
+
+- **Mac: `Clear` ultra-transparent Liquid Glass option.** Added a 3-stop `Clear | Glass | Solid` bouncy Liquid Glass
+  slider under Providers → "Panel look". `Clear` switches macOS 26+ `NSGlassEffectView` to `.clear` with sheer optical
+  card wells so the background shines through while keeping quota numbers crisp.
+- **Mac: clearly visible opt-in Rainbow edge.** Dedicated `Rainbow edge` bouncy Liquid Glass switch (still OFF by
+  default) rendering a jewel-fine, full-perimeter prismatic rim with zero blur passes, visible immediately even when
+  Reduce Motion keeps it static (`0.0%` CPU), and paused whenever the panel is closed.
+- **Mac: reliable hover-expanding `+` → `+ Add reset` buttons.** Restored the compact `+` button at the bottom of the
+  Limits list alongside Claude's inline `+` pill, and switched hover tracking to `.activeAlways` `NSTrackingArea` so
+  hover expansion and banked-reset row actions fire reliably inside the non-activating menu-bar panel.
+
 ## Roomies V18
 
 - **Mac: slightly more transparent Liquid Glass.** Lightened the glass legibility veil (`0.10`) and card fills

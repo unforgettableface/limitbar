@@ -66,8 +66,8 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         ui.$addingReset.filter { $0 != nil }.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.panel.makeKey()
         }.store(in: &subs)
-        // Sync native glass/solid container backing when the user toggles Solid or Reduce Transparency changes.
-        ui.$solid.receive(on: RunLoop.main).sink { [weak self] _ in
+        // Sync native glass/clear/solid container backing when look or Reduce Transparency changes.
+        ui.$look.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.syncSurfaceMode() }
         }.store(in: &subs)
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
@@ -142,19 +142,19 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         panelHost.wantsLayer = true
         panelHost.layer?.backgroundColor = NSColor.clear.cgColor
 
-        panelContainer = PanelContainerView(content: panelHost, solid: effectiveSolid)
+        panelContainer = PanelContainerView(content: panelHost, look: effectiveLook)
         panel.contentView = panelContainer
         panelHost.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                                  owner: self, userInfo: ["zone": "panel"]))
     }
 
-    private var effectiveSolid: Bool {
-        ui.solid || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    private var effectiveLook: PanelState.Look {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ? .solid : ui.look
     }
 
     private func syncSurfaceMode() {
         guard panelContainer != nil else { return }
-        panelContainer.setSolid(effectiveSolid)
+        panelContainer.setLook(effectiveLook)
         panel.invalidateShadow()
     }
 
@@ -332,16 +332,16 @@ private final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// Hosts the SwiftUI panel inside a single unified native Liquid Glass view (macOS 26+) or popover
-/// NSVisualEffectView (macOS 14–15), switching cleanly to a pure clipped container in Solid mode.
+/// Hosts the SwiftUI panel inside a single unified native Liquid Glass view (macOS 26+: .clear or .regular)
+/// or popover NSVisualEffectView (macOS 14–15), switching cleanly to a pure clipped container in Solid mode.
 private final class PanelContainerView: NSView {
     private let content: NSView
     private var glassBacking: NSView?
-    private var isSolid: Bool
+    private var currentLook: PanelState.Look
 
-    init(content: NSView, solid: Bool) {
+    init(content: NSView, look: PanelState.Look) {
         self.content = content
-        self.isSolid = solid
+        self.currentLook = look
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = PanelSurface.cornerRadius
@@ -351,15 +351,16 @@ private final class PanelContainerView: NSView {
 
         if #available(macOS 26.0, *) {
             let g = NSGlassEffectView()
-            g.style = .regular
+            g.style = look == .clear ? .clear : .regular
             g.cornerRadius = PanelSurface.cornerRadius
             g.translatesAutoresizingMaskIntoConstraints = false
             glassBacking = g
         } else {
             let fx = NSVisualEffectView()
-            fx.material = .popover
+            fx.material = look == .clear ? .hudWindow : .popover
             fx.blendingMode = .behindWindow
             fx.state = .active
+            fx.alphaValue = look == .clear ? 0.55 : 1.0
             fx.wantsLayer = true
             fx.layer?.cornerRadius = PanelSurface.cornerRadius
             fx.layer?.cornerCurve = .continuous
@@ -373,18 +374,19 @@ private final class PanelContainerView: NSView {
             Self.pin(glass, to: self)
         }
         content.translatesAutoresizingMaskIntoConstraints = false
-        attachContent(solid: solid)
+        attachContent(look: look)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func setSolid(_ solid: Bool) {
-        guard solid != isSolid else { return }
-        isSolid = solid
-        attachContent(solid: solid)
+    func setLook(_ look: PanelState.Look) {
+        guard look != currentLook else { return }
+        currentLook = look
+        attachContent(look: look)
     }
 
-    private func attachContent(solid: Bool) {
+    private func attachContent(look: PanelState.Look) {
+        let solid = look == .solid
         if #available(macOS 26.0, *), let g = glassBacking as? NSGlassEffectView {
             g.isHidden = solid
             if solid {
@@ -394,13 +396,20 @@ private final class PanelContainerView: NSView {
                     Self.pin(content, to: self)
                 }
             } else {
+                g.style = look == .clear ? .clear : .regular
                 if content.superview === self { content.removeFromSuperview() }
                 if g.contentView !== content {
                     g.contentView = content
                 }
             }
         } else {
-            glassBacking?.isHidden = solid
+            if let fx = glassBacking as? NSVisualEffectView {
+                fx.isHidden = solid
+                if !solid {
+                    fx.material = look == .clear ? .hudWindow : .popover
+                    fx.alphaValue = look == .clear ? 0.55 : 1.0
+                }
+            }
             if content.superview !== self {
                 addSubview(content)
                 Self.pin(content, to: self)
