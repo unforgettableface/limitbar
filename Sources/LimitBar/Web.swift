@@ -19,17 +19,53 @@ enum ProviderSettings {
     /// `defaults write … -bool`, `-string YES` and `-key YES` on the command line all count.
     private static func flag(_ k: String, default def: Bool) -> Bool { d.object(forKey: k) == nil ? def : d.bool(forKey: k) }
 
-    /// Fetched and shown at all. CLI vendors and Claude Duet default on; web providers turn on at sign-in.
-    static func enabled(_ v: Vendor) -> Bool {
-        flag("provider.\(v.rawValue).enabled", default: v.kind != .web)
+    /// Active cutoff for Duet promotional credit UI & polling: uses claude.ai's reported `endsAt`
+    /// (`2027-01-09T07:59:59Z`, end of Jan 8 PT) when known, falling back to `DuetPromo.fallbackPromoCutoff`.
+    static func duetPromoEnd() -> Date {
+        Store.duetPromo?.endsAt ?? DuetPromo.fallbackPromoCutoff
     }
-    static func setEnabled(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).enabled") }
+    static func duetPromoActive(now: Date = Date()) -> Bool {
+        now < duetPromoEnd()
+    }
 
-    /// Shown in the menu bar (when enabled). Claude Duet defaults off there: its digit would repeat Claude's.
-    static func inBar(_ v: Vendor) -> Bool {
-        flag("provider.\(v.rawValue).bar", default: v != .duet)
+    /// One-time migration when merging the separate `Claude` and `Claude Duet` rows into a single `Claude` provider.
+    /// Carries forward enabled + menu bar state if either was previously enabled so existing users keep Claude on.
+    static func migrateUnifiedClaudeIfNeeded() {
+        let sentinel = "provider.claude.mergedDuetV21"
+        guard !d.bool(forKey: sentinel) else { return }
+        let claudeWasOn = flag("provider.claude.enabled", default: true)
+        let duetWasOn = flag("provider.duet.enabled", default: true)
+        let claudeWasBar = flag("provider.claude.bar", default: true)
+        let duetWasBar = flag("provider.duet.bar", default: false)
+        d.set(claudeWasOn || duetWasOn, forKey: "provider.claude.enabled")
+        if !claudeWasOn && duetWasOn {
+            d.set(duetWasBar, forKey: "provider.claude.bar")
+        } else {
+            d.set(claudeWasBar || duetWasBar, forKey: "provider.claude.bar")
+        }
+        d.set(true, forKey: sentinel)
     }
-    static func setInBar(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).bar") }
+
+    /// Fetched and shown at all. CLI vendors default on; web providers turn on at sign-in.
+    /// Claude Duet is merged into Claude and automatically retires once `duetPromoActive()` turns false.
+    static func enabled(_ v: Vendor) -> Bool {
+        if v == .duet { return enabled(.claude) && duetPromoActive() }
+        return flag("provider.\(v.rawValue).enabled", default: v.kind != .web)
+    }
+    static func setEnabled(_ v: Vendor, _ on: Bool) {
+        let k = v == .duet ? Vendor.claude : v
+        d.set(on, forKey: "provider.\(k.rawValue).enabled")
+    }
+
+    /// Shown in the menu bar (when enabled). Claude owns the single menu-bar icon; Duet never adds a second one.
+    static func inBar(_ v: Vendor) -> Bool {
+        if v == .duet { return false }
+        return flag("provider.\(v.rawValue).bar", default: true)
+    }
+    static func setInBar(_ v: Vendor, _ on: Bool) {
+        let k = v == .duet ? Vendor.claude : v
+        d.set(on, forKey: "provider.\(k.rawValue).bar")
+    }
 
     private static func resetKeyVendor(_ v: Vendor) -> Vendor { v == .duet ? .claude : v }
 
@@ -942,8 +978,10 @@ struct DuetPromo: Codable, Equatable {
     var measuredAt: Date?
     var utilization: Double? = nil   // claude.ai's own % (same as spent / total; preferred when present)
 
-    /// Dec 31 2026 11:59 PM PT (PST, UTC−8) = 2027-01-01 07:59 UTC: retired from 08:00 UTC.
+    /// Dec 31 2026 11:59 PM PT (PST, UTC−8) = 2027-01-01 07:59 UTC: retired from 08:00 UTC (used by WebParse.duet).
     static let defaultEnd = Date(timeIntervalSince1970: 1798790400)
+    /// Jan 8 2027 11:59:59 PM PT (PST, UTC−8) = 2027-01-09 08:00 UTC: fallback cutoff matching claude.ai's extended promo end.
+    static let fallbackPromoCutoff = Date(timeIntervalSince1970: 1_799_481_600)
 
     func window(now: Date) -> Window? {
         guard total.isFinite, left.isFinite, total > 0, left >= 0, left <= total else { return nil }

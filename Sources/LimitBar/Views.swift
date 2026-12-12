@@ -68,7 +68,9 @@ struct TrayView: View {
     var body: some View {
         HStack(spacing: 8) {
             ForEach(store.inBar, id: \.self) { v in
-                let s = store.snaps[v]
+                let s = v == .claude
+                    ? mergedClaudeSnapshot(claude: store.snaps[.claude], duet: store.snaps[.duet])
+                    : store.snaps[v]
                 let barImg = Marks.menuBarImage(v)
                 HStack(spacing: 3) {
                     Image(nsImage: barImg).renderingMode(barImg.isTemplate ? .template : .original).resizable()
@@ -102,9 +104,12 @@ struct TrayView: View {
         .fixedSize()
     }
 
-    /// Enabled site providers whose saved session expired.
+    /// Enabled site providers (plus active Duet promo session) whose saved session expired.
     private var lapsed: [Vendor] {
-        Vendor.allCases.filter { $0.kind == .web && ProviderSettings.enabled($0) && store.snaps[$0]?.state == .expired }
+        Vendor.allCases.filter {
+            ($0.kind == .web && ProviderSettings.enabled($0) && store.snaps[$0]?.state == .expired)
+            || ($0 == .duet && ProviderSettings.enabled(.claude) && ProviderSettings.duetPromoActive() && store.snaps[.duet]?.state == .expired)
+        }
     }
 
     private func resetText(_ s: Snapshot?) -> String? {
@@ -248,9 +253,8 @@ struct PanelView: View {
 
     private func limitsSnapshot(for v: Vendor) -> Snapshot? {
         guard v == .claude else { return store.snaps[v] }
-        let claude = ProviderSettings.enabled(.claude) ? store.snaps[.claude] : nil
-        let duet = ProviderSettings.enabled(.duet) ? store.snaps[.duet] : nil
-        return mergedClaudeSnapshot(claude: claude, duet: duet)
+        guard ProviderSettings.enabled(.claude) else { return nil }
+        return mergedClaudeSnapshot(claude: store.snaps[.claude], duet: store.snaps[.duet])
     }
 
     private func limitsQuota(for v: Vendor) -> ProviderQuota {
@@ -565,12 +569,12 @@ private struct UsagePage: View {
     }
 
     private func duetPromoSummary() -> DuetPromoSummary? {
-        guard ProviderSettings.enabled(.duet) else { return nil }
+        guard ProviderSettings.enabled(.claude), ProviderSettings.duetPromoActive() else { return nil }
         let now = Date()
-        if let p = Store.duetPromo, now < (p.endsAt ?? DuetPromo.defaultEnd), p.total > 0, p.left <= p.total {
+        if let p = Store.duetPromo, now < (p.endsAt ?? DuetPromo.fallbackPromoCutoff), p.total > 0, p.left <= p.total {
             let spent = max(0, p.total - p.left)
             let pct = p.utilization ?? (spent / p.total * 100)
-            let end = p.endsAt ?? DuetPromo.defaultEnd
+            let end = p.endsAt ?? DuetPromo.fallbackPromoCutoff
             return DuetPromoSummary(
                 spentText: "\(UsageCost.formatUSD(spent, approximate: false)) used · \(percentText(pct))%",
                 usedPercent: pct,
@@ -947,10 +951,20 @@ private func isDuetLimitsHiddenNote(_ n: String) -> Bool {
 }
 
 /// Combines Claude (CLI) and Claude Duet (shared quota + promo credit) into a single Claude card snapshot
-/// for the Limits tab. Keeps the `"Duet"` progress bar and reset times, while moving the promotional credit
-/// dollar/refill sentence to the Usage tab.
-func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
+/// for the Limits tab: shows 3 bars (`5-hour`, `Week`, `Duet`) while the Duet promotion is active, and
+/// drops the `Duet` bar automatically once the promotion retires (`duetActive == false`). Promotional credit
+/// dollar/refill text stays on the Usage tab.
+func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?,
+                          duetActive: Bool = ProviderSettings.duetPromoActive()) -> Snapshot? {
     let claudeUsable = claude.flatMap { $0.state == .disabled ? nil : $0 }
+    guard duetActive else {
+        guard var c = claudeUsable else { return nil }
+        c.windows = c.windows.filter { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Duet") != .orderedSame }
+        if c.bar?.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Duet") == .orderedSame {
+            c.bar = c.windows.first
+        }
+        return c
+    }
     let duetUsable = duet.flatMap { $0.state == .disabled ? nil : $0 }
     guard claudeUsable != nil || duetUsable != nil else { return nil }
     if claudeUsable == nil, var d = duetUsable {
@@ -1434,7 +1448,7 @@ private struct VendorSection: View {
                     ? AntigravityWindowDisplay.rowTitle(label: w.label, short: w.short, showGroups: showGeminiGroups)
                     : w.label
                 let rowStyle: MeterRow.Style = i == 0 ? .primary
-                    : (displayTitle == "5-hour" || displayTitle == "Week" || vendor == .gemini ? .normal : .quiet)
+                    : (displayTitle == "5-hour" || displayTitle == "Week" || displayTitle == "Duet" || vendor == .gemini ? .normal : .quiet)
                 MeterRow(window: w, vendor: vendor, style: rowStyle,
                          displayTitle: displayTitle,
                          showPeriodInReset: vendor == .gemini && showGeminiGroups)
@@ -1626,8 +1640,9 @@ private struct ProvidersPage: View {
         let _ = tick
         VStack(spacing: PanelSurface.cardSpacing) {
             VStack(spacing: 0) {
-                ForEach(Vendor.allCases, id: \.self) { v in
-                    if v != Vendor.allCases.first { Hairline().padding(.leading, 36) }
+                let providers = Vendor.allCases.filter { $0 != .duet }
+                ForEach(providers, id: \.self) { v in
+                    if v != providers.first { Hairline().padding(.leading, 36) }
                     row(v)
                 }
             }
@@ -1664,7 +1679,7 @@ private struct ProvidersPage: View {
             }
             .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
             Hairline()
-            Text("Muse and Devin are read from their own sites in a private Roomies web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
+            Text("Muse, Devin and Gemini are read from their own sites in a private Roomies web session; nothing is taken from your browser.")
                 .font(.system(size: 10)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
             HStack {
@@ -1679,7 +1694,7 @@ private struct ProvidersPage: View {
 
     private func row(_ v: Vendor) -> some View {
         let on = ProviderSettings.enabled(v)
-        let resetTargetName = v == .duet ? Vendor.claude.name : v.name
+        let showDuetAuth = v == .claude && ProviderSettings.duetPromoActive()
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 VendorMark(vendor: v).frame(width: 16, height: 16)
@@ -1688,10 +1703,9 @@ private struct ProvidersPage: View {
                     Text(status(v)).font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
+                if v.kind == .web {
                     let lapsed = store.snaps[v]?.state == .expired || store.snaps[v]?.state == .signedOut
                     if lapsed && on {
-                        // The saved session no longer works: ask to sign in again, loudly, instead of offering Sign out.
                         SignInAlertButton(title: "Sign in again", tint: store.snaps[v]?.state == .expired ? .red : .orange) {
                             SignInWindow.show(v) { store.refreshOne(v); tick += 1 }
                         }
@@ -1699,6 +1713,20 @@ private struct ProvidersPage: View {
                         FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
                     } else {
                         FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }
+                    }
+                } else if showDuetAuth {
+                    let lapsed = store.snaps[.duet]?.state == .expired
+                        || (ProviderSettings.signedIn(.duet) && store.snaps[.duet]?.state == .signedOut)
+                    if lapsed && on {
+                        SignInAlertButton(title: "Sign in again for Duet", tint: store.snaps[.duet]?.state == .expired ? .red : .orange) {
+                            SignInWindow.show(.duet) { store.refreshOne(.duet); tick += 1 }
+                        }
+                    } else if ProviderSettings.signedIn(.duet) {
+                        FooterButton(title: "Sign out Duet") { store.signOut(.duet); tick += 1 }
+                            .help("Sign out of claude.ai (Duet promotional credit)")
+                    } else {
+                        FooterButton(title: "Duet sign in…") { SignInWindow.show(.duet) { store.refreshOne(.duet); tick += 1 } }
+                            .help("Sign in to claude.ai to show the Duet promotional credit bar")
                     }
                 }
                 LiquidGlassSwitch(
@@ -1712,7 +1740,7 @@ private struct ProvidersPage: View {
                                                         set: { ProviderSettings.setInBar(v, $0); store.settingsChanged(v); tick += 1 }))
                     Toggle("Gives resets?", isOn: Binding(get: { ProviderSettings.givesResets(v) },
                                                           set: { ProviderSettings.setGivesResets(v, $0); store.objectWillChange.send(); tick += 1 }))
-                        .help("Shows a + button next to \(resetTargetName) on Limits to add a banked reset")
+                        .help("Shows a + button next to \(v.name) on Limits to add a banked reset")
                 }
                 .toggleStyle(.checkbox)
                 .controlSize(.mini)
@@ -1726,15 +1754,23 @@ private struct ProvidersPage: View {
 
     private func status(_ v: Vendor) -> String {
         guard ProviderSettings.enabled(v) else { return "Off" }
+        let base: String
         switch store.snaps[v]?.state {
-        case .ok?: return v.kind == .shared ? "Shared with Claude" : "OK"
-        case .missing?: return "\(v.cli) not installed"
-        case .untrusted?: return "Not run — unsafe install"
-        case .signedOut?: return "Signed out"
-        case .expired?: return "Session expired"
-        case .failed?: return "Couldn't read"
-        case .disabled?: return "Off"
-        case nil: return v.kind == .web && !ProviderSettings.signedIn(v) ? "Not signed in" : "Waiting"
+        case .ok?: base = v.kind == .shared ? "Shared with Claude" : "OK"
+        case .missing?: base = "\(v.cli) not installed"
+        case .untrusted?: base = "Not run — unsafe install"
+        case .signedOut?: base = "Signed out"
+        case .expired?: base = "Session expired"
+        case .failed?: base = "Couldn't read"
+        case .disabled?: base = "Off"
+        case nil: base = v.kind == .web && !ProviderSettings.signedIn(v) ? "Not signed in" : "Waiting"
         }
+        if v == .claude, ProviderSettings.duetPromoActive() {
+            if store.snaps[.duet]?.state == .expired { return "\(base) · Duet expired" }
+            if ProviderSettings.signedIn(.duet) && Store.duetPromo != nil {
+                return base == "OK" ? "OK · Duet active" : "Duet active"
+            }
+        }
+        return base
     }
 }

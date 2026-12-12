@@ -37,4 +37,12 @@ import Testing
         #expect(ClaudeDuetMerge.tracked([.claude, .duet, .codex]) == [.claude, .codex])
         #expect(ClaudeDuetMerge.tracked([.duet, .codex]) == [.claude, .codex])
     }
+
+    @Test func retiredDuetLeavesTwoClaudeWindows() throws {
+        let claude = reading(.claude, [window("five-hour", .fiveHour, 31), window("week", .week, 62)])
+        let merged = ClaudeDuetMerge.apply([claude])
+        #expect(merged.map(\.id) == [.claude])
+        let card = try #require(merged.first)
+        #expect(card.quota.windows.map(\.id) == ["five-hour", "week"])
+    }
 }

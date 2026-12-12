@@ -1,5 +1,16 @@
 # Changelog
 
+## Roomies V21
+
+- **Mac: merged Claude and Claude Duet into a single unified Claude provider.** Removed the separate `Claude Duet`
+  row from Providers and migrated existing `Claude` / `Claude Duet` enabled and menu-bar preferences seamlessly into
+  one unified `Claude` provider.
+- **Mac: 3 bars on Claude until Duet retires, then automatic drop-off.** While Duet's promotional credit is active
+  (until `endsAt` from `claude.ai`, Jan 8, 2027 11:59 PM PT), Claude shows all 3 full-contrast bars (`5-hour`, `Week`,
+  `Duet`) on Limits and exposes the `claude.ai` Duet session control on Claude's row in Providers. Once `endsAt`
+  passes, the `Duet` bar, its Usage credit subsection, its Providers session button, and its companion outbox entry
+  all vanish automatically.
+
 ## Roomies V20
 
 - **Mac: orange Claude mark in the menu bar.** Pre-tints the Claude / Claude Duet status bar icon in Claude orange

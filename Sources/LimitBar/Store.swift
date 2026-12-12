@@ -79,7 +79,7 @@ final class Store: ObservableObject {
 
     private func pollPromo(force: Bool) {
         guard ProviderSettings.enabled(.duet), ProviderSettings.signedIn(.duet), !promoBusy, !promoExpired || force,
-              Date() < (Store.duetPromo?.endsAt ?? DuetPromo.defaultEnd),           // retired: never asked again
+              ProviderSettings.duetPromoActive(),                                   // retired: never asked again
               promoNotBefore <= Date() else { return }
         let age = Date().timeIntervalSince(promoLast)
         if age < webMinGap { return }
@@ -150,6 +150,25 @@ final class Store: ObservableObject {
 
     /// Settings changed (Providers page): re-publish so the bar and panel redraw, fetch what was turned on.
     func settingsChanged(_ v: Vendor) {
+        if v == .claude {
+            if ProviderSettings.enabled(.claude) {
+                if snaps[.claude]?.state == .disabled { snaps[.claude] = nil }
+                if ProviderSettings.duetPromoActive() {
+                    if snaps[.duet]?.state == .disabled { snaps[.duet] = nil }
+                    snaps[.duet] = duetSnap()
+                    pollPromo(force: true)
+                } else {
+                    snaps[.duet] = nil
+                }
+                refreshOne(.claude)
+            } else {
+                snaps[.claude] = .status(.claude, .disabled)
+                snaps[.duet] = .status(.duet, .disabled)
+            }
+            objectWillChange.send()
+            saveCache()
+            return
+        }
         if ProviderSettings.enabled(v) {
             if snaps[v]?.state == .disabled { snaps[v] = nil }
             if v == .duet { snaps[.duet] = duetSnap() } else { refreshOne(v) }
@@ -188,6 +207,13 @@ final class Store: ObservableObject {
 
     /// `live: false` only loads the cached readings: no CLI runs, no timers (debug panel renders).
     init(live: Bool = true) {
+        #if DEBUG
+        if !CommandLine.arguments.contains("--fixture-static") {
+            ProviderSettings.migrateUnifiedClaudeIfNeeded()
+        }
+        #else
+        ProviderSettings.migrateUnifiedClaudeIfNeeded()
+        #endif
         loadCache()
         guard live else { return }
         let ws = NSWorkspace.shared.notificationCenter
@@ -203,6 +229,11 @@ final class Store: ObservableObject {
     /// Called by the timer (every 30 s, cheap checks only), on wake, on hover and from the panel.
     func refresh(force: Bool = false, olderThan: TimeInterval? = nil) {
         guard !asleep else { return }
+        // If Duet's promotion retired while the Mac stayed awake, drop its bar and clear it from the iPhone outbox live.
+        if !ProviderSettings.duetPromoActive(), snaps[.duet] != nil {
+            snaps[.duet] = nil
+            saveCache()
+        }
         CompanionExport.publish(snaps)          // heartbeat: re-written at most every 10 min when unchanged
         for v in Vendor.allCases where v.kind != .shared && shouldPoll(v, force: force, olderThan: olderThan) {
             schedule(v, force: force)
@@ -384,7 +415,7 @@ final class Store: ObservableObject {
         }
         }
         // Re-derive Duet so a cached promo window never outlives the promotion.
-        if ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() }
+        if ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() } else { snaps[.duet] = nil }
     }
 
     private func saveCache() {
