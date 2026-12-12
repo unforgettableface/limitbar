@@ -10,9 +10,15 @@ import SwiftUI
 final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: owns the tracking areas
     private var item: NSStatusItem!
     private var tray: PassThroughHostingView<TrayView>!
-    private var panel: GlowPanel!
+    private var panel: KeyablePanel!
+    private var panelContainer: PanelContainerView!
     private var panelHost: NSHostingView<AnyView>!
+    #if DEBUG
+    private let fixtureStatic = CommandLine.arguments.contains("--fixture-static")
+    private lazy var store = Store(live: !fixtureStatic)
+    #else
     private let store = Store()
+    #endif
     private let usage = UsageStore()
     private let ui = PanelState()
     private var subs = Set<AnyCancellable>()
@@ -60,6 +66,16 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         ui.$addingReset.filter { $0 != nil }.receive(on: RunLoop.main).sink { [weak self] _ in
             self?.panel.makeKey()
         }.store(in: &subs)
+        // Sync native glass/solid container backing when the user toggles Solid or Reduce Transparency changes.
+        ui.$solid.receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.syncSurfaceMode() }
+        }.store(in: &subs)
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.syncSurfaceMode()
+                self?.ui.objectWillChange.send()
+            }.store(in: &subs)
         NSApp.mainMenu = Self.editMenu()
         // The Usage page changes the panel's height: on every switch and whenever new totals arrive. Each
         // change measures the natural height again (scrolling off) before deciding whether it must scroll.
@@ -77,6 +93,18 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
             if page == .usage { self.usage.refresh() } else { self.usage.pause() }
         }.store(in: &subs)
         buildPanel()
+        #if DEBUG
+        if CommandLine.arguments.contains("--fixture-verify-resets") {
+            DispatchQueue.main.async { self.runFixtureResetVerification() }
+            return
+        }
+        if CommandLine.arguments.contains("--fixture-open") {
+            if CommandLine.arguments.contains("--fixture-adding") { ui.addingReset = .claude }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                self?.clicked()
+            }
+        }
+        #endif
     }
 
     private func resizeItem() {
@@ -88,22 +116,46 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
     // MARK: panel
 
     private func buildPanel() {
-        panel = GlowPanel(contentRect: NSRect(x: 0, y: 0, width: 344, height: 400),
-                        styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
+        panel = KeyablePanel(contentRect: NSRect(x: 0, y: 0, width: PanelSurface.width, height: 400),
+                             styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = false           // drawn by PanelRoot: a window shadow would outline the glow instead
+        panel.hasShadow = true
         panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
+        #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--appearance"), i + 1 < CommandLine.arguments.count {
+            let mode = CommandLine.arguments[i + 1]
+            panel.appearance = NSAppearance(named: mode == "light" ? .aqua : .darkAqua)
+        }
+        #endif
 
-        panelHost = NSHostingView(rootView: AnyView(PanelView(store: store, usage: usage, ui: ui, onQuit: { NSApp.terminate(nil) })
-            .background(PanelBackdrop(ui: ui))
-            .clipShape(RoundedRectangle(cornerRadius: PanelGlow.cornerRadius, style: .continuous))))
-        panel.contentView = PanelRoot(content: panelHost, rim: Self.rim(), glow: PassThroughHostingView(rootView: PanelGlow(ui: ui)))
+        panelHost = NSHostingView(rootView: AnyView(
+            PanelView(store: store, usage: usage, ui: ui, onQuit: { NSApp.terminate(nil) })
+                .background(PanelBackdrop(ui: ui))
+                .overlay(PanelRim(ui: ui))
+                .overlay(OptionalEdgeGlow(ui: ui))
+                .clipShape(RoundedRectangle(cornerRadius: PanelSurface.cornerRadius, style: .continuous))
+        ))
+        panelHost.wantsLayer = true
+        panelHost.layer?.backgroundColor = NSColor.clear.cgColor
+
+        panelContainer = PanelContainerView(content: panelHost, solid: effectiveSolid)
+        panel.contentView = panelContainer
         panelHost.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                          owner: self, userInfo: ["zone": "panel"]))
+                                                 owner: self, userInfo: ["zone": "panel"]))
+    }
+
+    private var effectiveSolid: Bool {
+        ui.solid || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    }
+
+    private func syncSurfaceMode() {
+        guard panelContainer != nil else { return }
+        panelContainer.setSolid(effectiveSolid)
+        panel.invalidateShadow()
     }
 
     private func resizePanel() {
@@ -111,8 +163,15 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         panelHost.layoutSubtreeIfNeeded()
         let size = panelHost.fittingSize
         guard size.height > 0, let button = item.button, let win = button.window else { return }
-        let r = win.convertToScreen(button.convert(button.bounds, to: nil))
+        let rawR = win.convertToScreen(button.convert(button.bounds, to: nil))
         guard let screen = (win.screen ?? NSScreen.main)?.visibleFrame else { return }   // no display attached
+        #if DEBUG
+        let r = CommandLine.arguments.contains("--fixture-open")
+            ? NSRect(x: screen.maxX - 360, y: screen.maxY, width: 120, height: 39)
+            : rawR
+        #else
+        let r = rawR
+        #endif
         // Taller than the screen (many models on Usage): the middle scrolls instead. The natural height is
         // measured without scrolling; the flag change re-renders and calls this again.
         let room = screen.height - 16
@@ -122,19 +181,24 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         var x = r.midX - size.width / 2
         x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)
         let y = max(r.minY - height - 5, screen.minY + 4)
-        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: height).insetBy(dx: -PanelGlow.margin, dy: -PanelGlow.margin),
-                       display: panel.isVisible)
+        panel.setFrame(NSRect(x: x, y: y, width: size.width, height: height), display: panel.isVisible)
+        panel.invalidateShadow()
     }
 
     private func show() {
         guard !panel.isVisible else { return }
-        store.refresh(olderThan: 90)      // hover refresh: only sources older than 90 s
+        #if DEBUG
+        if !fixtureStatic { store.refresh(olderThan: 90) }
+        #else
+        store.refresh(olderThan: 90)      // refresh: only sources older than 90 s
+        #endif
         if ui.page == .usage { usage.refresh() }   // logs are read only for someone looking at them
         usageTimer?.invalidate()
         usageTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             guard let self = self, self.panel.isVisible, self.ui.page == .usage else { return }
             self.usage.refresh()
         }
+        syncSurfaceMode()
         ui.visible = true
         resizePanel()
         panel.orderFrontRegardless()
@@ -161,6 +225,9 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
             pinned = true
             show()
             item.button?.highlight(true)
+            #if DEBUG
+            if CommandLine.arguments.contains("--fixture-open") { return }
+            #endif
             outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 guard let self = self else { return }
                 self.pinned = false
@@ -194,16 +261,6 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
 }
 
 private extension AppDelegate {
-    /// Real Liquid Glass for the pane's edge, where it bends the window behind (macOS 26 and later). PanelRoot cuts out
-    /// the middle, which would otherwise blur the view.
-    static func rim() -> NSView? {
-        guard #available(macOS 26.0, *) else { return nil }
-        let g = NSGlassEffectView()
-        g.style = .clear
-        g.cornerRadius = PanelGlow.cornerRadius
-        return g
-    }
-
     /// Never shown (the app has no menu bar of its own), but it is what makes Paste, Copy and Select All work
     /// in the panel's text field.
     static func editMenu() -> NSMenu {
@@ -218,63 +275,146 @@ private extension AppDelegate {
         main.addItem(item)
         return main
     }
+
+    #if DEBUG
+    /// End-to-end live verification of ResetPhrase parsing, manual resets store, Use/decrement,
+    /// and CompanionExport outbox JSON contract on an isolated fixture cache.
+    func runFixtureResetVerification() {
+        func fail(_ msg: String) -> Never {
+            FileHandle.standardError.write(Data("FAIL: \(msg)\n".utf8))
+            exit(1)
+        }
+        guard case .success(let p1) = ResetPhrase.parse("2 resets, tomorrow at 5pm"), p1.count == 2, !p1.assumedEndOfDay else {
+            fail("ResetPhrase failed to parse '2 resets, tomorrow at 5pm'")
+        }
+        guard case .success(let p2) = ResetPhrase.parse("tomorrow"), p2.count == 1, p2.assumedEndOfDay else {
+            fail("ResetPhrase failed to parse 'tomorrow' end-of-day")
+        }
+        guard case .failure(.alreadyPassed) = ResetPhrase.parse("yesterday at 5pm") else {
+            fail("ResetPhrase failed to reject past phrase")
+        }
+        let reset = BankedReset(provider: Vendor.claude.name, count: p1.count, date: p1.date, includesTime: true, timeZone: .current)
+        store.addReset(reset)
+        guard let added = store.bankedResets.first(where: { $0.provider == Vendor.claude.name && $0.count == 2 }) else {
+            fail("store.bankedResets missing Claude x2 after addReset")
+        }
+        func readClaudeBankedCount() -> Int? {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: CompanionExport.outboxPath)),
+                  let env = try? QuotaCodec.decode(data),
+                  let claude = env.providers.first(where: { $0.id == .claude }) else { return nil }
+            return claude.bankedResets?.count ?? 0
+        }
+        guard readClaudeBankedCount() == 2 else {
+            fail("outbox.v1.json claude.bankedResets count was \(String(describing: readClaudeBankedCount())), expected 2")
+        }
+        store.useReset(added.id)
+        guard store.manualResets.first(where: { $0.id == added.id })?.count == 1 else {
+            fail("useReset did not decrement count from 2 to 1")
+        }
+        guard readClaudeBankedCount() == 1 else {
+            fail("outbox.v1.json claude.bankedResets count was \(String(describing: readClaudeBankedCount())), expected 1")
+        }
+        store.useReset(added.id)
+        guard store.manualResets.isEmpty else {
+            fail("second useReset did not remove final reset")
+        }
+        guard readClaudeBankedCount() == 0 else {
+            fail("outbox.v1.json claude.bankedResets count was \(String(describing: readClaudeBankedCount())), expected 0")
+        }
+        print("PASS: live-resets-and-outbox (parsed 2-reset + end-of-day, synced 2->1->0 via QuotaEnvelope v1)")
+        exit(0)
+    }
+    #endif
 }
 
 /// A borderless panel refuses the keyboard by default; the reset form needs it.
-private final class GlowPanel: NSPanel {
+private final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// The panel with its shadow underneath and the glowing border on top, inset so the halo has room.
-private final class PanelRoot: NSView {
-    private let shade = NSView()
-    private let rim = NSView()
-    private static let bevel: CGFloat = 11
+/// Hosts the SwiftUI panel inside a single unified native Liquid Glass view (macOS 26+) or popover
+/// NSVisualEffectView (macOS 14–15), switching cleanly to a pure clipped container in Solid mode.
+private final class PanelContainerView: NSView {
+    private let content: NSView
+    private var glassBacking: NSView?
+    private var isSolid: Bool
 
-    init(content: NSView, rim glass: NSView?, glow: NSView) {
+    init(content: NSView, solid: Bool) {
+        self.content = content
+        self.isSolid = solid
         super.init(frame: .zero)
-        rim.wantsLayer = true
-        if let glass {
-            glass.autoresizingMask = [.width, .height]
-            rim.addSubview(glass)
+        wantsLayer = true
+        layer?.cornerRadius = PanelSurface.cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+
+        if #available(macOS 26.0, *) {
+            let g = NSGlassEffectView()
+            g.style = .regular
+            g.cornerRadius = PanelSurface.cornerRadius
+            g.translatesAutoresizingMaskIntoConstraints = false
+            glassBacking = g
+        } else {
+            let fx = NSVisualEffectView()
+            fx.material = .popover
+            fx.blendingMode = .behindWindow
+            fx.state = .active
+            fx.wantsLayer = true
+            fx.layer?.cornerRadius = PanelSurface.cornerRadius
+            fx.layer?.cornerCurve = .continuous
+            fx.layer?.masksToBounds = true
+            fx.translatesAutoresizingMaskIntoConstraints = false
+            glassBacking = fx
         }
-        shade.wantsLayer = true
-        shade.layer?.shadowColor = NSColor.black.cgColor
-        shade.layer?.shadowOpacity = 0.3
-        shade.layer?.shadowRadius = 10
-        shade.layer?.shadowOffset = CGSize(width: 0, height: -3)
-        for (v, inset) in [(shade, PanelGlow.margin), (rim, PanelGlow.margin), (content, PanelGlow.margin), (glow, 0)] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(v)
-            NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
-                                         v.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
-                                         v.topAnchor.constraint(equalTo: topAnchor, constant: inset),
-                                         v.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -inset)])
+
+        if let glass = glassBacking {
+            addSubview(glass)
+            Self.pin(glass, to: self)
         }
+        content.translatesAutoresizingMaskIntoConstraints = false
+        attachContent(solid: solid)
     }
+
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override func layout() {
-        super.layout()
-        let panel = CGPath(roundedRect: shade.bounds, cornerWidth: PanelGlow.cornerRadius, cornerHeight: PanelGlow.cornerRadius, transform: nil)
-        shade.layer?.shadowPath = panel
-        // Only outside the panel: a shadow under clear glass turns it grey.
-        let outside = CGMutablePath()
-        outside.addRect(shade.bounds.insetBy(dx: -PanelGlow.margin, dy: -PanelGlow.margin))
-        outside.addPath(panel)
-        let mask = CAShapeLayer()
-        mask.path = outside
-        mask.fillRule = .evenOdd
-        shade.layer?.mask = mask
+    func setSolid(_ solid: Bool) {
+        guard solid != isSolid else { return }
+        isSolid = solid
+        attachContent(solid: solid)
+    }
 
-        let band = CGMutablePath()
-        band.addPath(panel)
-        let inner = PanelGlow.cornerRadius - Self.bevel / 2
-        band.addPath(CGPath(roundedRect: rim.bounds.insetBy(dx: Self.bevel, dy: Self.bevel), cornerWidth: inner, cornerHeight: inner, transform: nil))
-        let cut = CAShapeLayer()
-        cut.path = band
-        cut.fillRule = .evenOdd
-        rim.layer?.mask = cut
+    private func attachContent(solid: Bool) {
+        if #available(macOS 26.0, *), let g = glassBacking as? NSGlassEffectView {
+            g.isHidden = solid
+            if solid {
+                if g.contentView === content { g.contentView = nil }
+                if content.superview !== self {
+                    addSubview(content)
+                    Self.pin(content, to: self)
+                }
+            } else {
+                if content.superview === self { content.removeFromSuperview() }
+                if g.contentView !== content {
+                    g.contentView = content
+                }
+            }
+        } else {
+            glassBacking?.isHidden = solid
+            if content.superview !== self {
+                addSubview(content)
+                Self.pin(content, to: self)
+            }
+        }
+    }
+
+    private static func pin(_ child: NSView, to parent: NSView) {
+        NSLayoutConstraint.activate([
+            child.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+            child.topAnchor.constraint(equalTo: parent.topAnchor),
+            child.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+        ])
     }
 }
 

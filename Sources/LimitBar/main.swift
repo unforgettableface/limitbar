@@ -249,16 +249,18 @@ if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {
     usage.refresh()
     while usage.summary == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
     ui.solid = args.contains("solid")
+    ui.edgeGlow = args.contains("edge-glow")
+    ui.visible = true
     if args.contains("adding") { ui.addingReset = .claude }
-    let time = args.firstIndex(of: "--glow-time").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil } ?? 0
     let view = PanelView(store: Store(live: false), usage: usage, ui: ui, onQuit: {})
         .background(PanelBackdrop(ui: ui))
-        .background(Color(red: 0.2, green: 0.24, blue: 0.3))     // stands in for the glass, which needs a window
-        .clipShape(RoundedRectangle(cornerRadius: PanelGlow.cornerRadius, style: .continuous))
-        .padding(PanelGlow.margin)
-        .overlay(GlowRing(time: time))
-        .background(Color(white: 0.3))
-        .environment(\.colorScheme, .dark)
+        .background(Color(red: 0.16, green: 0.19, blue: 0.25))     // stands in for the glass, which needs a window
+        .overlay(PanelRim(ui: ui))
+        .overlay(OptionalEdgeGlow(ui: ui))
+        .clipShape(RoundedRectangle(cornerRadius: PanelSurface.cornerRadius, style: .continuous))
+        .padding(16)
+        .background(Color(white: 0.22))
+        .environment(\.colorScheme, args.contains("light") ? .light : .dark)
     MainActor.assumeIsolated {
         let r = ImageRenderer(content: view)
         r.scale = 2

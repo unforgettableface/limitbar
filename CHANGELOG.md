@@ -1,5 +1,19 @@
 # Changelog
 
+## Roomies V17
+
+- **Mac: unified native Liquid Glass panel.** Replaced the cut-out glass bevel, animated glare sweep, radial card
+  blooms, and per-card blur views with a single full-pane `NSGlassEffectView` (macOS 26+, `NSVisualEffectView`
+  fallback on macOS 14–15), native window shadow, razor-thin specular edge, and concentric `20 pt` / `10 pt` / `7 pt`
+  corner geometry. Typography and quota numbers stay sharp and legible in light and dark over plain and busy
+  backgrounds.
+- **Mac: Edge glow is optional and off by default.** Separate from the `Glass` / `Solid` setting under Providers →
+  "Panel look". When opted in, it renders a fine, low-opacity pearlescent rim with no blur passes, honors Reduce
+  Motion live (static rim, `0.0%` animation CPU), and never runs when the panel is closed.
+- **Mac: clean Solid fallback.** Opaque high-contrast surface in light and dark mode (and automatically under Reduce
+  Transparency), with no halo bleed. Typed-in banked resets, preview, use/remove actions, and the iPhone `bankedResets`
+  sync contract are preserved unchanged.
+
 ## Roomies V16
 
 - **Mac: add a banked reset in plain words.** Claude does not share its resets, so the Claude card has "+ Reset" and

@@ -108,7 +108,7 @@ struct TrayView: View {
     }
 }
 
-// MARK: - Panel: 328 pt glass, Limits | Usage, one section per vendor, bars in brand colours
+// MARK: - Panel: 336 pt unified glass or solid, Limits | Usage | Providers
 
 /// Which page and range the panel shows; remembered across launches.
 final class PanelState: ObservableObject {
@@ -123,16 +123,15 @@ final class PanelState: ObservableObject {
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
     @Published var scrolls = false
-    /// "Solid" look: a nearly opaque panel, easier to read than glass.
+    /// "Solid" look: opaque panel fallback for maximum contrast.
     @Published var solid = UserDefaults.standard.bool(forKey: "panelSolid") {
         didSet { UserDefaults.standard.set(solid, forKey: "panelSolid") }
     }
-    /// The border and the light in the glass move. Follows Reduce Motion until chosen here.
-    @Published var glowMoves = UserDefaults.standard.object(forKey: "panelGlowMoves") as? Bool
-        ?? !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-        didSet { UserDefaults.standard.set(glowMoves, forKey: "panelGlowMoves") }
+    /// Optional fine low-opacity rim glow; off by default and separate from Glass/Solid.
+    @Published var edgeGlow = UserDefaults.standard.bool(forKey: "panelEdgeGlow") {
+        didSet { UserDefaults.standard.set(edgeGlow, forKey: "panelEdgeGlow") }
     }
-    /// The panel is on screen (the border only moves then).
+    /// The panel is on screen (periodic countdown updates and optional rim drift only run while open).
     @Published var visible = false
     /// The provider a banked reset is being typed in for; nil = the form is closed.
     @Published var addingReset: Vendor?
@@ -152,41 +151,52 @@ struct PanelView: View {
     @State private var login = SMAppService.mainApp.status == .enabled
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { _ in
-            VStack(spacing: 0) {
-                Segmented(items: [(PanelState.Page.limits, "Limits", "gauge.medium"),
-                                  (PanelState.Page.usage, "Usage", "chart.bar.fill"),
-                                  (PanelState.Page.providers, "Providers", "switch.2")],
-                          selection: $ui.page, height: 24, font: 12)
-                    .glassCard(radius: 15)
-                    .padding(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
-                // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
-                // for it (many models on Usage).
-                if ui.scrolls {
-                    ScrollView(.vertical) { middle }.frame(height: max(120, ui.maxHeight - 80))
-                } else {
-                    middle
-                }
-                footer
-                    .glassCard(radius: 15)
-                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
+        Group {
+            if ui.visible {
+                TimelineView(.periodic(from: .now, by: 30)) { _ in panelContent }
+            } else {
+                panelContent
             }
-            .frame(width: 344)
         }
         .environment(\.solidPanel, ui.solid)
         .foregroundStyle(Ink.main, Ink.detail, Ink.faint)
         .tint(Ink.accent)
     }
 
+    private var panelContent: some View {
+        VStack(spacing: 0) {
+            Segmented(items: [(PanelState.Page.limits, "Limits", "gauge.medium"),
+                              (PanelState.Page.usage, "Usage", "chart.bar.fill"),
+                              (PanelState.Page.providers, "Providers", "switch.2")],
+                      selection: $ui.page, height: 24, font: 12)
+                .padding(EdgeInsets(top: PanelSurface.outerPadding, leading: PanelSurface.outerPadding,
+                                    bottom: 8, trailing: PanelSurface.outerPadding))
+            // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
+            // for it (many models on Usage).
+            if ui.scrolls {
+                ScrollView(.vertical) { middle }.frame(height: max(120, ui.maxHeight - 84))
+            } else {
+                middle
+            }
+            Hairline()
+                .padding(.horizontal, PanelSurface.outerPadding)
+                .padding(.top, 8)
+            footer
+                .padding(EdgeInsets(top: 6, leading: PanelSurface.outerPadding,
+                                    bottom: 9, trailing: PanelSurface.outerPadding))
+        }
+        .frame(width: PanelSurface.width)
+    }
+
     private var middle: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: PanelSurface.cardSpacing) {
             switch ui.page {
             case .usage: UsagePage(store: store, usage: usage, ui: ui)
             case .providers: ProvidersPage(store: store, ui: ui)
             case .limits: limits
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, PanelSurface.outerPadding)
     }
 
     private var limitsVendors: [Vendor] {
@@ -229,7 +239,7 @@ struct PanelView: View {
         if let v = ui.addingReset {
             AddResetForm(vendors: canAdd.isEmpty ? cards : canAdd, vendor: v,
                          add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
-                .glassCard()
+                .panelCard()
         }
         let rows = BankedReset.interleave(ui.sort.apply(to: cards, now: now, quota: limitsQuota), banked: store.bankedResets,
                                           sort: ui.sort, now: now, quota: limitsQuota)
@@ -239,7 +249,7 @@ struct PanelView: View {
                 BankedRow(reset: b, now: now,
                           use: typed.contains(b.id) ? { store.useReset(b.id) } : nil,
                           remove: { store.removeReset(b.id) })
-                    .glassCard(radius: 11)
+                    .panelCard()
             case .card(let v):
                 VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
                               signIn: {
@@ -247,16 +257,16 @@ struct PanelView: View {
                                   SignInWindow.show(target) { store.refreshOne(target) }
                               },
                               addReset: v == .claude && ui.addingReset == nil ? { ui.addingReset = v } : nil)
-                    .glassCard(bloom: Ink.bloom(v))
+                    .panelCard()
             }
         }
         if ui.addingReset == nil, let first = canAdd.first {
             AddResetButton { ui.addingReset = canAdd.contains(.claude) ? .claude : first }
-                .glassCard(radius: 11)
+                .panelCard()
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
-            MissingRow(vendors: missing).glassCard()
+            MissingRow(vendors: missing).panelCard()
         }
     }
 
@@ -297,7 +307,6 @@ struct PanelView: View {
             FooterButton(title: "Quit", action: onQuit)
                 .layoutPriority(2)
         }
-        .padding(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
     }
 
     private func sortMenu(compact: Bool) -> some View {
@@ -314,6 +323,8 @@ struct PanelView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .foregroundStyle(Ink.main)
+        .tint(Ink.main)
         .fixedSize()
         .help("Sort: \(ui.sort.title)")
         .accessibilityLabel("Sort")
@@ -321,36 +332,56 @@ struct PanelView: View {
     }
 }
 
-/// A small segmented control drawn like the macOS one, so it sits right on the popover glass.
+/// A small segmented control drawn cleanly on the unified glass or solid surface with concentric radii.
 private struct Segmented<T: Hashable>: View {
     let items: [(T, String, String?)]
     @Binding var selection: T
     let height: CGFloat
     let font: CGFloat
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let dark = scheme == .dark
+        let trackRadius: CGFloat = height >= 22 ? PanelSurface.cardRadius : 7
+        let pillRadius: CGFloat = max(4, trackRadius - 3)
         HStack(spacing: 2) {
             ForEach(items, id: \.0) { value, title, symbol in
                 let on = value == selection
                 Button { selection = value } label: {
                     HStack(spacing: 4) {
                         if let s = symbol { Image(systemName: s).font(.system(size: font - 2, weight: .semibold)) }
-                        Text(title).font(.system(size: font, weight: .medium))
+                        Text(title).font(.system(size: font, weight: on ? .semibold : .medium))
                     }
-                    .foregroundStyle(on ? Ink.accent : Ink.detail)
+                    .foregroundStyle(on ? Ink.main : Ink.detail)
                     .frame(maxWidth: symbol == nil ? nil : .infinity)
                     .padding(.horizontal, symbol == nil ? 8 : 0)
                     .frame(height: height)
-                    .background(RoundedRectangle(cornerRadius: height / 2, style: .continuous)
-                        .fill(Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.2) : NSColor(white: 1, alpha: 0.85) }).opacity(on ? 1 : 0))
-                        .shadow(color: .black.opacity(on ? 0.14 : 0), radius: 2, y: 1))
+                    .background(
+                        RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
+                            .fill(dark ? Color.white.opacity(on ? 0.16 : 0) : Color.white.opacity(on ? 0.92 : 0))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
+                                    .strokeBorder(
+                                        dark ? Color.white.opacity(on ? 0.14 : 0) : Color.black.opacity(on ? 0.06 : 0),
+                                        lineWidth: 0.5
+                                    )
+                            )
+                            .shadow(color: Color.black.opacity(on ? (dark ? 0.18 : 0.08) : 0), radius: 1.5, y: 0.5)
+                    )
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.05)))
+        .background(
+            RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+                .fill(dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+                        .strokeBorder(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05), lineWidth: 0.5)
+                )
+        )
     }
 }
 
@@ -364,7 +395,7 @@ private struct UsagePage: View {
     var body: some View {
         let window = UsageDays.window(), days = window.map(\.key)
         let shown = ui.range == .week ? days : [days.last!]
-        VStack(spacing: 8) {
+        VStack(spacing: PanelSurface.cardSpacing) {
             HStack {
                 Text(usage.summary == nil && usage.reading ? "Reading logs…" : rangeText(window))
                     .font(.system(size: 11)).foregroundStyle(Ink.detail)
@@ -373,15 +404,15 @@ private struct UsagePage: View {
                           selection: $ui.range, height: 18, font: 11)
             }
             .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 6))
-            .glassCard(radius: 15)
+            .panelCard()
             ForEach(store.installed.filter { $0.kind == .cli }, id: \.self) { v in
                 UsageSection(vendor: v, plan: store.snaps[v]?.plan ?? "", usage: usage.summary?.vendors[v],
                              window: window, shown: shown, week: ui.range == .week, reading: usage.reading)
-                    .glassCard(bloom: Ink.bloom(v))
+                    .panelCard()
             }
             if store.installed.isEmpty {
                 Text("No AI coding CLI installed").font(.system(size: 12)).foregroundStyle(Ink.detail)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).glassCard()
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).panelCard()
             }
         }
     }
@@ -683,6 +714,18 @@ private struct AddResetForm: View {
     @State private var text = ""
     @FocusState private var focused: Bool
 
+    init(vendors: [Vendor], vendor: Vendor, add: @escaping (BankedReset) -> Void, cancel: @escaping () -> Void) {
+        self.vendors = vendors
+        self._vendor = State(initialValue: vendor)
+        self.add = add
+        self.cancel = cancel
+        #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--fixture-reset-phrase"), i + 1 < CommandLine.arguments.count {
+            self._text = State(initialValue: CommandLine.arguments[i + 1])
+        }
+        #endif
+    }
+
     private var reading: Result<ResetPhrase, ResetPhrase.Failure> { ResetPhrase.parse(text) }
 
     var body: some View {
@@ -907,10 +950,11 @@ private struct MeterRow: View {
                 Spacer()
             }
             Text(due || window.used == nil ? "—" : percentText(window.used) + "%")
-                .font(.system(size: style == .primary ? 17 : style == .quiet ? 13 : 15, weight: style == .primary ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(hot ? Ink.hot : due ? Ink.detail : Ink.vendor(vendor))
+                .font(.system(size: style == .primary ? 14 : style == .quiet ? 12 : 13,
+                              weight: style == .primary ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(hot ? Ink.hot : due ? Ink.detail : Ink.main)
                 .lineLimit(1).fixedSize()
-                .frame(width: 52, alignment: .trailing)
+                .frame(width: 44, alignment: .trailing)
         }
     }
 
@@ -990,14 +1034,14 @@ private struct ProvidersPage: View {
     @State private var tick = 0          // redraw after a toggle (settings live in UserDefaults)
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: PanelSurface.cardSpacing) {
             VStack(spacing: 0) {
                 ForEach(Vendor.allCases, id: \.self) { v in
                     if v != Vendor.allCases.first { Hairline().padding(.leading, 36) }
                     row(v)
                 }
             }
-            .glassCard()
+            .panelCard()
             VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("In the menu bar").font(.system(size: 12, weight: .medium))
@@ -1013,11 +1057,12 @@ private struct ProvidersPage: View {
             HStack(spacing: 10) {
                 Text("Panel look").font(.system(size: 12, weight: .medium))
                 Spacer(minLength: 4)
-                Toggle("Moving glow", isOn: $ui.glowMoves)
+                Toggle("Edge glow", isOn: $ui.edgeGlow)
                     .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10))
+                    .help("Optional fine, low-opacity rim tint around the panel edge")
                 Segmented(items: [(false, "Glass", nil), (true, "Solid", nil)], selection: $ui.solid, height: 18, font: 11)
                     .fixedSize()
-                    .help("Solid is more opaque and easier to read")
+                    .help("Solid is opaque for maximum contrast")
             }
             .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
             Hairline()
@@ -1030,7 +1075,7 @@ private struct ProvidersPage: View {
             }
             .padding(EdgeInsets(top: 0, leading: 12, bottom: 6, trailing: 8))
             }
-            .glassCard()
+            .panelCard()
         }
         .id(tick)
     }

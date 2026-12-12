@@ -255,6 +255,15 @@ enum Fetch {
 enum Paths {
     /// ~/Library/Caches/limitbar — 0700; everything limitbar writes lives here.
     static let cache: String = {
+        #if DEBUG
+        if let i = CommandLine.arguments.firstIndex(of: "--fixture-cache"), i + 1 < CommandLine.arguments.count {
+            let d = CommandLine.arguments[i + 1]
+            try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true,
+                                                     attributes: [.posixPermissions: 0o700])
+            chmod(d, 0o700)
+            return d
+        }
+        #endif
         let d = "\(CLI.home)/Library/Caches/limitbar"
         try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
