@@ -4,7 +4,8 @@ final class BankedResetUITests: XCTestCase {
     func testManualBankedResetAppearsAndPersists() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-RoomiesOfflineUITest"]
-        let providerName = "Test " + UUID().uuidString.prefix(6)
+        // BankedResetUpkeep prunes the legacy "Test " prefix on every save.
+        let providerName = "Demo " + UUID().uuidString.prefix(6)
         app.launch()
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 20))
