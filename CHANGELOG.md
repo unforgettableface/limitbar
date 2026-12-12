@@ -1,5 +1,19 @@
 # Changelog
 
+## Roomies V16
+
+- **Mac: add a banked reset in plain words.** Claude does not share its resets, so the Claude card has "+ Reset" and
+  the list ends with "Add a banked reset". Type "Dec 15 at 11:59 PM", "tomorrow at 5pm", "in 3 days" or "2 resets,
+  Tuesday 3pm"; the panel shows the date it understood before you add it. No time typed means 11:59 PM that day.
+  Typed-in resets count down like the Codex ones, can be marked used, and go to the iPhone with the next sync.
+- **Mac: the panel is a pane of glass.** The window behind stays visible and in focus between the cards, and bends in a
+  bevelled edge (Liquid Glass, macOS 26 and later). Bright highlights sit on the rim, spectral light travels along it
+  and a soft shine crosses the pane. Each provider is a frosted card with its colour glowing softly through it.
+- **Mac: cleaner type.** SF Pro in slate and white instead of black and grey, blue for things to press, and each
+  provider's numbers in its own colour.
+- **Providers page, "Panel look".** "Solid" is nearly opaque, for readability. "Moving glow" turns the motion on or
+  off; it starts off when Reduce Motion is on. Nothing animates while the panel is closed.
+
 ## Roomies V14
 
 - **Codex banked resets fill in by themselves.** The Mac already read their expiry dates from the Codex CLI; it now

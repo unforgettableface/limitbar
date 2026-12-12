@@ -102,7 +102,8 @@ enum CompanionExport {
     /// from a silent one. Cheap: a few KB, only on the main thread's existing save points and the 30 s timer.
     static func publish(_ snaps: [Vendor: Snapshot], now: Date = Date(), policy: FreshnessPolicy = .standard) {
         guard enabled else { return }
-        let e = envelope(snaps, source: source, now: now)
+        var e = envelope(snaps, source: source, now: now)
+        e.providers = ManualResets.adding(ManualResets.load(now: now), to: e.providers)
         if let last = lastWritten, last.sameContent(as: e), now.timeIntervalSince(last.generatedAt) < policy.heartbeat { return }
         guard let data = try? QuotaCodec.encode(e) else { return }
         Paths.write(data, to: outboxPath)

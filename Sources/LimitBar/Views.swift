@@ -123,6 +123,19 @@ final class PanelState: ObservableObject {
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
     @Published var scrolls = false
+    /// "Solid" look: a nearly opaque panel, easier to read than glass.
+    @Published var solid = UserDefaults.standard.bool(forKey: "panelSolid") {
+        didSet { UserDefaults.standard.set(solid, forKey: "panelSolid") }
+    }
+    /// The border and the light in the glass move. Follows Reduce Motion until chosen here.
+    @Published var glowMoves = UserDefaults.standard.object(forKey: "panelGlowMoves") as? Bool
+        ?? !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        didSet { UserDefaults.standard.set(glowMoves, forKey: "panelGlowMoves") }
+    }
+    /// The panel is on screen (the border only moves then).
+    @Published var visible = false
+    /// The provider a banked reset is being typed in for; nil = the form is closed.
+    @Published var addingReset: Vendor?
 
     init() {
         page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
@@ -144,8 +157,9 @@ struct PanelView: View {
                 Segmented(items: [(PanelState.Page.limits, "Limits", "gauge.medium"),
                                   (PanelState.Page.usage, "Usage", "chart.bar.fill"),
                                   (PanelState.Page.providers, "Providers", "switch.2")],
-                          selection: $ui.page, height: 22, font: 12)
-                    .padding(EdgeInsets(top: 8, leading: 10, bottom: ui.page == .usage ? 0 : 8, trailing: 10))
+                          selection: $ui.page, height: 24, font: 12)
+                    .glassCard(radius: 15)
+                    .padding(EdgeInsets(top: 12, leading: 12, bottom: 8, trailing: 12))
                 // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
                 // for it (many models on Usage).
                 if ui.scrolls {
@@ -153,21 +167,26 @@ struct PanelView: View {
                 } else {
                     middle
                 }
-                Hairline()
                 footer
+                    .glassCard(radius: 15)
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 12, trailing: 12))
             }
-            .frame(width: 328)
+            .frame(width: 344)
         }
+        .environment(\.solidPanel, ui.solid)
+        .foregroundStyle(Ink.main, Ink.detail, Ink.faint)
+        .tint(Ink.accent)
     }
 
     private var middle: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             switch ui.page {
             case .usage: UsagePage(store: store, usage: usage, ui: ui)
-            case .providers: ProvidersPage(store: store)
+            case .providers: ProvidersPage(store: store, ui: ui)
             case .limits: limits
             }
         }
+        .padding(.horizontal, 12)
     }
 
     private var limitsVendors: [Vendor] {
@@ -203,28 +222,41 @@ struct PanelView: View {
     }
 
     @ViewBuilder private var limits: some View {
-        Hairline()
         let cards = limitsVendors
         let now = Date()
+        let typed = Set(store.manualResets.map(\.id))
+        let canAdd = cards.filter { store.snaps[$0]?.resetCredits == nil }       // the others report their own
+        if let v = ui.addingReset {
+            AddResetForm(vendors: canAdd.isEmpty ? cards : canAdd, vendor: v,
+                         add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
+                .glassCard()
+        }
         let rows = BankedReset.interleave(ui.sort.apply(to: cards, now: now, quota: limitsQuota), banked: store.bankedResets,
                                           sort: ui.sort, now: now, quota: limitsQuota)
-        ForEach(Array(rows.enumerated()), id: \.element.rowID) { i, row in
-            if i > 0 { Hairline() }
+        ForEach(rows, id: \.rowID) { row in
             switch row {
             case .banked(let b):
-                BankedRow(reset: b, now: now)
+                BankedRow(reset: b, now: now,
+                          use: typed.contains(b.id) ? { store.useReset(b.id) } : nil,
+                          remove: { store.removeReset(b.id) })
+                    .glassCard(radius: 11)
             case .card(let v):
                 VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
                               signIn: {
                                   let target: Vendor = v == .claude ? .duet : v
                                   SignInWindow.show(target) { store.refreshOne(target) }
-                              })
+                              },
+                              addReset: v == .claude && ui.addingReset == nil ? { ui.addingReset = v } : nil)
+                    .glassCard(bloom: Ink.bloom(v))
             }
+        }
+        if ui.addingReset == nil, let first = canAdd.first {
+            AddResetButton { ui.addingReset = canAdd.contains(.claude) ? .claude : first }
+                .glassCard(radius: 11)
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
-            if !cards.isEmpty { Hairline() }
-            MissingRow(vendors: missing)
+            MissingRow(vendors: missing).glassCard()
         }
     }
 
@@ -265,7 +297,7 @@ struct PanelView: View {
             FooterButton(title: "Quit", action: onQuit)
                 .layoutPriority(2)
         }
-        .padding(EdgeInsets(top: 6, leading: 8, bottom: 8, trailing: 8))
+        .padding(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
     }
 
     private func sortMenu(compact: Bool) -> some View {
@@ -305,20 +337,20 @@ private struct Segmented<T: Hashable>: View {
                         if let s = symbol { Image(systemName: s).font(.system(size: font - 2, weight: .semibold)) }
                         Text(title).font(.system(size: font, weight: .medium))
                     }
-                    .foregroundStyle(on ? Color.primary : Color.secondary)
+                    .foregroundStyle(on ? Ink.accent : Ink.detail)
                     .frame(maxWidth: symbol == nil ? nil : .infinity)
                     .padding(.horizontal, symbol == nil ? 8 : 0)
                     .frame(height: height)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(on ? 0.14 : 0))
-                        .shadow(color: .black.opacity(on ? 0.3 : 0), radius: 0.5, y: 0.5))
+                    .background(RoundedRectangle(cornerRadius: height / 2, style: .continuous)
+                        .fill(Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.2) : NSColor(white: 1, alpha: 0.85) }).opacity(on ? 1 : 0))
+                        .shadow(color: .black.opacity(on ? 0.14 : 0), radius: 2, y: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.05)))
     }
 }
 
@@ -332,24 +364,24 @@ private struct UsagePage: View {
     var body: some View {
         let window = UsageDays.window(), days = window.map(\.key)
         let shown = ui.range == .week ? days : [days.last!]
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             HStack {
                 Text(usage.summary == nil && usage.reading ? "Reading logs…" : rangeText(window))
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .font(.system(size: 11)).foregroundStyle(Ink.detail)
                 Spacer()
                 Segmented(items: [(PanelState.Range.today, "Today", nil), (PanelState.Range.week, "7 days", nil)],
                           selection: $ui.range, height: 18, font: 11)
             }
-            .padding(EdgeInsets(top: 7, leading: 12, bottom: 5, trailing: 12))
+            .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 6))
+            .glassCard(radius: 15)
             ForEach(store.installed.filter { $0.kind == .cli }, id: \.self) { v in
-                Hairline()
                 UsageSection(vendor: v, plan: store.snaps[v]?.plan ?? "", usage: usage.summary?.vendors[v],
                              window: window, shown: shown, week: ui.range == .week, reading: usage.reading)
+                    .glassCard(bloom: Ink.bloom(v))
             }
             if store.installed.isEmpty {
-                Hairline()
-                Text("No AI coding CLI installed").font(.system(size: 12)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                Text("No AI coding CLI installed").font(.system(size: 12)).foregroundStyle(Ink.detail)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(12).glassCard()
             }
         }
     }
@@ -380,24 +412,24 @@ private struct UsageSection: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(vendor.name).font(.system(size: 13, weight: .semibold)).tracking(-0.2)
                     Text(vendor.product)
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 11)).foregroundStyle(Ink.detail)
                 }
                 Spacer(minLength: 8)
                 if usage?.reported == false {
-                    Text("—").font(.system(size: 16, weight: .semibold)).foregroundStyle(.tertiary)
+                    Text("—").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.faint)
                 } else if let u = usage {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(compactTokens(total.tokens)).font(.system(size: 16, weight: .semibold).monospacedDigit())
                             .tracking(-0.4)
                         Text("\(total.calls.formatted()) call\(total.calls == 1 ? "" : "s")")
-                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(Ink.detail)
                     }
                     .opacity(u.buckets.isEmpty && reading ? 0.5 : 1)
                 }
             }
             if usage?.reported == false {
                 Text("Tokens not reported by \(vendor.cli) — it keeps no readable usage log")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 7)
+                    .font(.system(size: 11)).foregroundStyle(Ink.detail).padding(.top, 7)
                     .fixedSize(horizontal: false, vertical: true)
             } else if usage != nil {
                 if week { DayBars(values: window.map { usage!.tokens(on: $0.key) }, days: window, vendor: vendor).padding(.top, 8) }
@@ -407,14 +439,14 @@ private struct UsageSection: View {
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 6)
                         Text(compactTokens(m.total.tokens)).font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        Text(m.total.calls.formatted()).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
+                        Text(m.total.calls.formatted()).font(.system(size: 11).monospacedDigit()).foregroundStyle(Ink.detail)
                             .frame(width: 52, alignment: .trailing)
                     }
                     .padding(.top, 5)
                 }
                 if models.isEmpty {
                     Text(week ? "Not used in the last 7 days" : "Not used today")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, week ? 5 : 7)
+                        .font(.system(size: 11)).foregroundStyle(Ink.detail).padding(.top, week ? 5 : 7)
                 }
             }
         }
@@ -451,7 +483,7 @@ private struct DayBars: View {
                 ForEach(Array(days.enumerated()), id: \.offset) { i, d in
                     Text(i == days.count - 1 ? "today" : weekday(d.date))
                         .font(.system(size: 8))
-                        .foregroundStyle(i == days.count - 1 ? Color.primary.opacity(0.8) : Color.secondary)
+                        .foregroundStyle(i == days.count - 1 ? Color.primary.opacity(0.8) : Ink.detail)
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -620,17 +652,100 @@ private extension BankedReset {
     }
 }
 
+private struct TightLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }
+    }
+}
+
+private struct AddResetButton: View {
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Label("Add a banked reset", systemImage: "plus.circle").labelStyle(TightLabel())
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent.opacity(hover ? 0.75 : 1))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+/// Type when a banked reset expires in plain words; the line below shows how it was understood before it is added.
+private struct AddResetForm: View {
+    let vendors: [Vendor]
+    @State var vendor: Vendor
+    let add: (BankedReset) -> Void
+    let cancel: () -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var reading: Result<ResetPhrase, ResetPhrase.Failure> { ResetPhrase.parse(text) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(vendors, id: \.self) { v in Button(v.name) { vendor = v } }
+                } label: {
+                    Text("\(vendor.name) reset expires").font(.system(size: 12, weight: .semibold))
+                }
+                .menuStyle(.borderlessButton).fixedSize()
+                Spacer(minLength: 4)
+                FooterButton(title: "Cancel", action: cancel)
+                FooterButton(title: "Add", action: submit).disabled((try? reading.get()) == nil)
+            }
+            TextField("Dec 15 at 11:59 PM, 2 resets", text: $text)
+                .textFieldStyle(.plain).font(.system(size: 13)).focused($focused)
+                .onSubmit(submit).onExitCommand(perform: cancel)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.09)))
+            Text(hint).font(.system(size: 11)).foregroundStyle(understood ? Ink.main : Ink.detail).lineLimit(1)
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
+        .onAppear { DispatchQueue.main.async { focused = true } }
+    }
+
+    private var understood: Bool { (try? reading.get()) != nil }
+
+    private var hint: String {
+        switch reading {
+        case .success(let p):
+            let f = DateFormatter()
+            f.setLocalizedDateFormatFromTemplate("EEEMMMd jmm")
+            return (p.count > 1 ? "\(p.count) resets · " : "") + f.string(from: p.date)
+                + (p.assumedEndOfDay ? " (no time typed, so end of day)" : "")
+        case .failure(.alreadyPassed): return "That time has already passed"
+        case .failure(.notUnderstood):
+            return text.isEmpty ? "Also works: tomorrow at 5pm, in 3 days, 2d 4h" : "Try a date and time, like Dec 15 at 5pm"
+        }
+    }
+
+    private func submit() {
+        guard let p = try? reading.get() else { return }
+        add(BankedReset(provider: vendor.name, count: p.count, date: p.date, includesTime: true, timeZone: .current))
+    }
+}
+
 /// A banked reset as its own thin line in the list, the same row as on the iPhone.
 private struct BankedRow: View {
     let reset: BankedReset
     let now: Date
+    /// Only for typed-in resets: a reported one goes away by itself once used.
+    var use: (() -> Void)? = nil
+    var remove: () -> Void = {}
+    @State private var hover = false
 
     var body: some View {
         let timing = reset.useTiming(at: now)
-        HStack(spacing: 6) {
-            Image(systemName: "clock.arrow.circlepath").font(.system(size: 10)).foregroundStyle(.secondary)
-            Text("\(reset.provider) · \(reset.count == 1 ? "reset" : "\(reset.count) resets")")
-                .font(.system(size: 12, weight: .medium)).lineLimit(1)
+        HStack(spacing: 5) {
+            Image(systemName: "clock.arrow.circlepath").font(.system(size: 10)).foregroundStyle(Ink.detail)
+            Text("\(reset.provider) \(reset.count == 1 ? "reset" : "×\(reset.count)")")
+                .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
+                .accessibilityLabel("\(reset.provider), \(reset.count == 1 ? "banked reset" : "\(reset.count) banked resets")")
             if timing != .later {
                 let urgent = timing == .runningOut
                 Text(urgent ? "Use now" : "Start using").font(.system(size: 10, weight: .semibold))
@@ -640,14 +755,30 @@ private struct BankedRow: View {
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
-                Text(Self.format.string(from: reset.date)).foregroundStyle(.secondary)
+                Text(Self.format.string(from: reset.date)).foregroundStyle(Ink.detail)
                 Text("\(reset.countdown(at: now) ?? "0 min") left")
-                    .foregroundStyle(timing == .runningOut ? Color.hot : Color.secondary)
+                    .foregroundStyle(timing == .runningOut ? Ink.hot : Ink.detail)
             }
             .font(.system(size: 10).monospacedDigit()).lineLimit(1).fixedSize()
+            if let use, hover {
+                Button(action: use) {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 14)).foregroundStyle(Ink.detail)
+                }
+                .buttonStyle(.plain)
+                .help("I used this reset")
+            }
         }
         .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+        .contextMenu {
+            if let use {
+                Button("I used one", action: use)
+                Button("Remove", role: .destructive, action: remove)
+            }
+        }
         .accessibilityElement(children: .combine)
+        .accessibilityActions { if let use { Button("I used one", action: use); Button("Remove", action: remove) } }
     }
 
     private static let format: DateFormatter = {
@@ -662,19 +793,32 @@ private struct VendorSection: View {
     let snap: Snapshot?
     let busy: Bool
     var signIn: () -> Void = {}
+    /// Shown as a small button next to the name when this provider's resets have to be typed in.
+    var addReset: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
                 VendorMark(vendor: vendor).frame(width: 18, height: 18)
                 Text(vendor.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .tracking(-0.2)
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.main)
                     .lineLimit(1)
+                if let addReset {
+                    Button(action: addReset) {
+                        Label("Reset", systemImage: "plus").labelStyle(TightLabel())
+                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.accent)
+                            .padding(.horizontal, 7).padding(.vertical, 2.5)
+                            .background(Capsule().fill(Ink.accent.opacity(0.13)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add a banked \(vendor.name) reset")
+                    .accessibilityLabel("Add a banked \(vendor.name) reset")
+                }
                 Spacer(minLength: 8)
                 Text(ageText)
                     .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Ink.faint)
                     .lineLimit(1)
             }
             let windows = snap?.windows ?? []
@@ -700,16 +844,16 @@ private struct VendorSection: View {
                 }
                 .padding(.top, 6)
             } else if snap?.state == .signedOut {
-                Text("Signed out — \(vendor.loginHint)").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Signed out — \(vendor.loginHint)").font(.system(size: 12)).foregroundStyle(Ink.detail)
                     .textSelection(.enabled).padding(.top, 7)
             } else if windows.isEmpty {
-                Text(busy ? "Reading…" : "—").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 7)
+                Text(busy ? "Reading…" : "—").font(.system(size: 12)).foregroundStyle(Ink.detail).padding(.top, 7)
             }
             ForEach(snap?.notes ?? [], id: \.self) { n in
-                Text(n).font(.system(size: 11)).foregroundStyle(.tertiary).padding(.top, 6)
+                Text(n).font(.system(size: 11)).foregroundStyle(Ink.faint).padding(.top, 6)
             }
             if let e = snap?.error, snap?.state != .expired {
-                Text(e).font(.system(size: 11)).foregroundStyle(.secondary).padding(.top, 6)
+                Text(e).font(.system(size: 11)).foregroundStyle(Ink.detail).padding(.top, 6)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -730,9 +874,9 @@ private struct MissingRow: View {
     let vendors: [Vendor]
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Not installed").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Text("Not installed").font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.detail)
             Text(vendors.map { "\($0.name) (\($0.product))" }.joined(separator: " · "))
-                .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 11)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
@@ -751,9 +895,9 @@ private struct MeterRow: View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(window.label).lineLimit(1).truncationMode(.tail)
-                    .font(.system(size: style == .quiet ? 11 : 12, weight: style == .primary ? .semibold : .regular))
-                    .foregroundStyle(style == .quiet ? .secondary : .primary)
-                Text(resetText(due)).font(.system(size: 11)).foregroundStyle(due ? .secondary : .tertiary)
+                    .font(.system(size: 12, weight: style == .primary ? .medium : .regular))
+                    .foregroundStyle(style == .quiet ? Ink.detail : Ink.main)
+                Text(resetText(due)).font(.system(size: 11)).foregroundStyle(Ink.detail)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)    // the reset time is never cut off
             }
             .frame(width: 118, alignment: .leading)
@@ -763,10 +907,10 @@ private struct MeterRow: View {
                 Spacer()
             }
             Text(due || window.used == nil ? "—" : percentText(window.used) + "%")
-                .font(.system(size: style == .quiet ? 12 : 13,
-                              weight: hot ? .bold : style == .primary ? .semibold : .medium).monospacedDigit())
-                .foregroundStyle(hot ? Color.hot : (style == .quiet || due ? Color.secondary : Color.primary))
-                .frame(width: 40, alignment: .trailing)
+                .font(.system(size: style == .primary ? 17 : style == .quiet ? 13 : 15, weight: style == .primary ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(hot ? Ink.hot : due ? Ink.detail : Ink.vendor(vendor))
+                .lineLimit(1).fixedSize()
+                .frame(width: 52, alignment: .trailing)
         }
     }
 
@@ -794,7 +938,7 @@ private struct Track: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.16))
+                Capsule().fill(Color.primary.opacity(0.15))
                 fill.frame(width: max(fraction > 0 ? height : 0, g.size.width * min(1, max(0, fraction))))
             }
         }
@@ -807,7 +951,7 @@ private struct Track: View {
             switch vendor {
             case .claude, .duet: Capsule().fill(Color.claude)
             case .gemini: Capsule().fill(Color.geminiGradient)
-            default: Capsule().fill(Color.primary)
+            default: Capsule().fill(Ink.vendor(vendor))
             }
         }
     }
@@ -823,14 +967,14 @@ private struct ExtraRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(extra.label).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(extra.label).font(.system(size: 11)).foregroundStyle(Ink.detail).lineLimit(1)
                 Text([extra.value, extra.footnote].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 11)).foregroundStyle(Ink.detail).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             }
             .frame(width: extra.used == nil ? nil : 118, alignment: .leading)
             if let u = extra.used {
                 Track(fraction: u / 100, height: 4, vendor: vendor, hot: u >= 90)
-                Text(percentText(u) + "%").font(.system(size: 12).monospacedDigit()).foregroundStyle(.secondary)
+                Text(percentText(u) + "%").font(.system(size: 12).monospacedDigit()).foregroundStyle(Ink.detail)
                     .frame(width: 40, alignment: .trailing)
             } else {
                 Spacer(minLength: 0)
@@ -842,15 +986,19 @@ private struct ExtraRow: View {
 /// Providers: turn each on or off, choose which show in the menu bar, sign in to the web providers.
 private struct ProvidersPage: View {
     @ObservedObject var store: Store
+    @ObservedObject var ui: PanelState
     @State private var tick = 0          // redraw after a toggle (settings live in UserDefaults)
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Vendor.allCases, id: \.self) { v in
-                Hairline()
-                row(v)
+        VStack(spacing: 8) {
+            VStack(spacing: 0) {
+                ForEach(Vendor.allCases, id: \.self) { v in
+                    if v != Vendor.allCases.first { Hairline().padding(.leading, 36) }
+                    row(v)
+                }
             }
-            Hairline()
+            .glassCard()
+            VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("In the menu bar").font(.system(size: 12, weight: .medium))
                 Spacer(minLength: 4)
@@ -862,14 +1010,27 @@ private struct ProvidersPage: View {
             .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10))
             .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
             Hairline()
+            HStack(spacing: 10) {
+                Text("Panel look").font(.system(size: 12, weight: .medium))
+                Spacer(minLength: 4)
+                Toggle("Moving glow", isOn: $ui.glowMoves)
+                    .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10))
+                Segmented(items: [(false, "Glass", nil), (true, "Solid", nil)], selection: $ui.solid, height: 18, font: 11)
+                    .fixedSize()
+                    .help("Solid is more opaque and easier to read")
+            }
+            .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+            Hairline()
             Text("Muse and Devin are read from their own sites in a private Roomies web session; nothing is taken from your browser. Claude Duet shares your Claude plan's limits.")
-                .font(.system(size: 10)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 10)).foregroundStyle(Ink.faint).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
             HStack {
                 Spacer()
                 FooterButton(title: "Acknowledgements…") { AcknowledgementsWindow.show() }
             }
             .padding(EdgeInsets(top: 0, leading: 12, bottom: 6, trailing: 8))
+            }
+            .glassCard()
         }
         .id(tick)
     }
@@ -880,7 +1041,7 @@ private struct ProvidersPage: View {
             VendorMark(vendor: v).frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 0) {
                 Text(v.name).font(.system(size: 12, weight: .medium))
-                Text(status(v)).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                Text(status(v)).font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
             }
             Spacer(minLength: 4)
             if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit

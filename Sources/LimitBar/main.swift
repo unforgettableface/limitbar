@@ -248,8 +248,16 @@ if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {
     let usage = UsageStore()
     usage.refresh()
     while usage.summary == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    ui.solid = args.contains("solid")
+    if args.contains("adding") { ui.addingReset = .claude }
+    let time = args.firstIndex(of: "--glow-time").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil } ?? 0
     let view = PanelView(store: Store(live: false), usage: usage, ui: ui, onQuit: {})
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color(red: 0.17, green: 0.17, blue: 0.18)))
+        .background(PanelBackdrop(ui: ui))
+        .background(Color(red: 0.2, green: 0.24, blue: 0.3))     // stands in for the glass, which needs a window
+        .clipShape(RoundedRectangle(cornerRadius: PanelGlow.cornerRadius, style: .continuous))
+        .padding(PanelGlow.margin)
+        .overlay(GlowRing(time: time))
+        .background(Color(white: 0.3))
         .environment(\.colorScheme, .dark)
     MainActor.assumeIsolated {
         let r = ImageRenderer(content: view)

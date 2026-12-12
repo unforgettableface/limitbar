@@ -21,10 +21,30 @@ final class Store: ObservableObject {
         didSet { UserDefaults.standard.set(barBankedReset, forKey: "bar.bankedReset") }
     }
 
-    /// Banked resets the enabled providers report, soonest first.
+    /// Typed in on this Mac, for providers that don't report theirs.
+    @Published private(set) var manualResets = ManualResets.load()
+
+    func addReset(_ r: BankedReset) { setResets(BankedReset.merging([r], into: manualResets)) }
+    func useReset(_ id: UUID) {
+        setResets(manualResets.compactMap { r in
+            guard r.id == id else { return r }
+            guard r.count > 1 else { return nil }
+            var left = r; left.count -= 1
+            return left
+        })
+    }
+    func removeReset(_ id: UUID) { setResets(manualResets.filter { $0.id != id }) }
+    private func setResets(_ list: [BankedReset]) {
+        manualResets = list
+        ManualResets.save(list)
+        CompanionExport.publish(snaps)
+    }
+
+    /// Banked resets the enabled providers report plus the typed-in ones, soonest first.
     var bankedResets: [BankedReset] {
         let quotas = Vendor.allCases.filter { ProviderSettings.enabled($0) }.compactMap { snaps[$0] }.map(CompanionExport.provider)
-        return BankedReset.active(BankedReset.reported(by: quotas), at: Date())
+        let reported = BankedReset.reported(by: quotas)
+        return BankedReset.active(BankedReset.unreported(manualResets, reported: reported) + reported, at: Date())
     }
 
     private let queue = DispatchQueue(label: "limitbar.fetch", qos: .utility)
