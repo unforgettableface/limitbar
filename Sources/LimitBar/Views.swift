@@ -117,20 +117,44 @@ struct TrayView: View {
         return CompactCountdown.text(to: r, now: Date())
     }
 
+    @ViewBuilder
     private func digit(_ s: Snapshot?) -> some View {
         let w = s?.state == .ok ? s?.bar : nil
         let shown: Double? = (w == nil || w!.resetPassed) ? nil : w!.used
+        let txt = percentText(shown)
         let crit = (shown ?? 0) >= 90
         let bang = s?.otherHot ?? false
-        var t = Text(percentText(shown))
-            .font(.system(size: 13, weight: crit ? .semibold : .regular).monospacedDigit())
-        if bang {
-            let sup = Text("!").font(.system(size: 8.5, weight: .heavy))
-            t = t + sup.baselineOffset(5)
-        }
-        return t.foregroundStyle(crit ? Color.hot : Color.primary)
-            .opacity(isStale(s) && shown != nil ? 0.5 : 1)
+        let dim = isStale(s) && shown != nil ? 0.5 : 1.0
+
+        if shown != nil && (txt == "100" || txt == "0") {
+            let full = txt == "100"
+            HStack(spacing: 1.5) {
+                Circle()
+                    .fill(full ? Color.hot : Color.white)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(full ? Color.clear : Color.black.opacity(0.18), lineWidth: 0.5)
+                    )
+                    .frame(width: 6.5, height: 6.5)
+                if bang {
+                    Text("!").font(.system(size: 8.5, weight: .heavy))
+                        .foregroundStyle(full ? Color.hot : Color.primary)
+                        .baselineOffset(4)
+                }
+            }
+            .opacity(dim)
             .fixedSize()
+            .accessibilityLabel(full ? "100 percent used" : "0 percent used")
+        } else {
+            let base = Text(txt)
+                .font(.system(size: 13, weight: crit ? .semibold : .regular).monospacedDigit())
+            let label = bang
+                ? base + Text("!").font(.system(size: 8.5, weight: .heavy)).baselineOffset(5)
+                : base
+            label.foregroundStyle(crit ? Color.hot : Color.primary)
+                .opacity(dim)
+                .fixedSize()
+        }
     }
 }
 
@@ -329,8 +353,7 @@ struct PanelView: View {
                 })) {
                     Text("Launch at Login").font(.system(size: 12)).lineLimit(1).fixedSize()
                 }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
+                .toggleStyle(CircularCheckboxStyle(size: 13.5))
             }
             .fixedSize()
             .layoutPriority(2)
@@ -601,7 +624,16 @@ private struct UsagePage: View {
         let shown = ui.range == .week ? days : [days.last!]
         let clis = cliVendors
         let webs = webQuotaVendors
-        let totalAPIUSD = clis.reduce(0.0) { $0 + (usage.summary?.vendors[$1]?.estimatedCostUSD(shown) ?? 0) }
+        let totalCLIUSD = clis.reduce(0.0) { $0 + (usage.summary?.vendors[$1]?.estimatedCostUSD(shown) ?? 0) }
+        let totalWebWeeklyUSD = webs.reduce(0.0) { sum, v in
+            let snap = store.snaps[v]
+            let weekWin = snap?.windows.first(where: { $0.short == "w" }) ?? snap?.bar
+            let hasDaily = snap?.windows.contains(where: { $0.short == "24h" || $0.label.caseInsensitiveCompare("Day") == .orderedSame }) ?? false
+            let share = UsageCost.quotaWeeklyShareUSD(vendorRaw: v.rawValue, plan: snap?.plan ?? "",
+                                                      weeklyUsedPercent: weekWin?.used, hasDailyWindow: hasDaily)
+            return sum + (share?.usd ?? 0)
+        }
+        let totalValueUSD = totalCLIUSD + (ui.range == .week ? totalWebWeeklyUSD : totalWebWeeklyUSD / 7.0)
         let duetSummary = duetPromoSummary()
 
         VStack(spacing: PanelSurface.cardSpacing) {
@@ -610,8 +642,8 @@ private struct UsagePage: View {
                     Text(usage.summary == nil && usage.reading ? "Reading logs…" : rangeText(window))
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.main)
                         .lineLimit(1)
-                    if usage.summary != nil {
-                        Text("\(UsageCost.formatUSD(totalAPIUSD)) API equivalent")
+                    if usage.summary != nil || totalWebWeeklyUSD > 0 {
+                        Text("\(UsageCost.formatUSD(totalValueUSD)) est. value")
                             .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
                             .lineLimit(1)
                     }
@@ -783,13 +815,19 @@ private struct QuotaCostsCard: View {
 
     private func quotaRow(_ v: Vendor, snap: Snapshot?) -> some View {
         let weekWin = snap?.windows.first(where: { $0.short == "w" }) ?? snap?.bar
-        let share = UsageCost.quotaWeeklyShareUSD(vendorRaw: v.rawValue, plan: snap?.plan ?? "", weeklyUsedPercent: weekWin?.used)
+        let hasDaily = snap?.windows.contains(where: { $0.short == "24h" || $0.label.caseInsensitiveCompare("Day") == .orderedSame }) ?? false
+        let share = UsageCost.quotaWeeklyShareUSD(vendorRaw: v.rawValue, plan: snap?.plan ?? "",
+                                                  weeklyUsedPercent: weekWin?.used, hasDailyWindow: hasDaily)
         let dollarExtra = snap?.extras?.first(where: { $0.value.contains("$") })
         let nonDollarExtra = snap?.extras?.first(where: { !$0.value.contains("$") })
 
         let summaryParts: [String] = {
             var p: [String] = []
-            if let plan = snap?.plan, !plan.isEmpty { p.append(plan) }
+            if let plan = snap?.plan, !plan.isEmpty {
+                p.append(plan)
+            } else if let inferredTier = share?.inferredTierName {
+                p.append("\(inferredTier) est.")
+            }
             if let ws = snap?.windows, !ws.isEmpty {
                 let winText = ws.prefix(2).compactMap { w -> String? in
                     guard !w.resetPassed, let u = w.used else { return nil }
@@ -805,13 +843,13 @@ private struct QuotaCostsCard: View {
         let primaryCost: String
         let secondaryCost: String?
         if let share {
-            if share.monthly == 0 {
-                primaryCost = "$0.00"
-                secondaryCost = dollarExtra?.value ?? "Free plan"
+            primaryCost = share.usd > 0 ? "\(UsageCost.formatUSD(share.usd)) wk" : "$0.00"
+            if let dollarExtra {
+                secondaryCost = "\(dollarExtra.value) bal"
+            } else if share.isFreeQuota {
+                secondaryCost = "$\(Int(share.monthly))/mo paid eq."
             } else {
-                primaryCost = "\(UsageCost.formatUSD(share.usd)) wk"
-                secondaryCost = dollarExtra.map { "\($0.value) bal" }
-                    ?? "of $\(Int(share.monthly))/mo\(share.inferred ? " est." : "")"
+                secondaryCost = "of $\(Int(share.monthly))/mo\(share.inferred ? " est." : "")"
             }
         } else if let dollarExtra {
             primaryCost = dollarExtra.value
@@ -1126,7 +1164,7 @@ private struct TightLabel: LabelStyle {
     }
 }
 
-/// Compact `+` glass pill at rest that expands bouncily to `+ Add reset` on hover without changing row height.
+/// Small circular Liquid Glass `+` button in a neutral clear/grey/black palette.
 private struct ExpandableAddResetButton: View {
     let vendorName: String
     var prominent: Bool = false
@@ -1135,46 +1173,46 @@ private struct ExpandableAddResetButton: View {
     @State private var pressed = false
     @Environment(\.colorScheme) private var scheme
 
-    private var expanded: Bool {
-        #if DEBUG
-        if CommandLine.arguments.contains("--fixture-hover-add-reset") { return true }
-        #endif
-        return hover
-    }
-
     var body: some View {
         let dark = scheme == .dark
-        let height: CGFloat = prominent ? 22 : 20
-        let restMinWidth: CGFloat = prominent ? 24 : 20
+        let size: CGFloat = prominent ? 18 : 16
         Button(action: action) {
-            HStack(spacing: expanded ? (prominent ? 4 : 3) : 0) {
-                Image(systemName: "plus")
-                    .font(.system(size: prominent ? 11 : 10, weight: .bold))
-                Text("Add reset")
-                    .font(.system(size: prominent ? 11 : 10, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .frame(width: expanded ? nil : 0, alignment: .leading)
-                    .clipped()
-                    .opacity(expanded ? 1 : 0)
-            }
-            .foregroundStyle(Ink.accent)
-            .padding(.horizontal, expanded ? (prominent ? 8.5 : 6.5) : (prominent ? 6.5 : 5.5))
-            .frame(minWidth: restMinWidth, minHeight: height, maxHeight: height)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Ink.accent.opacity(expanded ? (dark ? 0.26 : 0.18) : (dark ? 0.16 : 0.12)))
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(Ink.accent.opacity(expanded ? 0.44 : 0.28), lineWidth: 0.5)
+            ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: dark
+                                ? [Color.white.opacity(hover ? 0.17 : 0.09), Color.black.opacity(hover ? 0.30 : 0.20)]
+                                : [Color.white.opacity(hover ? 0.78 : 0.56), Color.black.opacity(hover ? 0.12 : 0.07)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-            )
-            .scaleEffect(pressed ? 0.94 : 1.0)
-            .contentShape(Capsule())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: dark
+                                        ? [Color.white.opacity(hover ? 0.38 : 0.22), Color.white.opacity(0.06)]
+                                        : [Color.black.opacity(hover ? 0.22 : 0.14), Color.black.opacity(0.05)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.6
+                            )
+                    )
+                    .shadow(color: Color.black.opacity(dark ? 0.26 : 0.10), radius: 1.5, y: 0.5)
+                Image(systemName: "plus")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(dark ? Color.white.opacity(hover ? 0.95 : 0.72) : Color.black.opacity(hover ? 0.85 : 0.62))
+            }
+            .frame(width: size, height: size)
+            .scaleEffect(pressed ? 0.90 : (hover ? 1.08 : 1.0))
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.30, dampingFraction: 0.64), value: expanded)
-        .animation(.spring(response: 0.22, dampingFraction: 0.58), value: pressed)
+        .animation(.spring(response: 0.24, dampingFraction: 0.62), value: hover)
+        .animation(.spring(response: 0.20, dampingFraction: 0.58), value: pressed)
         .alwaysHover { hover = $0 }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
@@ -1182,7 +1220,63 @@ private struct ExpandableAddResetButton: View {
                 .onEnded { _ in pressed = false }
         )
         .help("Add a banked \(vendorName) reset")
-        .accessibilityLabel("Add reset")
+        .accessibilityLabel("Add \(vendorName) reset")
+    }
+}
+
+/// Circular Liquid Glass tickbox replacing square macOS checkboxes across the panel.
+private struct CircularCheckboxStyle: ToggleStyle {
+    var size: CGFloat = 12.5
+
+    func makeBody(configuration: Configuration) -> some View {
+        CircularCheckboxBody(configuration: configuration, size: size)
+    }
+
+    private struct CircularCheckboxBody: View {
+        let configuration: Configuration
+        let size: CGFloat
+        @Environment(\.colorScheme) private var scheme
+
+        var body: some View {
+            let dark = scheme == .dark
+            let on = configuration.isOn
+            Button {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.62)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                on
+                                    ? Ink.accent.opacity(dark ? 0.88 : 0.92)
+                                    : (dark ? Color.white.opacity(0.07) : Color.black.opacity(0.05))
+                            )
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(
+                                        on
+                                            ? Color.white.opacity(dark ? 0.34 : 0.28)
+                                            : (dark ? Color.white.opacity(0.28) : Color.black.opacity(0.24)),
+                                        lineWidth: on ? 0.5 : 1.0
+                                    )
+                            )
+                        if on {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: size * 0.54, weight: .bold))
+                                .foregroundStyle(.white)
+                                .transition(.scale(scale: 0.5).combined(with: .opacity))
+                        }
+                    }
+                    .frame(width: size, height: size)
+                    configuration.label
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(on ? "Checked" : "Unchecked")
+        }
     }
 }
 
@@ -1656,7 +1750,7 @@ private struct ProvidersPage: View {
                 Toggle("Banked reset", isOn: $store.barBankedReset)
                     .help("Time until your next banked reset expires")
             }
-            .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10))
+            .toggleStyle(CircularCheckboxStyle(size: 12.5)).font(.system(size: 10.5))
             .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
             Hairline()
             HStack(spacing: 10) {
@@ -1695,12 +1789,15 @@ private struct ProvidersPage: View {
     private func row(_ v: Vendor) -> some View {
         let on = ProviderSettings.enabled(v)
         let showDuetAuth = v == .claude && ProviderSettings.duetPromoActive()
-        return VStack(alignment: .leading, spacing: 4) {
+        let st = status(v)
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 VendorMark(vendor: v).frame(width: 16, height: 16)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(v.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    Text(status(v)).font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
+                    if !st.isEmpty {
+                        Text(st).font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 4)
                 if v.kind == .web {
@@ -1742,8 +1839,7 @@ private struct ProvidersPage: View {
                                                           set: { ProviderSettings.setGivesResets(v, $0); store.objectWillChange.send(); tick += 1 }))
                         .help("Shows a + button next to \(v.name) on Limits to add a banked reset")
                 }
-                .toggleStyle(.checkbox)
-                .controlSize(.mini)
+                .toggleStyle(CircularCheckboxStyle(size: 12.5))
                 .font(.system(size: 10.5))
                 .foregroundStyle(Ink.detail)
                 .padding(.leading, 24)
@@ -1756,20 +1852,17 @@ private struct ProvidersPage: View {
         guard ProviderSettings.enabled(v) else { return "Off" }
         let base: String
         switch store.snaps[v]?.state {
-        case .ok?: base = v.kind == .shared ? "Shared with Claude" : "OK"
+        case .ok?: base = ""
         case .missing?: base = "\(v.cli) not installed"
         case .untrusted?: base = "Not run — unsafe install"
         case .signedOut?: base = "Signed out"
         case .expired?: base = "Session expired"
         case .failed?: base = "Couldn't read"
         case .disabled?: base = "Off"
-        case nil: base = v.kind == .web && !ProviderSettings.signedIn(v) ? "Not signed in" : "Waiting"
+        case nil: base = v.kind == .web && !ProviderSettings.signedIn(v) ? "Not signed in" : ""
         }
-        if v == .claude, ProviderSettings.duetPromoActive() {
-            if store.snaps[.duet]?.state == .expired { return "\(base) · Duet expired" }
-            if ProviderSettings.signedIn(.duet) && Store.duetPromo != nil {
-                return base == "OK" ? "OK · Duet active" : "Duet active"
-            }
+        if v == .claude, ProviderSettings.duetPromoActive(), store.snaps[.duet]?.state == .expired {
+            return base.isEmpty ? "Duet session expired" : "\(base) · Duet expired"
         }
         return base
     }

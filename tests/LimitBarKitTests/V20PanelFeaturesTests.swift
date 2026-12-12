@@ -69,16 +69,29 @@ import Testing
         let pro = try #require(UsageCost.quotaWeeklyShareUSD(vendorRaw: "geminiapp", plan: "Google AI Pro", weeklyUsedPercent: 26.0))
         #expect(pro.monthly == 20)
         #expect(!pro.inferred)
+        #expect(!pro.isFreeQuota)
         #expect(abs(pro.usd - (20.0 * 12.0 / 52.0 * 0.26)) < 0.001)
 
+        // Muse Free infers out-of-pocket $20/mo paid equivalent instead of $0.00
         let free = try #require(UsageCost.quotaWeeklyShareUSD(vendorRaw: "muse", plan: "Muse Free", weeklyUsedPercent: 33.0))
-        #expect(free.monthly == 0)
-        #expect(free.usd == 0)
+        #expect(free.monthly == 20)
+        #expect(free.inferred)
+        #expect(free.isFreeQuota)
+        #expect(abs(free.usd - (20.0 * 12.0 / 52.0 * 0.33)) < 0.001)
 
-        let devinBlank = try #require(UsageCost.quotaWeeklyShareUSD(vendorRaw: "devin", plan: "", weeklyUsedPercent: 63.0))
-        #expect(devinBlank.monthly == 20)
-        #expect(devinBlank.inferred)
-        #expect(abs(devinBlank.usd - (20.0 * 12.0 / 52.0 * 0.63)) < 0.001)
+        // Devin blank plan without daily cap (weekly-only) infers $200/mo Max
+        let devinMax = try #require(UsageCost.quotaWeeklyShareUSD(vendorRaw: "devin", plan: "", weeklyUsedPercent: 64.0, hasDailyWindow: false))
+        #expect(devinMax.monthly == 200)
+        #expect(devinMax.inferred)
+        #expect(devinMax.inferredTierName == "Max")
+        #expect(abs(devinMax.usd - (200.0 * 12.0 / 52.0 * 0.64)) < 0.001)
+
+        // Devin blank plan with daily cap infers $20/mo Pro
+        let devinPro = try #require(UsageCost.quotaWeeklyShareUSD(vendorRaw: "devin", plan: "", weeklyUsedPercent: 63.0, hasDailyWindow: true))
+        #expect(devinPro.monthly == 20)
+        #expect(devinPro.inferred)
+        #expect(devinPro.inferredTierName == "Pro")
+        #expect(abs(devinPro.usd - (20.0 * 12.0 / 52.0 * 0.63)) < 0.001)
 
         #expect(UsageCost.formatUSD(0) == "$0.00")
         #expect(UsageCost.formatUSD(0.002) == "$0.00")

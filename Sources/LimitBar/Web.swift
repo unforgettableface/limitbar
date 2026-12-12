@@ -70,10 +70,10 @@ enum ProviderSettings {
     private static func resetKeyVendor(_ v: Vendor) -> Vendor { v == .duet ? .claude : v }
 
     /// Shows an inline `+` button next to this provider on Limits to log a banked reset manually.
-    /// Claude (and shared Claude Duet) defaults on; other providers can be ticked under Providers.
+    /// Claude and Codex default on; any provider can be toggled under Providers.
     static func givesResets(_ v: Vendor) -> Bool {
         let k = resetKeyVendor(v)
-        return flag("provider.\(k.rawValue).givesResets", default: k == .claude)
+        return flag("provider.\(k.rawValue).givesResets", default: k == .claude || k == .codex)
     }
     static func setGivesResets(_ v: Vendor, _ on: Bool) {
         let k = resetKeyVendor(v)
@@ -400,9 +400,19 @@ enum WebParse {
         return String(s[r].dropFirst().dropLast())
     }
     static func plan(_ d: [String: Any]) -> String? {
-        for k in ["plan_name", "planName", "plan", "tier", "subscription_tier", "subscriptionTier"] {
+        let keys = ["plan_name", "planName", "plan", "tier", "subscription_tier", "subscriptionTier",
+                    "product_name", "productName", "_detected_plan"]
+        let nestedKeys = ["name", "plan_name", "planName", "tier", "display_name"]
+        for k in keys {
             if let s = d[k] as? String, !s.isEmpty { return s }
-            if let o = d[k] as? [String: Any], let s = o["name"] as? String, !s.isEmpty { return s }
+            if let o = d[k] as? [String: Any] {
+                for nk in nestedKeys { if let s = o[nk] as? String, !s.isEmpty { return s } }
+            }
+        }
+        for container in ["subscription", "billing"] {
+            if let o = d[container] as? [String: Any] {
+                for nk in nestedKeys { if let s = o[nk] as? String, !s.isEmpty { return s } }
+            }
         }
         return nil
     }
@@ -944,11 +954,27 @@ enum WebScripts {
       const keep = (o, depth) => { const out = {};
         for (const [k, v] of Object.entries(o || {})) {
           if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
-          else if (typeof v === 'string' && v.length <= 80 && /plan|tier|name|label|reset|_at$|At$/i.test(k)
-                   && !/^(auth1_|eyJ)/.test(v)) out[k] = v;
+          else if (typeof v === 'string' && v.length <= 80 && /plan|tier|name|label|product|sku|package|reset|_at$|At$/i.test(k)
+                   && !/^(auth1_|eyJ)/.test(v) && !v.includes('@')) out[k] = v;
           else if (v && typeof v === 'object' && !Array.isArray(v) && depth < 3) out[k] = keep(v, depth + 1);
         }
         return out; };
+      const pickPlan = o => {
+        if (!o || typeof o !== 'object') return null;
+        const okStr = s => typeof s === 'string' && s.trim().length > 0 && s.length <= 40 && !/^(auth1_|eyJ)/.test(s) && !s.includes('@');
+        for (const k of ['plan_name', 'planName', 'plan', 'tier', 'subscription_tier', 'subscriptionTier', 'product_name']) {
+          if (okStr(o[k])) return o[k].trim();
+          if (o[k] && typeof o[k] === 'object') {
+            for (const nk of ['name', 'plan_name', 'planName', 'tier', 'display_name']) if (okStr(o[k][nk])) return o[k][nk].trim();
+          }
+        }
+        for (const c of ['subscription', 'billing']) {
+          if (o[c] && typeof o[c] === 'object') {
+            for (const nk of ['name', 'plan_name', 'planName', 'tier', 'display_name']) if (okStr(o[c][nk])) return o[c][nk].trim();
+          }
+        }
+        return null;
+      };
       for (const path of ['/api/' + org + '/billing/quota/usage', '/api/organizations/' + org + '/billing/quota/usage']) {
         const r = await fetch(path, {credentials: 'omit', redirect: 'error', cache: 'no-store',
           headers: {'Accept': 'application/json', 'Authorization': 'Bearer ' + token, 'x-cog-org-id': org}});
@@ -961,7 +987,23 @@ enum WebScripts {
         if (!r.ok) return {outcome: 'http', status: r.status};
         let body; try { body = await r.json(); } catch (e) { return {outcome: 'changed', detail: 'not json'}; }
         if (!body || typeof body !== 'object' || Array.isArray(body)) return {outcome: 'changed', detail: 'shape'};
-        return {outcome: 'ok', data: keep(body, 0)};
+        const kept = keep(body, 0);
+        if (!pickPlan(kept)) {
+          for (const sp of ['/api/' + org + '/billing/subscription', '/api/' + org + '/billing', '/api/organizations/' + org + '/billing/subscription']) {
+            try {
+              const ac = new AbortController(); const tid = setTimeout(() => ac.abort(), 4000);
+              const sr = await fetch(sp, {credentials: 'omit', redirect: 'error', cache: 'no-store', signal: ac.signal,
+                headers: {'Accept': 'application/json', 'Authorization': 'Bearer ' + token, 'x-cog-org-id': org}});
+              clearTimeout(tid);
+              if (sr.ok) {
+                const sb = await sr.json();
+                const found = pickPlan(sb);
+                if (found) { kept._detected_plan = found; break; }
+              }
+            } catch (e) {}
+          }
+        }
+        return {outcome: 'ok', data: kept};
       }
       return {outcome: 'changed', detail: 'quota endpoint not found'};
     } catch (e) { return {outcome: 'network'}; }

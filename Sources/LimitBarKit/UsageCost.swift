@@ -148,28 +148,61 @@ public enum UsageCost {
         return 0
     }
 
-    public static func planMonthlyUSD(vendorRaw: String, plan: String) -> (monthly: Double, inferred: Bool)? {
+    public struct PlanValuation: Equatable, Sendable {
+        public var monthly: Double
+        public var inferred: Bool
+        public var isFreeQuota: Bool
+        public var inferredTierName: String?
+
+        public init(monthly: Double, inferred: Bool, isFreeQuota: Bool = false, inferredTierName: String? = nil) {
+            self.monthly = monthly
+            self.inferred = inferred
+            self.isFreeQuota = isFreeQuota
+            self.inferredTierName = inferredTierName
+        }
+    }
+
+    /// Monthly subscription valuation (or out-of-pocket paid equivalent for Free tiers so usage value is never hidden as $0).
+    public static func planValuation(vendorRaw: String, plan: String, hasDailyWindow: Bool = true) -> PlanValuation? {
         let v = vendorRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let p = plan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if p.contains("free") { return (0, false) }
-        if p.contains("ultra") { return (250, false) }
-        if p.contains("chatgpt pro") || (v == "codex" && p == "pro") { return (200, false) }
-        if p.contains("max") && v == "devin" { return (200, false) }
-        if p.contains("maximum") || (p.contains("max") && v == "muse") { return (100, false) }
-        if p.contains("max") { return (100, false) }
-        if p.contains("team") { return (80, false) }
-        if p.contains("google ai plus") { return (10, false) }
-        if p.contains("pro") || p.contains("plus") || p.contains("power") || p.contains("core") { return (20, false) }
-        if p.isEmpty && v == "devin" { return (20, true) }
+        // Free quotas: infer out-of-pocket paid base tier ($20/mo) so weekly usage reflects real value if paying out of pocket.
+        if p.contains("free") {
+            return PlanValuation(monthly: 20, inferred: true, isFreeQuota: true, inferredTierName: nil)
+        }
+        if p.contains("ultra") { return PlanValuation(monthly: 250, inferred: false) }
+        if p.contains("chatgpt pro") || (v == "codex" && p == "pro") { return PlanValuation(monthly: 200, inferred: false) }
+        if p.contains("max") && v == "devin" { return PlanValuation(monthly: 200, inferred: false) }
+        if p.contains("maximum") || (p.contains("max") && v == "muse") { return PlanValuation(monthly: 100, inferred: false) }
+        if p.contains("max") { return PlanValuation(monthly: 100, inferred: false) }
+        if p.contains("team") { return PlanValuation(monthly: 80, inferred: false) }
+        if p.contains("google ai plus") { return PlanValuation(monthly: 10, inferred: false) }
+        if p.contains("pro") || p.contains("plus") || p.contains("power") || p.contains("core") {
+            return PlanValuation(monthly: 20, inferred: false)
+        }
+        if p.isEmpty && v == "devin" {
+            // Devin Max ($200/mo) removes the daily quota cap, leaving a weekly-only window; Devin Pro ($20/mo) has daily + weekly.
+            if !hasDailyWindow {
+                return PlanValuation(monthly: 200, inferred: true, isFreeQuota: false, inferredTierName: "Max")
+            }
+            return PlanValuation(monthly: 20, inferred: true, isFreeQuota: false, inferredTierName: "Pro")
+        }
         return nil
     }
 
-    public static func quotaWeeklyShareUSD(vendorRaw: String, plan: String, weeklyUsedPercent: Double?) -> (usd: Double, monthly: Double, inferred: Bool)? {
-        guard let p = planMonthlyUSD(vendorRaw: vendorRaw, plan: plan),
+    public static func planMonthlyUSD(vendorRaw: String, plan: String, hasDailyWindow: Bool = true) -> (monthly: Double, inferred: Bool)? {
+        guard let val = planValuation(vendorRaw: vendorRaw, plan: plan, hasDailyWindow: hasDailyWindow),
+              !val.isFreeQuota else { return nil }
+        return (val.monthly, val.inferred)
+    }
+
+    public static func quotaWeeklyShareUSD(vendorRaw: String, plan: String, weeklyUsedPercent: Double?,
+                                           hasDailyWindow: Bool = true) -> (usd: Double, monthly: Double, inferred: Bool, isFreeQuota: Bool, inferredTierName: String?)? {
+        guard let val = planValuation(vendorRaw: vendorRaw, plan: plan, hasDailyWindow: hasDailyWindow),
               let pct = weeklyUsedPercent, pct.isFinite, pct >= 0 else { return nil }
-        let weeklyBudget = p.monthly * 12.0 / 52.0
+        let weeklyBudget = val.monthly * 12.0 / 52.0
         let clamped = min(max(pct, 0), 100)
-        return (weeklyBudget * clamped / 100.0, p.monthly, p.inferred)
+        return (weeklyBudget * clamped / 100.0, val.monthly, val.inferred, val.isFreeQuota, val.inferredTierName)
     }
 
     public static func formatUSD(_ amount: Double, approximate: Bool = true) -> String {

@@ -1,5 +1,21 @@
 # Changelog
 
+## Roomies V22
+
+- **Mac: menu bar status dots for 100% and 0%.** Replaces red `100` in the menu bar with a compact red dot and replaces
+  `0` with a compact white dot, keeping the menu bar cleaner and more compact while preserving `!` warnings and digits
+  for `1`–`99`.
+- **Mac: cleaner Providers tab & circular tickboxes.** Removed redundant `"OK"` status labels from healthy providers
+  and replaced every square checkbox across the panel (`In menu bar`, `Gives resets?`, `Reset times`, `Banked reset`,
+  and `Launch at Login`) with tactile circular Liquid Glass tickboxes.
+- **Mac: smaller circular Liquid Glass `+` button on Claude and Codex.** Enabled `Gives resets?` by default for Codex
+  alongside Claude and redesigned the inline `+` button as a compact `16 pt` circular clear/grey/black Liquid Glass
+  icon.
+- **Mac: out-of-pocket value inference for Muse Free & Devin `$200/mo Max` detection.** Infers `$20/mo` paid-equivalent
+  weekly value for Free quota tiers (such as Muse Free) instead of `$0.00`, detects Devin Max (`$200/mo`) from weekly-only
+  (no daily cap) quotas and expanded `app.devin.ai` billing/subscription plan parsing, and combines CLI + web quota
+  values into the Usage header total.
+
 ## Roomies V21
 
 - **Mac: merged Claude and Claude Duet into a single unified Claude provider.** Removed the separate `Claude Duet`
