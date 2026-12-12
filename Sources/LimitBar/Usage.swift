@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LimitBarKit
 import SQLite3
 
 /// The Usage view: tokens per model per day, read from each CLI's own local logs — never from a
@@ -21,6 +22,15 @@ import SQLite3
 struct ModelTotal: Codable, Equatable {
     var tokens = 0
     var calls = 0
+    var inputTokens = 0
+    var cacheWriteTokens = 0
+    var cacheReadTokens = 0
+    var outputTokens = 0
+
+    var breakdown: TokenBreakdown {
+        TokenBreakdown(tokens: tokens, inputTokens: inputTokens, cacheWriteTokens: cacheWriteTokens,
+                       cacheReadTokens: cacheReadTokens, outputTokens: outputTokens)
+    }
 }
 
 /// day ("yyyy-MM-dd", local time) → model → totals
@@ -32,7 +42,14 @@ struct VendorUsage: Equatable {
     var buckets: DayBuckets     // only days inside the window
 
     func total(_ days: [String]) -> ModelTotal {
-        models(days).reduce(into: ModelTotal()) { $0.tokens = sat($0.tokens, $1.total.tokens); $0.calls = sat($0.calls, $1.total.calls) }
+        models(days).reduce(into: ModelTotal()) {
+            $0.tokens = sat($0.tokens, $1.total.tokens)
+            $0.calls = sat($0.calls, $1.total.calls)
+            $0.inputTokens = sat($0.inputTokens, $1.total.inputTokens)
+            $0.cacheWriteTokens = sat($0.cacheWriteTokens, $1.total.cacheWriteTokens)
+            $0.cacheReadTokens = sat($0.cacheReadTokens, $1.total.cacheReadTokens)
+            $0.outputTokens = sat($0.outputTokens, $1.total.outputTokens)
+        }
     }
 
     /// Models used on these days, most tokens first.
@@ -41,7 +58,12 @@ struct VendorUsage: Equatable {
         for d in days {
             for (k, v) in buckets[d] ?? [:] {
                 var t = m[k, default: ModelTotal()]
-                t.tokens = sat(t.tokens, v.tokens); t.calls = sat(t.calls, v.calls)
+                t.tokens = sat(t.tokens, v.tokens)
+                t.calls = sat(t.calls, v.calls)
+                t.inputTokens = sat(t.inputTokens, v.inputTokens)
+                t.cacheWriteTokens = sat(t.cacheWriteTokens, v.cacheWriteTokens)
+                t.cacheReadTokens = sat(t.cacheReadTokens, v.cacheReadTokens)
+                t.outputTokens = sat(t.outputTokens, v.outputTokens)
                 m[k] = t
             }
         }
@@ -51,6 +73,12 @@ struct VendorUsage: Equatable {
     }
 
     func tokens(on day: String) -> Int { (buckets[day] ?? [:]).values.reduce(0) { sat($0, $1.tokens) } }
+
+    func estimatedCostUSD(_ days: [String]) -> Double {
+        models(days).reduce(0.0) { sum, m in
+            sum + UsageCost.estimateTokensUSD(vendorRaw: vendor.rawValue, model: m.model, breakdown: m.total.breakdown)
+        }
+    }
 }
 
 struct UsageDay: Equatable {
@@ -163,11 +191,15 @@ func compactTokens(_ n: Int) -> String {
 
 // MARK: - Index
 
-/// One Claude reply as last seen: day, model, tokens.
+/// One Claude reply as last seen: day, model, tokens and billing breakdown.
 private struct Reply: Codable, Equatable {
     var d: String
     var m: String
     var t: Int
+    var inp: Int = 0
+    var cw: Int = 0
+    var cr: Int = 0
+    var out: Int = 0
 }
 
 private struct FileState: Codable {
@@ -178,10 +210,13 @@ private struct FileState: Codable {
     var mtime: Double = 0
     var offset: Int64 = 0
     var skipping: Bool?         // inside a line too long to be a token record: skip to its end
-    var buckets: DayBuckets = [:]           // Codex, Grok
+    var buckets: DayBuckets = [:]           // Codex, Grok, Gemini
     var replies: [String: Reply]?           // Claude: hashed reply id → its count
     var model: String?                      // Codex: the current turn's model
     var total: Int?                         // Codex: the session's running token total
+    var inTotal: Int?                       // Codex: running total input_tokens (includes cached)
+    var cachedTotal: Int?                   // Codex: running total cached_input_tokens
+    var outTotal: Int?                      // Codex: running total output_tokens
 }
 
 private struct IndexFile: Codable {
@@ -249,7 +284,7 @@ final class UsageScanner {
     private var index: [String: FileState] = [:]
     private var indexZone = TimeZone.current.identifier
     private let trees: [(Vendor, Tree)]
-    private static let indexVersion = 2
+    private static let indexVersion = 3
     /// A line longer than this cannot be a token record (those are a few KB); it is skipped unread.
     private static let maxLine = 64 << 20
 
@@ -328,7 +363,12 @@ final class UsageScanner {
         for v in [Vendor.codex, .grok, .gemini] {
             var b: DayBuckets = [:]
             for s in index.values where s.vendor == v {
-                for (day, models) in s.buckets { for (m, t) in models { Self.add(&b, day, m, t.tokens, t.calls) } }
+                for (day, models) in s.buckets {
+                    for (m, t) in models {
+                        Self.add(&b, day, m, t.tokens, t.calls,
+                                 inp: t.inputTokens, cw: t.cacheWriteTokens, cr: t.cacheReadTokens, out: t.outputTokens)
+                    }
+                }
             }
             vendors[v] = VendorUsage(vendor: v, reported: true, buckets: b)
         }
@@ -339,15 +379,20 @@ final class UsageScanner {
             for (id, r) in s.replies ?? [:] where (replies[id]?.t ?? -1) < r.t { replies[id] = r }
         }
         var b: DayBuckets = [:]
-        for r in replies.values { Self.add(&b, r.d, r.m, r.t, 1) }
+        for r in replies.values { Self.add(&b, r.d, r.m, r.t, 1, inp: r.inp, cw: r.cw, cr: r.cr, out: r.out) }
         vendors[.claude] = VendorUsage(vendor: .claude, reported: true, buckets: b)
         return UsageSummary(days: days, vendors: vendors, readAt: now)
     }
 
-    fileprivate static func add(_ b: inout DayBuckets, _ day: String, _ model: String, _ tokens: Int, _ calls: Int) {
+    fileprivate static func add(_ b: inout DayBuckets, _ day: String, _ model: String, _ tokens: Int, _ calls: Int,
+                                inp: Int = 0, cw: Int = 0, cr: Int = 0, out: Int = 0) {
         var t = b[day, default: [:]][model, default: ModelTotal()]
         t.tokens = sat(t.tokens, tokens)
         t.calls = sat(t.calls, calls)
+        t.inputTokens = sat(t.inputTokens, inp)
+        t.cacheWriteTokens = sat(t.cacheWriteTokens, cw)
+        t.cacheReadTokens = sat(t.cacheReadTokens, cr)
+        t.outputTokens = sat(t.outputTokens, out)
         b[day, default: [:]][model] = t
     }
 
@@ -501,11 +546,14 @@ final class UsageScanner {
     private func claudeLine(_ raw: UnsafeRawBufferPointer, _ s: inout FileState) {
         guard let f = Self.claudeFields(raw), f.model != "<synthetic>", logModel(f.model) != nil, let day = UsageDays.dayKey(f.time),
               let u = Fetch.json(f.usage) else { return }
-        let n = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"]
-            .reduce(0) { $0 + logCount(u[$1]) }
+        let inp = logCount(u["input_tokens"])
+        let cw = logCount(u["cache_creation_input_tokens"])
+        let cr = logCount(u["cache_read_input_tokens"])
+        let out = logCount(u["output_tokens"])
+        let n = sat(sat(inp, cw), sat(cr, out))
         // A reply is written once per content block, each line with the usage so far: the last one wins.
         var r = s.replies ?? [:]
-        r[Self.hash(f.id)] = Reply(d: day, m: f.model, t: n)
+        r[Self.hash(f.id)] = Reply(d: day, m: f.model, t: n, inp: inp, cw: cw, cr: cr, out: out)
         s.replies = r
     }
 
@@ -517,11 +565,31 @@ final class UsageScanner {
         case "event_msg" where p["type"] as? String == "token_count":
             guard let tu = (p["info"] as? [String: Any])?["total_token_usage"] as? [String: Any],
                   let day = UsageDays.dayKey(e["timestamp"]) else { return }
-            let total = logCount(tu["input_tokens"]) + logCount(tu["output_tokens"])
+            let inAll = logCount(tu["input_tokens"])
+            let cached = min(inAll, logCount(tu["cached_input_tokens"]))
+            let out = logCount(tu["output_tokens"])
+            let total = sat(inAll, out)
             var delta = total - (s.total ?? 0)
-            if delta < 0 { delta = total }               // a new running total (e.g. after a compaction)
+            let dInAll: Int, dCached: Int, dOut: Int
+            if delta < 0 {                               // a new running total (e.g. after a compaction)
+                delta = total
+                dInAll = inAll
+                dCached = cached
+                dOut = out
+            } else {
+                dInAll = max(0, inAll - (s.inTotal ?? 0))
+                dCached = min(dInAll, max(0, cached - (s.cachedTotal ?? 0)))
+                dOut = max(0, out - (s.outTotal ?? 0))
+            }
+            let dUncached = max(0, dInAll - dCached)
             s.total = total
-            if delta > 0 { Self.add(&s.buckets, day, s.model ?? "unknown model", delta, 1) }
+            s.inTotal = inAll
+            s.cachedTotal = cached
+            s.outTotal = out
+            if delta > 0 {
+                Self.add(&s.buckets, day, s.model ?? "unknown model", delta, 1,
+                         inp: dUncached, cr: dCached, out: dOut)
+            }
         default:
             break
         }
@@ -544,8 +612,21 @@ final class UsageScanner {
         func addModels(_ usage: Any?, day: String) {
             for (key, v) in (usage as? [String: Any]) ?? [:] {
                 guard let m = logModel(key), let u = v as? [String: Any] else { continue }
-                let n = u["totalTokens"] != nil ? logCount(u["totalTokens"]) : sat(logCount(u["inputTokens"]), logCount(u["outputTokens"]))
-                Self.add(&b, day, m, n, logCount(u["modelCalls"]))
+                let inRaw = logCount(u["inputTokens"])
+                let cachedRaw = logCount(u["cachedInputTokens"] ?? u["cacheReadTokens"])
+                let outRaw = logCount(u["outputTokens"])
+                let n = u["totalTokens"] != nil ? logCount(u["totalTokens"]) : sat(inRaw, outRaw)
+                var inp = 0, cr = 0, out = 0
+                if inRaw + outRaw > 0 {
+                    out = outRaw
+                    if cachedRaw > 0 && sat(sat(inRaw, cachedRaw), outRaw) == n {
+                        inp = inRaw; cr = cachedRaw
+                    } else {
+                        cr = min(inRaw, cachedRaw)
+                        inp = max(0, inRaw - cr)
+                    }
+                }
+                Self.add(&b, day, m, n, logCount(u["modelCalls"]), inp: inp, cr: cr, out: out)
             }
         }
         let turns = (o["turns"] as? [[String: Any]]) ?? []
@@ -636,9 +717,13 @@ extension UsageScanner {
         let steps = gen && rows("SELECT metadata FROM steps WHERE metadata IS NOT NULL") { d in
             let f = PB.fields(d)
             guard let u = PB.message(f, 9), let t = PB.message(f, 1), let sec = PB.int(t, 1), sec < 1 << 40 else { return }
-            let tokens = logCount(PB.int(u, 2)) + logCount(PB.int(u, 3)) + logCount(PB.int(u, 5))
+            let inp = logCount(PB.int(u, 2))
+            let out = logCount(PB.int(u, 3))
+            let cr = logCount(PB.int(u, 5))
+            let tokens = sat(sat(inp, out), cr)
             let model = PB.int(u, 1).flatMap { names[$0] } ?? "gemini"
-            UsageScanner.add(&b, UsageDays.key(Date(timeIntervalSince1970: Double(sec))), model, tokens, 1)
+            UsageScanner.add(&b, UsageDays.key(Date(timeIntervalSince1970: Double(sec))), model, tokens, 1,
+                             inp: inp, cr: cr, out: out)
         }
         if guardBox.stopped { return .stopped }
         if steps { s.buckets = b; return .read }
@@ -709,7 +794,15 @@ final class UsageStore: ObservableObject {
 
     // userInitiated: a read only ever starts because someone is looking at the Usage view
     private let queue = DispatchQueue(label: "limitbar.usage", qos: .userInitiated)
-    private lazy var scanner = UsageScanner(home: CLI.home, cacheFile: "\(Paths.cache)/usage.json")
+    private lazy var scanner: UsageScanner = {
+        #if DEBUG
+        let a = CommandLine.arguments
+        if let i = a.firstIndex(of: "--fixture-usage-home"), i + 1 < a.count {
+            return UsageScanner(home: a[i + 1], cacheFile: "\(Paths.cache)/usage.json")
+        }
+        #endif
+        return UsageScanner(home: CLI.home, cacheFile: "\(Paths.cache)/usage.json")
+    }()
     private var lastRead = Date.distantPast
     private let stopLock = NSLock()
     private var stopFlag = false

@@ -1,5 +1,24 @@
 # Changelog
 
+## Roomies V20
+
+- **Mac: orange Claude mark in the menu bar.** Pre-tints the Claude / Claude Duet status bar icon in Claude orange
+  (`#D97757`) as a non-template image so it stays orange across light and dark menu bars instead of monochrome.
+- **Mac: cleaner Antigravity window labels with automatic multi-model trackers.** Hides the redundant `"Gemini Models"`
+  subtitle on Limits when only the default Gemini pool is active (displaying clean `"Week"` and `"5-hour"` labels),
+  and automatically displays model-group trackers (such as `"Claude Models"` or `"GPT Models"`) whenever non-Gemini
+  or multiple model groups are used.
+- **Mac: Duet promotional credit moved from Limits to Usage.** Leaves only the clean `"Duet"` progress bar on the
+  Claude card in Limits, and moves the promotional credit spend, remaining balance, bar, and refill schedule into
+  the Claude card on the middle Usage tab (even when Claude CLI is disabled and Claude Duet is enabled).
+- **Mac: `"Gives resets?"` tickbox in Providers.** Adds a per-provider `"Gives resets?"` checkbox under Providers
+  (defaulting on for Claude / Claude Duet) alongside `"In menu bar"`. Every ticked provider gets an inline `+`
+  (`+ Add reset` on hover) pill next to its name on Limits to quickly log a banked reset if it does not auto-populate.
+- **Mac: API-equivalent and quota cost estimates on Usage.** Extends local CLI log scanning (`indexVersion = 3`) to
+  retain uncached input, cache write, cache read, and output token counts across Claude, Codex, Antigravity, and Grok
+  for accurate per-model, per-vendor, and total API-equivalent cost estimates, and adds a grouped `"Quota & plan value"`
+  card showing weekly plan-share cost estimates and balances for enabled web providers (Gemini, Devin, Muse).
+
 ## Roomies V19
 
 - **Mac: `Clear` ultra-transparent Liquid Glass option.** Added a 3-stop `Clear | Glass | Solid` bouncy Liquid Glass

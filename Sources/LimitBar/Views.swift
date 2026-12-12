@@ -21,6 +21,26 @@ enum Marks {
         cache[v.mark] = img
         return img
     }
+
+    /// Menu-bar icon: pre-tints Claude/Duet in vivid Claude orange as a non-template image so
+    /// NSStatusBarButton never coerces it to monochrome under vibrancy.
+    static func menuBarImage(_ v: Vendor) -> NSImage {
+        guard v == .claude || v == .duet else { return image(v) }
+        let key = "menubar-\(v.mark)"
+        if let i = cache[key] { return i }
+        let base = image(v)
+        let size = NSSize(width: 16, height: 16)
+        let tint = NSColor(srgbRed: 0xD9 / 255.0, green: 0x77 / 255.0, blue: 0x57 / 255.0, alpha: 1.0)
+        let colored = NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect)
+            tint.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        colored.isTemplate = false
+        cache[key] = colored
+        return colored
+    }
 }
 
 extension Color {
@@ -49,8 +69,9 @@ struct TrayView: View {
         HStack(spacing: 8) {
             ForEach(store.inBar, id: \.self) { v in
                 let s = store.snaps[v]
+                let barImg = Marks.menuBarImage(v)
                 HStack(spacing: 3) {
-                    Image(nsImage: Marks.image(v)).renderingMode(v.markIsTemplate ? .template : .original).resizable()
+                    Image(nsImage: barImg).renderingMode(barImg.isTemplate ? .template : .original).resizable()
                         .interpolation(.high).frame(width: 13, height: 13)
                     digit(s)
                     if store.barResetTimes, let left = resetText(s) {
@@ -245,9 +266,9 @@ struct PanelView: View {
         let cards = limitsVendors
         let now = Date()
         let typed = Set(store.manualResets.map(\.id))
-        let canAdd = cards.filter { store.snaps[$0]?.resetCredits == nil }       // the others report their own
+        let resetVendors = cards.filter { ProviderSettings.givesResets($0) }
         if let v = ui.addingReset {
-            AddResetForm(vendors: canAdd.isEmpty ? cards : canAdd, vendor: v,
+            AddResetForm(vendors: resetVendors.isEmpty ? cards : resetVendors, vendor: v,
                          add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
                 .panelCard()
         }
@@ -266,17 +287,9 @@ struct PanelView: View {
                                   let target: Vendor = v == .claude ? .duet : v
                                   SignInWindow.show(target) { store.refreshOne(target) }
                               },
-                              addReset: v == .claude && ui.addingReset == nil ? { ui.addingReset = v } : nil)
+                              addReset: (ProviderSettings.givesResets(v) && ui.addingReset == nil) ? { ui.addingReset = v } : nil)
                     .panelCard()
             }
-        }
-        if ui.addingReset == nil, let first = canAdd.first {
-            let target = canAdd.contains(.claude) ? Vendor.claude : first
-            HStack {
-                ExpandableAddResetButton(vendorName: target.name, prominent: true) { ui.addingReset = target }
-                Spacer()
-            }
-            .padding(.top, 2)
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
@@ -516,33 +529,111 @@ private struct Segmented<T: Hashable>: View {
     }
 }
 
-// MARK: - Usage page: tokens per vendor and model, today or the last 7 days
+// MARK: - Usage page: tokens, API-equivalent costs, Duet promo credit, and quota plan value
+
+private struct DuetPromoSummary {
+    var spentText: String
+    var usedPercent: Double?
+    var detailText: String?
+    var statusNote: String?
+}
 
 private struct UsagePage: View {
     @ObservedObject var store: Store
     @ObservedObject var usage: UsageStore
     @ObservedObject var ui: PanelState
 
+    private var cliVendors: [Vendor] {
+        Vendor.cliCases.filter { v in
+            if v == .claude {
+                return store.installed.contains(.claude) || store.installed.contains(.duet)
+            }
+            return store.installed.contains(v)
+        }
+    }
+
+    private var webQuotaVendors: [Vendor] {
+        store.installed.filter { $0.kind == .web && store.snaps[$0] != nil }
+    }
+
+    private func planFor(_ v: Vendor) -> String {
+        if v == .claude {
+            let c = store.snaps[.claude]?.plan ?? ""
+            return !c.isEmpty ? c : (store.snaps[.duet]?.plan ?? "")
+        }
+        return store.snaps[v]?.plan ?? ""
+    }
+
+    private func duetPromoSummary() -> DuetPromoSummary? {
+        guard ProviderSettings.enabled(.duet) else { return nil }
+        let now = Date()
+        if let p = Store.duetPromo, now < (p.endsAt ?? DuetPromo.defaultEnd), p.total > 0, p.left <= p.total {
+            let spent = max(0, p.total - p.left)
+            let pct = p.utilization ?? (spent / p.total * 100)
+            let end = p.endsAt ?? DuetPromo.defaultEnd
+            return DuetPromoSummary(
+                spentText: "\(UsageCost.formatUSD(spent, approximate: false)) used · \(percentText(pct))%",
+                usedPercent: pct,
+                detailText: "\(p.valueText) · \(p.footnote(end: end))",
+                statusNote: nil
+            )
+        }
+        if let d = store.snaps[.duet] {
+            if let x = d.extras?.first(where: isDuetPromoExtra) {
+                let pct = d.windows.first(where: { $0.label == "Duet" })?.used
+                let right = pct.map { "\(percentText($0))% used" } ?? x.value
+                let detail = [x.value, x.footnote].compactMap { $0 }.joined(separator: " · ")
+                return DuetPromoSummary(spentText: right, usedPercent: pct, detailText: detail, statusNote: nil)
+            }
+            if let note = d.notes.first(where: { $0.hasPrefix("Weekly promotional credit") }) {
+                return DuetPromoSummary(spentText: "", usedPercent: nil, detailText: nil, statusNote: note)
+            }
+        }
+        return nil
+    }
+
     var body: some View {
         let window = UsageDays.window(), days = window.map(\.key)
         let shown = ui.range == .week ? days : [days.last!]
+        let clis = cliVendors
+        let webs = webQuotaVendors
+        let totalAPIUSD = clis.reduce(0.0) { $0 + (usage.summary?.vendors[$1]?.estimatedCostUSD(shown) ?? 0) }
+        let duetSummary = duetPromoSummary()
+
         VStack(spacing: PanelSurface.cardSpacing) {
-            HStack {
-                Text(usage.summary == nil && usage.reading ? "Reading logs…" : rangeText(window))
-                    .font(.system(size: 11)).foregroundStyle(Ink.detail)
-                Spacer()
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(usage.summary == nil && usage.reading ? "Reading logs…" : rangeText(window))
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.main)
+                        .lineLimit(1)
+                    if usage.summary != nil {
+                        Text("\(UsageCost.formatUSD(totalAPIUSD)) API equivalent")
+                            .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
                 Segmented(items: [(PanelState.Range.today, "Today", nil), (PanelState.Range.week, "7 days", nil)],
                           selection: $ui.range, height: 18, font: 11)
+                    .fixedSize()
             }
             .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 6))
             .panelCard()
-            ForEach(store.installed.filter { $0.kind == .cli }, id: \.self) { v in
-                UsageSection(vendor: v, plan: store.snaps[v]?.plan ?? "", usage: usage.summary?.vendors[v],
+
+            ForEach(clis, id: \.self) { v in
+                UsageSection(vendor: v, plan: planFor(v), usage: usage.summary?.vendors[v],
+                             duetPromo: v == .claude ? duetSummary : nil,
                              window: window, shown: shown, week: ui.range == .week, reading: usage.reading)
                     .panelCard()
             }
-            if store.installed.isEmpty {
-                Text("No AI coding CLI installed").font(.system(size: 12)).foregroundStyle(Ink.detail)
+
+            if !webs.isEmpty {
+                QuotaCostsCard(vendors: webs, snaps: store.snaps)
+                    .panelCard()
+            }
+
+            if clis.isEmpty && webs.isEmpty {
+                Text("No enabled AI providers").font(.system(size: 12)).foregroundStyle(Ink.detail)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(12).panelCard()
             }
         }
@@ -560,31 +651,42 @@ private struct UsageSection: View {
     let vendor: Vendor
     let plan: String
     let usage: VendorUsage?
+    var duetPromo: DuetPromoSummary? = nil
     let window: [UsageDay]
     let shown: [String]
     let week: Bool
     let reading: Bool
 
+    private var subtitle: String {
+        guard !plan.isEmpty else { return vendor.product }
+        if let m = UsageCost.planMonthlyUSD(vendorRaw: vendor.rawValue, plan: plan), m.monthly > 0, !m.inferred {
+            return "\(plan) · $\(Int(m.monthly))/mo"
+        }
+        return plan
+    }
+
     var body: some View {
         let total = usage?.total(shown) ?? ModelTotal()
         let models = usage?.models(shown) ?? []
+        let vendorCost = usage?.estimatedCostUSD(shown) ?? 0
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 8) {
                 VendorMark(vendor: vendor).frame(width: 18, height: 18)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(vendor.name).font(.system(size: 13, weight: .semibold)).tracking(-0.2)
-                    Text(vendor.product)
-                        .font(.system(size: 11)).foregroundStyle(Ink.detail)
+                    Text(subtitle)
+                        .font(.system(size: 10.5)).foregroundStyle(Ink.detail).lineLimit(1)
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
                 if usage?.reported == false {
                     Text("—").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.faint)
                 } else if let u = usage {
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(compactTokens(total.tokens)).font(.system(size: 16, weight: .semibold).monospacedDigit())
+                        Text(compactTokens(total.tokens)).font(.system(size: 15, weight: .semibold).monospacedDigit())
                             .tracking(-0.4)
-                        Text("\(total.calls.formatted()) call\(total.calls == 1 ? "" : "s")")
-                            .font(.system(size: 11).monospacedDigit()).foregroundStyle(Ink.detail)
+                        Text("\(UsageCost.formatUSD(vendorCost)) est. · \(total.calls.formatted()) call\(total.calls == 1 ? "" : "s")")
+                            .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
+                            .lineLimit(1).fixedSize()
                     }
                     .opacity(u.buckets.isEmpty && reading ? 0.5 : 1)
                 }
@@ -596,13 +698,20 @@ private struct UsageSection: View {
             } else if usage != nil {
                 if week { DayBars(values: window.map { usage!.tokens(on: $0.key) }, days: window, vendor: vendor).padding(.top, 8) }
                 ForEach(models, id: \.model) { m in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(m.model).font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.78))
+                    let mCost = UsageCost.estimateTokensUSD(vendorRaw: vendor.rawValue, model: m.model, breakdown: m.total.breakdown)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(m.model).font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.82))
                             .lineLimit(1).truncationMode(.middle)
-                        Spacer(minLength: 6)
-                        Text(compactTokens(m.total.tokens)).font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        Text(m.total.calls.formatted()).font(.system(size: 11).monospacedDigit()).foregroundStyle(Ink.detail)
-                            .frame(width: 52, alignment: .trailing)
+                        Spacer(minLength: 4)
+                        Text(UsageCost.formatUSD(mCost))
+                            .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
+                            .lineLimit(1).fixedSize()
+                        Text(compactTokens(m.total.tokens))
+                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1).frame(width: 50, alignment: .trailing)
+                        Text(m.total.calls.formatted())
+                            .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.faint)
+                            .lineLimit(1).frame(width: 36, alignment: .trailing)
                     }
                     .padding(.top, 5)
                 }
@@ -611,8 +720,126 @@ private struct UsageSection: View {
                         .font(.system(size: 11)).foregroundStyle(Ink.detail).padding(.top, week ? 5 : 7)
                 }
             }
+            if let promo = duetPromo {
+                Hairline().padding(.top, 8)
+                VStack(alignment: .leading, spacing: 4) {
+                    if let note = promo.statusNote {
+                        Text(note).font(.system(size: 10.5)).foregroundStyle(Ink.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Duet promotional credit")
+                                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Ink.main)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(promo.spentText)
+                                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(Color.claude)
+                                .lineLimit(1).fixedSize()
+                        }
+                        if let pct = promo.usedPercent {
+                            Track(fraction: pct / 100, height: 4, vendor: .claude, hot: pct >= 90)
+                        }
+                        if let detail = promo.detailText {
+                            Text(detail)
+                                .font(.system(size: 10.5)).foregroundStyle(Ink.detail)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.top, 7)
+            }
         }
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
+    }
+}
+
+/// Grouped weekly plan-share cost estimates and credit balances for enabled web quota providers.
+private struct QuotaCostsCard: View {
+    let vendors: [Vendor]
+    let snaps: [Vendor: Snapshot]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Quota & plan value")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.detail)
+                Spacer()
+                Text("weekly share")
+                    .font(.system(size: 10)).foregroundStyle(Ink.faint)
+            }
+            .padding(EdgeInsets(top: 7, leading: 12, bottom: 6, trailing: 12))
+
+            ForEach(vendors, id: \.self) { v in
+                Hairline().padding(.leading, 34)
+                quotaRow(v, snap: snaps[v])
+            }
+        }
+    }
+
+    private func quotaRow(_ v: Vendor, snap: Snapshot?) -> some View {
+        let weekWin = snap?.windows.first(where: { $0.short == "w" }) ?? snap?.bar
+        let share = UsageCost.quotaWeeklyShareUSD(vendorRaw: v.rawValue, plan: snap?.plan ?? "", weeklyUsedPercent: weekWin?.used)
+        let dollarExtra = snap?.extras?.first(where: { $0.value.contains("$") })
+        let nonDollarExtra = snap?.extras?.first(where: { !$0.value.contains("$") })
+
+        let summaryParts: [String] = {
+            var p: [String] = []
+            if let plan = snap?.plan, !plan.isEmpty { p.append(plan) }
+            if let ws = snap?.windows, !ws.isEmpty {
+                let winText = ws.prefix(2).compactMap { w -> String? in
+                    guard !w.resetPassed, let u = w.used else { return nil }
+                    let tag = w.short == "5h" ? "5h" : w.short == "24h" ? "day" : "wk"
+                    return "\(percentText(u))% \(tag)"
+                }.joined(separator: " · ")
+                if !winText.isEmpty { p.append(winText) }
+            }
+            if let extra = nonDollarExtra { p.append(extra.value) }
+            return p
+        }()
+
+        let primaryCost: String
+        let secondaryCost: String?
+        if let share {
+            if share.monthly == 0 {
+                primaryCost = "$0.00"
+                secondaryCost = dollarExtra?.value ?? "Free plan"
+            } else {
+                primaryCost = "\(UsageCost.formatUSD(share.usd)) wk"
+                secondaryCost = dollarExtra.map { "\($0.value) bal" }
+                    ?? "of $\(Int(share.monthly))/mo\(share.inferred ? " est." : "")"
+            }
+        } else if let dollarExtra {
+            primaryCost = dollarExtra.value
+            secondaryCost = dollarExtra.label
+        } else {
+            primaryCost = "—"
+            secondaryCost = snap?.state == .ok ? "Quota only" : "Unavailable"
+        }
+
+        return HStack(alignment: .center, spacing: 8) {
+            VendorMark(vendor: v).frame(width: 16, height: 16)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(v.name)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.main)
+                    .lineLimit(1)
+                Text(summaryParts.isEmpty ? v.product : summaryParts.joined(separator: " · "))
+                    .font(.system(size: 10.5)).foregroundStyle(Ink.detail)
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(primaryCost)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(Ink.main)
+                    .lineLimit(1).fixedSize()
+                if let sub = secondaryCost {
+                    Text(sub)
+                        .font(.system(size: 10).monospacedDigit()).foregroundStyle(Ink.detail)
+                        .lineLimit(1).fixedSize()
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 6, leading: 12, bottom: 7, trailing: 12))
     }
 }
 
@@ -710,9 +937,18 @@ private struct SignInAlertButton: View {
     }
 }
 
-/// Combines Claude (CLI) and Claude Duet (shared quota + promo credit) into a single Claude card snapshot.
-/// Uses one reading per window (never summing the two sources), falls back when only one source is available,
-/// and keeps reset times and promotional credit visible.
+private func isDuetPromoExtra(_ x: Extra) -> Bool {
+    x.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        .caseInsensitiveCompare("Promotional credit") == .orderedSame
+}
+
+private func isDuetLimitsHiddenNote(_ n: String) -> Bool {
+    n.hasPrefix("Same 5-hour and weekly limits") || n.hasPrefix("Weekly promotional credit")
+}
+
+/// Combines Claude (CLI) and Claude Duet (shared quota + promo credit) into a single Claude card snapshot
+/// for the Limits tab. Keeps the `"Duet"` progress bar and reset times, while moving the promotional credit
+/// dollar/refill sentence to the Usage tab.
 func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
     let claudeUsable = claude.flatMap { $0.state == .disabled ? nil : $0 }
     let duetUsable = duet.flatMap { $0.state == .disabled ? nil : $0 }
@@ -720,7 +956,9 @@ func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
     if claudeUsable == nil, var d = duetUsable {
         d.vendor = .claude
         d.sharedWith = nil
-        d.notes = d.notes.filter { !$0.hasPrefix("Same 5-hour and weekly limits") }
+        d.notes = d.notes.filter { !isDuetLimitsHiddenNote($0) }
+        let keptExtras = (d.extras ?? []).filter { !isDuetPromoExtra($0) }
+        d.extras = keptExtras.isEmpty ? nil : keptExtras
         return d
     }
     if duetUsable == nil { return claudeUsable }
@@ -740,6 +978,7 @@ func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
     var extras: [Extra] = []
     var seenExtras = Set<String>()
     for x in (c.extras ?? []) + (d.extras ?? []) {
+        if isDuetPromoExtra(x) { continue }
         let key = x.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if seenExtras.insert(key).inserted { extras.append(x) }
     }
@@ -756,7 +995,7 @@ func mergedClaudeSnapshot(claude: Snapshot?, duet: Snapshot?) -> Snapshot? {
     var notes: [String] = []
     var seenNotes = Set<String>()
     for n in c.notes + d.notes {
-        if n.hasPrefix("Same 5-hour and weekly limits") { continue }
+        if isDuetLimitsHiddenNote(n) { continue }
         if seenNotes.insert(n).inserted { notes.append(n) }
     }
 
@@ -1189,9 +1428,16 @@ private struct VendorSection: View {
                     .fixedSize()
             }
             let windows = snap?.windows ?? []
+            let showGeminiGroups = vendor == .gemini && AntigravityWindowDisplay.showsModelGroups(labels: windows.map(\.label))
             ForEach(Array(windows.enumerated()), id: \.offset) { i, w in
-                MeterRow(window: w, vendor: vendor,
-                         style: i == 0 ? .primary : (w.label == "5-hour" || w.label == "Week" ? .normal : .quiet))
+                let displayTitle = vendor == .gemini
+                    ? AntigravityWindowDisplay.rowTitle(label: w.label, short: w.short, showGroups: showGeminiGroups)
+                    : w.label
+                let rowStyle: MeterRow.Style = i == 0 ? .primary
+                    : (displayTitle == "5-hour" || displayTitle == "Week" || vendor == .gemini ? .normal : .quiet)
+                MeterRow(window: w, vendor: vendor, style: rowStyle,
+                         displayTitle: displayTitle,
+                         showPeriodInReset: vendor == .gemini && showGeminiGroups)
                     .padding(.top, 7)
                     .opacity(isStale(snap) || snap?.state != .ok ? 0.48 : 1)
             }
@@ -1255,13 +1501,15 @@ private struct MeterRow: View {
     let window: Window
     let vendor: Vendor
     let style: Style
+    var displayTitle: String? = nil
+    var showPeriodInReset: Bool = false
 
     var body: some View {
         let due = window.resetPassed
         let hot = !due && (window.used ?? 0) >= 90
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
-                Text(window.label).lineLimit(1).truncationMode(.tail)
+                Text(displayTitle ?? window.label).lineLimit(1).truncationMode(.tail)
                     .font(.system(size: 12, weight: style == .primary ? .medium : .regular))
                     .foregroundStyle(style == .quiet ? Ink.detail : Ink.main)
                 Text(resetText(due)).font(.system(size: 11)).foregroundStyle(Ink.detail)
@@ -1284,8 +1532,7 @@ private struct MeterRow: View {
 
     private func resetText(_ due: Bool) -> String {
         if due { return "reset — awaiting update" }
-        // Gemini rows are named after the model group, so the window length goes on this line.
-        let kind = vendor == .gemini ? (window.short == "5h" ? "5-hour · " : "week · ") : ""
+        let kind = showPeriodInReset ? (window.short == "5h" ? "5-hour · " : "week · ") : ""
         guard let r = window.resetsAt else { return kind.isEmpty ? "" : String(kind.dropLast(3)) }
         let f = DateFormatter()
         if window.resetDateOnly == true {           // the vendor gave a day, not a time: never invent one
@@ -1432,33 +1679,47 @@ private struct ProvidersPage: View {
 
     private func row(_ v: Vendor) -> some View {
         let on = ProviderSettings.enabled(v)
-        return HStack(spacing: 8) {
-            VendorMark(vendor: v).frame(width: 16, height: 16)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(v.name).font(.system(size: 12, weight: .medium))
-                Text(status(v)).font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
-                let lapsed = store.snaps[v]?.state == .expired || store.snaps[v]?.state == .signedOut
-                if lapsed && on {
-                    // The saved session no longer works: ask to sign in again, loudly, instead of offering Sign out.
-                    SignInAlertButton(title: "Sign in again", tint: store.snaps[v]?.state == .expired ? .red : .orange) {
-                        SignInWindow.show(v) { store.refreshOne(v); tick += 1 }
-                    }
-                } else if ProviderSettings.signedIn(v) {
-                    FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
-                } else {
-                    FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }
+        let resetTargetName = v == .duet ? Vendor.claude.name : v.name
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                VendorMark(vendor: v).frame(width: 16, height: 16)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(v.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Text(status(v)).font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
                 }
+                Spacer(minLength: 4)
+                if v.kind == .web || v == .duet {     // Duet: claude.ai session for its promotional credit
+                    let lapsed = store.snaps[v]?.state == .expired || store.snaps[v]?.state == .signedOut
+                    if lapsed && on {
+                        // The saved session no longer works: ask to sign in again, loudly, instead of offering Sign out.
+                        SignInAlertButton(title: "Sign in again", tint: store.snaps[v]?.state == .expired ? .red : .orange) {
+                            SignInWindow.show(v) { store.refreshOne(v); tick += 1 }
+                        }
+                    } else if ProviderSettings.signedIn(v) {
+                        FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
+                    } else {
+                        FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }
+                    }
+                }
+                LiquidGlassSwitch(
+                    isOn: Binding(get: { on }, set: { ProviderSettings.setEnabled(v, $0); store.settingsChanged(v); tick += 1 }),
+                    label: v.name
+                )
             }
-            Toggle("Bar", isOn: Binding(get: { ProviderSettings.inBar(v) },
-                                        set: { ProviderSettings.setInBar(v, $0); store.settingsChanged(v); tick += 1 }))
-                .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10)).disabled(!on)
-            LiquidGlassSwitch(
-                isOn: Binding(get: { on }, set: { ProviderSettings.setEnabled(v, $0); store.settingsChanged(v); tick += 1 }),
-                label: v.name
-            )
+            if on {
+                HStack(spacing: 14) {
+                    Toggle("In menu bar", isOn: Binding(get: { ProviderSettings.inBar(v) },
+                                                        set: { ProviderSettings.setInBar(v, $0); store.settingsChanged(v); tick += 1 }))
+                    Toggle("Gives resets?", isOn: Binding(get: { ProviderSettings.givesResets(v) },
+                                                          set: { ProviderSettings.setGivesResets(v, $0); store.objectWillChange.send(); tick += 1 }))
+                        .help("Shows a + button next to \(resetTargetName) on Limits to add a banked reset")
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.mini)
+                .font(.system(size: 10.5))
+                .foregroundStyle(Ink.detail)
+                .padding(.leading, 24)
+            }
         }
         .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
     }

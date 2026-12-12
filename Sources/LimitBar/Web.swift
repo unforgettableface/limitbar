@@ -31,6 +31,19 @@ enum ProviderSettings {
     }
     static func setInBar(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).bar") }
 
+    private static func resetKeyVendor(_ v: Vendor) -> Vendor { v == .duet ? .claude : v }
+
+    /// Shows an inline `+` button next to this provider on Limits to log a banked reset manually.
+    /// Claude (and shared Claude Duet) defaults on; other providers can be ticked under Providers.
+    static func givesResets(_ v: Vendor) -> Bool {
+        let k = resetKeyVendor(v)
+        return flag("provider.\(k.rawValue).givesResets", default: k == .claude)
+    }
+    static func setGivesResets(_ v: Vendor, _ on: Bool) {
+        let k = resetKeyVendor(v)
+        d.set(on, forKey: "provider.\(k.rawValue).givesResets")
+    }
+
     /// The user finished the sign-in window at least once since the last sign-out. The site decides whether the
     /// session is still good; this only tells "never signed in" from "expired".
     static func signedIn(_ v: Vendor) -> Bool { d.bool(forKey: "provider.\(v.rawValue).signedIn") }
