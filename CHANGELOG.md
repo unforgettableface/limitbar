@@ -1,5 +1,16 @@
 # Changelog
 
+## Roomies V18
+
+- **Mac: slightly more transparent Liquid Glass.** Lightened the glass legibility veil (`0.10`) and card fills
+  (`0.045` dark / `0.34` light) on top of the unified `NSGlassEffectView` so background color and light breathe
+  through while keeping all text sharp and legible.
+- **Mac: compact `+` add-reset button.** Replaced the static `+ Reset` pill and redundant bottom bar with a compact
+  `+` glass capsule on Claude that expands bouncily into `+ Add reset` on hover without changing row height.
+- **Mac: bouncy Liquid Glass sliders and switches.** Upgraded the `Limits | Usage | Providers`, `Today | 7 days`,
+  and `Glass | Solid` controls to clickable and draggable Liquid Glass pill sliders with droplet plumping and elastic
+  spring settle, and replaced the provider toggle switches with matching bouncy Liquid Glass switches.
+
 ## Roomies V17
 
 - **Mac: unified native Liquid Glass panel.** Replaced the cut-out glass bevel, animated glare sweep, radial card

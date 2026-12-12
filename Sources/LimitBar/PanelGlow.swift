@@ -38,9 +38,9 @@ struct PanelBackdrop: View {
             if solid {
                 dark ? PanelSurface.solidDark : PanelSurface.solidLight
             } else {
-                // Subtle adaptive legibility veil on top of the native macOS glass pass.
-                (dark ? Color(red: 0.06, green: 0.07, blue: 0.10) : Color(red: 0.96, green: 0.97, blue: 0.99))
-                    .opacity(dark ? 0.26 : 0.28)
+                // Airy adaptive legibility veil on top of the native macOS Liquid Glass pass.
+                (dark ? Color(red: 0.05, green: 0.06, blue: 0.09) : Color(red: 0.97, green: 0.98, blue: 1.0))
+                    .opacity(0.10)
             }
         }
         .accessibilityHidden(true)
@@ -175,12 +175,12 @@ struct PanelCard: ViewModifier {
                     .shadow(color: dark ? .clear : Color.black.opacity(0.03), radius: 1.5, y: 0.5)
             } else {
                 shape
-                    .fill(dark ? Color.white.opacity(0.07) : Color.white.opacity(0.56))
+                    .fill(dark ? Color.white.opacity(0.045) : Color.white.opacity(0.34))
                     .overlay {
                         if dark {
                             shape.strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.15), Color.white.opacity(0.05)],
+                                    colors: [Color.white.opacity(0.18), Color.white.opacity(0.05)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
@@ -188,10 +188,10 @@ struct PanelCard: ViewModifier {
                             )
                         } else {
                             ZStack {
-                                shape.strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
+                                shape.strokeBorder(Color.black.opacity(0.05), lineWidth: 0.5)
                                 shape.inset(by: 0.5).strokeBorder(
                                     LinearGradient(
-                                        colors: [Color.white.opacity(0.65), Color.white.opacity(0.12)],
+                                        colors: [Color.white.opacity(0.70), Color.white.opacity(0.14)],
                                         startPoint: .top,
                                         endPoint: .bottom
                                     ),
@@ -200,7 +200,7 @@ struct PanelCard: ViewModifier {
                             }
                         }
                     }
-                    .shadow(color: dark ? .clear : Color.black.opacity(0.035), radius: 2, y: 1)
+                    .shadow(color: dark ? .clear : Color.black.opacity(0.03), radius: 2, y: 1)
             }
         }
     }

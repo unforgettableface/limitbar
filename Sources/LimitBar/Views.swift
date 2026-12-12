@@ -260,9 +260,12 @@ struct PanelView: View {
                     .panelCard()
             }
         }
-        if ui.addingReset == nil, let first = canAdd.first {
-            AddResetButton { ui.addingReset = canAdd.contains(.claude) ? .claude : first }
-                .panelCard()
+        if ui.addingReset == nil, !cards.contains(.claude), let first = canAdd.first {
+            HStack {
+                ExpandableAddResetButton(vendorName: first.name) { ui.addingReset = first }
+                Spacer()
+            }
+            .padding(.horizontal, 2)
         }
         let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
@@ -332,45 +335,161 @@ struct PanelView: View {
     }
 }
 
-/// A small segmented control drawn cleanly on the unified glass or solid surface with concentric radii.
+private struct SegmentBoundsKey: PreferenceKey {
+    static var defaultValue: [Int: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [Int: Anchor<CGRect>], nextValue: () -> [Int: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// Bouncy Liquid Glass sliding pill selector supporting both instant click and live drag-sliding
+/// with droplet plumping, rubber-band resistance, and elastic spring settle.
 private struct Segmented<T: Hashable>: View {
     let items: [(T, String, String?)]
     @Binding var selection: T
     let height: CGFloat
     let font: CGFloat
     @Environment(\.colorScheme) private var scheme
+    @State private var pressing = false
+    @State private var dragging = false
+    @State private var dragOffset: CGFloat = 0
+    @State private var previewIndex: Int? = nil
+    @State private var stretching = false
+
+    private var selectedIndex: Int {
+        items.firstIndex(where: { $0.0 == selection }) ?? 0
+    }
 
     var body: some View {
         let dark = scheme == .dark
         let trackRadius: CGFloat = height >= 22 ? PanelSurface.cardRadius : 7
-        let pillRadius: CGFloat = max(4, trackRadius - 3)
+        let pillRadius: CGFloat = max(5, trackRadius - 3)
+        let activeIdx = previewIndex ?? selectedIndex
+
         HStack(spacing: 2) {
-            ForEach(items, id: \.0) { value, title, symbol in
-                let on = value == selection
-                Button { selection = value } label: {
-                    HStack(spacing: 4) {
-                        if let s = symbol { Image(systemName: s).font(.system(size: font - 2, weight: .semibold)) }
-                        Text(title).font(.system(size: font, weight: on ? .semibold : .medium))
-                    }
-                    .foregroundStyle(on ? Ink.main : Ink.detail)
-                    .frame(maxWidth: symbol == nil ? nil : .infinity)
-                    .padding(.horizontal, symbol == nil ? 8 : 0)
-                    .frame(height: height)
-                    .background(
-                        RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
-                            .fill(dark ? Color.white.opacity(on ? 0.16 : 0) : Color.white.opacity(on ? 0.92 : 0))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
-                                    .strokeBorder(
-                                        dark ? Color.white.opacity(on ? 0.14 : 0) : Color.black.opacity(on ? 0.06 : 0),
-                                        lineWidth: 0.5
-                                    )
-                            )
-                            .shadow(color: Color.black.opacity(on ? (dark ? 0.18 : 0.08) : 0), radius: 1.5, y: 0.5)
-                    )
-                    .contentShape(Rectangle())
+            ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                let (value, title, symbol) = item
+                let on = idx == activeIdx
+                HStack(spacing: 4) {
+                    if let s = symbol { Image(systemName: s).font(.system(size: font - 2, weight: .semibold)) }
+                    Text(title).font(.system(size: font, weight: on ? .semibold : .medium))
                 }
-                .buttonStyle(.plain)
+                .foregroundStyle(on ? Ink.main : Ink.detail)
+                .frame(maxWidth: symbol == nil ? nil : .infinity)
+                .padding(.horizontal, symbol == nil ? 8 : 0)
+                .frame(height: height)
+                .contentShape(Rectangle())
+                .anchorPreference(key: SegmentBoundsKey.self, value: .bounds) { [idx: $0] }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.60)) { selection = value }
+                }
+            }
+        }
+        .backgroundPreferenceValue(SegmentBoundsKey.self) { anchors in
+            GeometryReader { geo in
+                if let anchor = anchors[selectedIndex] {
+                    let rect = geo[anchor]
+                    let active = pressing || dragging
+                    let scaleX: CGFloat = active ? 1.045 : (stretching ? 1.05 : 1.0)
+                    let scaleY: CGFloat = active ? 1.08 : (stretching ? 0.95 : 1.0)
+                    let pill = RoundedRectangle(cornerRadius: pillRadius, style: .continuous)
+
+                    ZStack {
+                        pill.fill(
+                            LinearGradient(
+                                colors: dark
+                                    ? [Color.white.opacity(active ? 0.29 : 0.21), Color.white.opacity(active ? 0.16 : 0.11)]
+                                    : [Color.white.opacity(active ? 0.97 : 0.90), Color.white.opacity(active ? 0.80 : 0.70)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        // Subtle top inner lens sheen
+                        pill.inset(by: 0.75).strokeBorder(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: Color.white.opacity(dark ? (active ? 0.54 : 0.42) : (active ? 0.98 : 0.92)), location: 0),
+                                    .init(color: Color.white.opacity(dark ? 0.12 : 0.28), location: 0.48),
+                                    .init(color: Color.white.opacity(dark ? 0.28 : 0.68), location: 1),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                    }
+                    .shadow(color: Color.black.opacity(dark ? 0.26 : 0.10), radius: active ? 4 : 2, y: 1)
+                    .frame(width: rect.width, height: rect.height)
+                    .scaleEffect(x: scaleX, y: scaleY)
+                    .offset(x: rect.minX + dragOffset, y: rect.minY)
+                    .animation(dragging ? .interactiveSpring(response: 0.18, dampingFraction: 0.78)
+                                        : .spring(response: 0.32, dampingFraction: 0.60), value: selectedIndex)
+                    .animation(.spring(response: 0.26, dampingFraction: 0.56), value: active)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.56), value: stretching)
+                    .animation(.interactiveSpring(response: 0.14, dampingFraction: 0.82), value: dragOffset)
+                }
+            }
+        }
+        .overlayPreferenceValue(SegmentBoundsKey.self) { anchors in
+            GeometryReader { geo in
+                let rects: [Int: CGRect] = anchors.mapValues { geo[$0] }
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                if !pressing { pressing = true }
+                                guard let selRect = rects[selectedIndex],
+                                      let minX = rects.values.map(\.minX).min(),
+                                      let maxX = rects.values.map(\.maxX).max() else { return }
+                                if abs(value.translation.width) >= 3 || dragging {
+                                    dragging = true
+                                    let rawX = selRect.minX + value.translation.width
+                                    let lo = minX
+                                    let hi = max(minX, maxX - selRect.width)
+                                    let clamped: CGFloat
+                                    if rawX < lo {
+                                        clamped = lo - (lo - rawX) * 0.20
+                                    } else if rawX > hi {
+                                        clamped = hi + (rawX - hi) * 0.20
+                                    } else {
+                                        clamped = rawX
+                                    }
+                                    dragOffset = clamped - selRect.minX
+                                    let thumbMid = clamped + selRect.width / 2
+                                    if let nearest = rects.min(by: { abs($0.value.midX - thumbMid) < abs($1.value.midX - thumbMid) })?.key {
+                                        previewIndex = nearest
+                                    }
+                                }
+                            }
+                            .onEnded { value in
+                                let wasDragging = dragging
+                                let finalOffset = dragOffset
+                                let targetIndex: Int
+                                if wasDragging, let selRect = rects[selectedIndex] {
+                                    let thumbMid = selRect.minX + finalOffset + selRect.width / 2
+                                    targetIndex = rects.min(by: { abs($0.value.midX - thumbMid) < abs($1.value.midX - thumbMid) })?.key ?? selectedIndex
+                                } else {
+                                    let x = value.location.x
+                                    targetIndex = rects.first(where: { x >= $0.value.minX && x <= $0.value.maxX })?.key
+                                        ?? rects.min(by: { abs($0.value.midX - x) < abs($1.value.midX - x) })?.key
+                                        ?? selectedIndex
+                                }
+                                pressing = false
+                                dragging = false
+                                dragOffset = 0
+                                previewIndex = nil
+                                if targetIndex != selectedIndex, items.indices.contains(targetIndex) {
+                                    stretching = true
+                                    selection = items[targetIndex].0
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                                        stretching = false
+                                    }
+                                }
+                            }
+                    )
             }
         }
         .padding(3)
@@ -379,9 +498,10 @@ private struct Segmented<T: Hashable>: View {
                 .fill(dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06))
                 .overlay(
                     RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
-                        .strokeBorder(dark ? Color.white.opacity(0.08) : Color.black.opacity(0.05), lineWidth: 0.5)
+                        .strokeBorder(dark ? Color.white.opacity(0.09) : Color.black.opacity(0.05), lineWidth: 0.5)
                 )
         )
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -689,19 +809,164 @@ private struct TightLabel: LabelStyle {
     }
 }
 
-private struct AddResetButton: View {
+/// Compact `+` glass pill at rest that expands bouncily to `+ Add reset` on hover without changing row height.
+private struct ExpandableAddResetButton: View {
+    let vendorName: String
     let action: () -> Void
     @State private var hover = false
+    @State private var pressed = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var expanded: Bool {
+        #if DEBUG
+        if CommandLine.arguments.contains("--fixture-hover-add-reset") { return true }
+        #endif
+        return hover
+    }
+
     var body: some View {
+        let dark = scheme == .dark
         Button(action: action) {
-            Label("Add a banked reset", systemImage: "plus.circle").labelStyle(TightLabel())
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.accent.opacity(hover ? 0.75 : 1))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
-                .contentShape(Rectangle())
+            HStack(spacing: expanded ? 3 : 0) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .bold))
+                Text("Add reset")
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(width: expanded ? nil : 0, alignment: .leading)
+                    .clipped()
+                    .opacity(expanded ? 1 : 0)
+            }
+            .foregroundStyle(Ink.accent)
+            .padding(.horizontal, expanded ? 6.5 : 5.5)
+            .frame(minWidth: 20, minHeight: 20, maxHeight: 20)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Ink.accent.opacity(expanded ? (dark ? 0.24 : 0.16) : (dark ? 0.14 : 0.10)))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(Ink.accent.opacity(expanded ? 0.38 : 0.22), lineWidth: 0.5)
+                    )
+            )
+            .scaleEffect(pressed ? 0.94 : 1.0)
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .animation(.spring(response: 0.30, dampingFraction: 0.64), value: expanded)
+        .animation(.spring(response: 0.22, dampingFraction: 0.58), value: pressed)
         .onHover { hover = $0 }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in if !pressed { pressed = true } }
+                .onEnded { _ in pressed = false }
+        )
+        .help("Add a banked \(vendorName) reset")
+        .accessibilityLabel("Add reset")
+    }
+}
+
+/// Bouncy Liquid Glass toggle switch with a refractive droplet thumb supporting both click and drag.
+private struct LiquidGlassSwitch: View {
+    @Binding var isOn: Bool
+    var label: String = ""
+    @Environment(\.colorScheme) private var scheme
+    @State private var pressing = false
+    @State private var dragging = false
+    @State private var dragProgress: CGFloat? = nil
+
+    private let trackWidth: CGFloat = 32
+    private let trackHeight: CGFloat = 18
+    private let inset: CGFloat = 2
+
+    var body: some View {
+        let dark = scheme == .dark
+        let progress = dragProgress ?? (isOn ? 1 : 0)
+        let active = pressing || dragging
+        let thumbHeight: CGFloat = trackHeight - inset * 2
+        let thumbWidth: CGFloat = active ? 17.5 : thumbHeight
+        let travel = trackWidth - inset * 2 - thumbWidth
+        let thumbX = inset + travel * progress
+        let lit = progress > 0.5
+
+        ZStack(alignment: .leading) {
+            Capsule(style: .continuous)
+                .fill(
+                    lit
+                        ? Ink.accent.opacity(dark ? 0.62 : 0.80)
+                        : (dark ? Color.white.opacity(0.10) : Color.black.opacity(0.09))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            lit
+                                ? Color.white.opacity(dark ? 0.26 : 0.32)
+                                : (dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08)),
+                            lineWidth: 0.5
+                        )
+                )
+                .frame(width: trackWidth, height: trackHeight)
+
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.98), Color.white.opacity(0.84)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white, Color.white.opacity(0.35)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.5
+                        )
+                )
+                .shadow(color: Color.black.opacity(dark ? 0.30 : 0.16), radius: active ? 2.5 : 1.5, y: 0.5)
+                .frame(width: thumbWidth, height: thumbHeight)
+                .scaleEffect(y: active ? 1.06 : 1.0)
+                .offset(x: thumbX)
+        }
+        .frame(width: trackWidth, height: trackHeight)
+        .contentShape(Capsule())
+        .animation(dragging ? .interactiveSpring(response: 0.14, dampingFraction: 0.80)
+                            : .spring(response: 0.28, dampingFraction: 0.56), value: isOn)
+        .animation(.spring(response: 0.24, dampingFraction: 0.58), value: active)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if !pressing { pressing = true }
+                    if abs(value.translation.width) >= 3 || dragging {
+                        dragging = true
+                        let start: CGFloat = isOn ? 1 : 0
+                        let delta = value.translation.width / max(1, trackWidth - inset * 2 - thumbHeight)
+                        dragProgress = min(1, max(0, start + delta))
+                    }
+                }
+                .onEnded { _ in
+                    let finalValue: Bool
+                    if dragging, let p = dragProgress {
+                        finalValue = p >= 0.5
+                    } else {
+                        finalValue = !isOn
+                    }
+                    pressing = false
+                    dragging = false
+                    dragProgress = nil
+                    if finalValue != isOn {
+                        isOn = finalValue
+                    }
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { isOn.toggle() }
     }
 }
 
@@ -841,28 +1106,20 @@ private struct VendorSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 7) {
                 VendorMark(vendor: vendor).frame(width: 18, height: 18)
                 Text(vendor.name)
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.main)
                     .lineLimit(1)
                 if let addReset {
-                    Button(action: addReset) {
-                        Label("Reset", systemImage: "plus").labelStyle(TightLabel())
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.accent)
-                            .padding(.horizontal, 7).padding(.vertical, 2.5)
-                            .background(Capsule().fill(Ink.accent.opacity(0.13)))
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Add a banked \(vendor.name) reset")
-                    .accessibilityLabel("Add a banked \(vendor.name) reset")
+                    ExpandableAddResetButton(vendorName: vendor.name, action: addReset)
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 Text(ageText)
                     .font(.system(size: 11))
                     .foregroundStyle(Ink.faint)
                     .lineLimit(1)
+                    .fixedSize()
             }
             let windows = snap?.windows ?? []
             ForEach(Array(windows.enumerated()), id: \.offset) { i, w in
@@ -982,8 +1239,26 @@ private struct Track: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.15))
-                fill.frame(width: max(fraction > 0 ? height : 0, g.size.width * min(1, max(0, fraction))))
+                Capsule()
+                    .fill(Color.primary.opacity(0.14))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                    )
+                fill
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.38), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 0.5
+                            )
+                    )
+                    .frame(width: max(fraction > 0 ? height : 0, g.size.width * min(1, max(0, fraction))))
+                    .animation(.spring(response: 0.38, dampingFraction: 0.68), value: fraction)
             }
         }
         .frame(height: height)
@@ -1034,6 +1309,7 @@ private struct ProvidersPage: View {
     @State private var tick = 0          // redraw after a toggle (settings live in UserDefaults)
 
     var body: some View {
+        let _ = tick
         VStack(spacing: PanelSurface.cardSpacing) {
             VStack(spacing: 0) {
                 ForEach(Vendor.allCases, id: \.self) { v in
@@ -1077,7 +1353,6 @@ private struct ProvidersPage: View {
             }
             .panelCard()
         }
-        .id(tick)
     }
 
     private func row(_ v: Vendor) -> some View {
@@ -1105,8 +1380,10 @@ private struct ProvidersPage: View {
             Toggle("Bar", isOn: Binding(get: { ProviderSettings.inBar(v) },
                                         set: { ProviderSettings.setInBar(v, $0); store.settingsChanged(v); tick += 1 }))
                 .toggleStyle(.checkbox).controlSize(.mini).font(.system(size: 10)).disabled(!on)
-            Toggle("", isOn: Binding(get: { on }, set: { ProviderSettings.setEnabled(v, $0); store.settingsChanged(v); tick += 1 }))
-                .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+            LiquidGlassSwitch(
+                isOn: Binding(get: { on }, set: { ProviderSettings.setEnabled(v, $0); store.settingsChanged(v); tick += 1 }),
+                label: v.name
+            )
         }
         .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
     }
