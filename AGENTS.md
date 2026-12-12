@@ -1,8 +1,8 @@
-<!-- shared-integration-workflow:v2 -->
-## Shared build and GitHub workflow (Jose, Dec 11 2026)
+<!-- shared-integration-workflow:v3 -->
+## Canonical source and build handoff
 
-- `main` on the team's own remote is the one line for this project. There is no separate integration branch.
-- Before editing, fetch the remote and start from the latest `main` plus anything installed on Jose's devices that is not in it yet. Never build from an older seed.
-- After each build that is installed on Jose's devices: fetch, merge the latest `main` into the work (never overwrite another agent's commits), confirm it still builds, then push straight to `main`. No pull request step is needed.
-- Versions are whole numbers: every new installed build takes the next V number (V17, V18, ...). Set both MARKETING_VERSION and CURRENT_PROJECT_VERSION to that number, so the app shows it, and tag the pushed commit `V<number>` on GitHub. No 1.0 or 1.1 style versions.
-- Keep the approved icon and earlier features; do not drop work to make a build compile. Never push credentials, private logs or test device data.
+- The team-owned GitHub default branch, `main`, is the sole source for new work. `integration` is retained for historical links but is not a second active workstream.
+- Fetch the canonical branch before editing. Check the latest verified build, outstanding drafts and local handoffs for unreconciled work. Use a separate branch or worktree for experiments; never overwrite another agent's work or restart from an older seed.
+- Before handoff, fetch again, incorporate newer accepted work, and run the affected checks. Promote the tested commit to `main` without rewriting history. Record the full commit, what passed, and what is still untested. Close a superseded PR only after its changes are verified on the canonical branch.
+- For signed test builds, verify the build and installed version against the exact commit; preserve approved assets and prior behavior. For Roomies, use a `test/roomies-V<number>` tag for verified test builds; lowercase `v*` tags trigger the public release workflow.
+- Keep user data, exports, credentials, signing assets and device logs out of Git. A source promotion or test tag is not a release or deployment.
