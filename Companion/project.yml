@@ -45,6 +45,7 @@ targets:
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CADisableMinimumFrameDurationOnPhone: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX)

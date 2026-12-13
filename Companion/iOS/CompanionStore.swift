@@ -70,7 +70,7 @@ final class CompanionStore: ObservableObject {
     // MARK: derived
 
     /// One Claude card: Claude Duet's reading is folded into Claude's (see `ClaudeDuetMerge`).
-    var readings: [ProviderReading] { ClaudeDuetMerge.apply(snapshot.readings) }
+    var readings: [ProviderReading] { ClaudeDuetMerge.apply(snapshot.readings, now: now) }
     /// Banked resets the providers report through the Mac (Codex), whether or not that provider is tracked here.
     var reportedResets: [BankedReset] { BankedReset.reported(by: snapshot.readings.map(\.quota)) }
     var tier: CompanionTier { LocalEntitlements(settings: settings).tier }

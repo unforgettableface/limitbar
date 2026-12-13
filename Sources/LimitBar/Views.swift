@@ -302,10 +302,12 @@ struct PanelView: View {
         }
         let rows = BankedReset.interleave(ui.sort.apply(to: cards, now: now, quota: limitsQuota), banked: store.bankedResets,
                                           sort: ui.sort, now: now, quota: limitsQuota)
+        let firstBankedID: UUID? = rows.compactMap { if case .banked(let b) = $0 { return b.id } else { return nil } }.first
         ForEach(rows, id: \.rowID) { row in
             switch row {
             case .banked(let b):
                 BankedRow(reset: b, now: now,
+                          isFirstBanked: b.id == firstBankedID,
                           use: typed.contains(b.id) ? { store.useReset(b.id) } : nil,
                           remove: { store.removeReset(b.id) })
                     .panelCard()
@@ -475,11 +477,10 @@ private struct Segmented<T: Hashable>: View {
                     .frame(width: rect.width, height: rect.height)
                     .scaleEffect(x: scaleX, y: scaleY)
                     .offset(x: rect.minX + dragOffset, y: rect.minY)
-                    .animation(dragging ? .interactiveSpring(response: 0.18, dampingFraction: 0.78)
-                                        : .spring(response: 0.32, dampingFraction: 0.60), value: selectedIndex)
-                    .animation(.spring(response: 0.26, dampingFraction: 0.56), value: active)
-                    .animation(.spring(response: 0.28, dampingFraction: 0.56), value: stretching)
-                    .animation(.interactiveSpring(response: 0.14, dampingFraction: 0.82), value: dragOffset)
+                    .animation(dragging ? nil : .spring(response: 0.30, dampingFraction: 0.60), value: selectedIndex)
+                    .animation(.spring(response: 0.24, dampingFraction: 0.56), value: active)
+                    .animation(.spring(response: 0.26, dampingFraction: 0.56), value: stretching)
+                    .animation(dragging ? nil : .spring(response: 0.28, dampingFraction: 0.62), value: dragOffset)
                 }
             }
         }
@@ -639,12 +640,22 @@ private struct UsagePage: View {
         VStack(spacing: PanelSurface.cardSpacing) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(usage.summary == nil && usage.reading ? "Reading logs…" : rangeText(window))
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.main)
+                    if usage.summary == nil && usage.reading && totalWebWeeklyUSD <= 0 {
+                        Text("Reading logs…")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.main)
+                            .lineLimit(1)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(UsageCost.formatWholeUSD(totalValueUSD))
+                                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                                .tracking(-0.4)
+                                .foregroundStyle(Ink.main)
+                            Text("estimated")
+                                .font(.system(size: 10.5)).foregroundStyle(Ink.detail)
+                        }
                         .lineLimit(1)
-                    if usage.summary != nil || totalWebWeeklyUSD > 0 {
-                        Text("\(UsageCost.formatUSD(totalValueUSD)) est. value")
-                            .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
+                        Text(rangeText(window))
+                            .font(.system(size: 10.5)).foregroundStyle(Ink.detail)
                             .lineLimit(1)
                     }
                 }
@@ -718,9 +729,10 @@ private struct UsageSection: View {
                     Text("—").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.faint)
                 } else if let u = usage {
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(compactTokens(total.tokens)).font(.system(size: 15, weight: .semibold).monospacedDigit())
+                        Text(UsageCost.formatWholeUSD(vendorCost))
+                            .font(.system(size: 16, weight: .semibold).monospacedDigit())
                             .tracking(-0.4)
-                        Text("\(UsageCost.formatUSD(vendorCost)) est. · \(total.calls.formatted()) call\(total.calls == 1 ? "" : "s")")
+                        Text("\(compactTokens(total.tokens)) · estimated")
                             .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
                             .lineLimit(1).fixedSize()
                     }
@@ -739,12 +751,12 @@ private struct UsageSection: View {
                         Text(m.model).font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.82))
                             .lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 4)
-                        Text(UsageCost.formatUSD(mCost))
+                        Text(compactTokens(m.total.tokens))
                             .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.detail)
                             .lineLimit(1).fixedSize()
-                        Text(compactTokens(m.total.tokens))
+                        Text(UsageCost.formatWholeUSD(mCost))
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
-                            .lineLimit(1).frame(width: 50, alignment: .trailing)
+                            .lineLimit(1).frame(width: 44, alignment: .trailing)
                         Text(m.total.calls.formatted())
                             .font(.system(size: 10.5).monospacedDigit()).foregroundStyle(Ink.faint)
                             .lineLimit(1).frame(width: 36, alignment: .trailing)
@@ -843,13 +855,13 @@ private struct QuotaCostsCard: View {
         let primaryCost: String
         let secondaryCost: String?
         if let share {
-            primaryCost = share.usd > 0 ? "\(UsageCost.formatUSD(share.usd)) wk" : "$0.00"
+            primaryCost = UsageCost.formatWholeUSD(share.usd)
             if let dollarExtra {
-                secondaryCost = "\(dollarExtra.value) bal"
+                secondaryCost = "estimated · \(dollarExtra.value)"
             } else if share.isFreeQuota {
-                secondaryCost = "$\(Int(share.monthly))/mo paid eq."
+                secondaryCost = "estimated · $\(Int(share.monthly))/mo eq."
             } else {
-                secondaryCost = "of $\(Int(share.monthly))/mo\(share.inferred ? " est." : "")"
+                secondaryCost = "estimated · $\(Int(share.monthly))/mo"
             }
         } else if let dollarExtra {
             primaryCost = dollarExtra.value
@@ -872,7 +884,7 @@ private struct QuotaCostsCard: View {
             Spacer(minLength: 6)
             VStack(alignment: .trailing, spacing: 1) {
                 Text(primaryCost)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit()).foregroundStyle(Ink.main)
+                    .font(.system(size: 14.5, weight: .semibold).monospacedDigit()).foregroundStyle(Ink.main)
                     .lineLimit(1).fixedSize()
                 if let sub = secondaryCost {
                     Text(sub)
@@ -1347,9 +1359,9 @@ private struct LiquidGlassSwitch: View {
         }
         .frame(width: trackWidth, height: trackHeight)
         .contentShape(Capsule())
-        .animation(dragging ? .interactiveSpring(response: 0.14, dampingFraction: 0.80)
-                            : .spring(response: 0.28, dampingFraction: 0.56), value: isOn)
-        .animation(.spring(response: 0.24, dampingFraction: 0.58), value: active)
+        .animation(dragging ? nil : .spring(response: 0.28, dampingFraction: 0.56), value: isOn)
+        .animation(dragging ? nil : .spring(response: 0.28, dampingFraction: 0.56), value: dragProgress)
+        .animation(.spring(response: 0.22, dampingFraction: 0.58), value: active)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -1452,34 +1464,155 @@ private struct AddResetForm: View {
     }
 }
 
-/// A banked reset as its own thin line in the list, the same row as on the iPhone.
+/// Four-color readiness dot for a banked reset:
+/// white = far away, green = ok time to use it, yellow = start getting ready, red = use it now.
+private struct ResetReadinessDot: View {
+    let readiness: BankedReset.Readiness
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let fill: Color = switch readiness {
+        case .far: Color.white
+        case .goodTime: Color(nsColor: .systemGreen)
+        case .getReady: Color(nsColor: .systemYellow)
+        case .useNow: Color.hot
+        }
+        Circle()
+            .fill(fill)
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        readiness == .far
+                            ? (dark ? Color.black.opacity(0.24) : Color.black.opacity(0.26))
+                            : Color.white.opacity(dark ? 0.22 : 0.18),
+                        lineWidth: 0.6
+                    )
+            )
+            .shadow(color: readiness == .useNow ? Color.hot.opacity(0.45) : Color.black.opacity(0.14),
+                    radius: readiness == .useNow ? 2.5 : 1.0, y: 0.5)
+            .frame(width: 7.5, height: 7.5)
+            .accessibilityLabel(readiness.accessibilityDescription)
+    }
+}
+
+/// Interactive clock icon next to each banked reset title opening multi-select circular tickbox reminders.
+private struct RemindMeClockButton: View {
+    let reset: BankedReset
+    var autoOpenForFixture: Bool = false
+    @ObservedObject private var reminders = MacResetReminders.shared
+    @State private var showPopover = false
+    @State private var hover = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let activeLeads = reminders.leads(for: reset.id)
+        let active = !activeLeads.isEmpty
+
+        Button {
+            showPopover.toggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(
+                        active
+                            ? Ink.accent.opacity(dark ? 0.22 : 0.16)
+                            : (hover ? Color.primary.opacity(0.10) : Color.clear)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                active
+                                    ? Ink.accent.opacity(dark ? 0.45 : 0.35)
+                                    : (hover ? Color.primary.opacity(0.16) : Color.clear),
+                                lineWidth: 0.6
+                            )
+                    )
+                Image(systemName: active ? "clock.fill" : "clock")
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Ink.accent : (hover ? Ink.main : Ink.detail))
+            }
+            .frame(width: 19, height: 19)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .alwaysHover { hover = $0 }
+        .help(active ? "Remind me (\(activeLeads.count) active)" : "Remind me")
+        .accessibilityLabel("Remind me for \(reset.provider) reset")
+        .accessibilityValue(active ? "\(activeLeads.count) selected" : "Off")
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            RemindMePopover(reset: reset)
+        }
+        .onAppear {
+            #if DEBUG
+            if autoOpenForFixture && CommandLine.arguments.contains("--fixture-open-remind") {
+                if CommandLine.arguments.contains("--fixture-remind-preset"), reminders.leads(for: reset.id).isEmpty {
+                    reminders.toggle(.fifteenMin, for: reset)
+                    reminders.toggle(.oneHour, for: reset)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    showPopover = true
+                }
+            }
+            #endif
+        }
+    }
+}
+
+private struct RemindMePopover: View {
+    let reset: BankedReset
+    @ObservedObject private var reminders = MacResetReminders.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Remind me")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Before expiry")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(ResetReminderLead.allCases, id: \.self) { lead in
+                    Toggle(lead.title, isOn: Binding(
+                        get: { reminders.isSelected(lead, for: reset.id) },
+                        set: { _ in reminders.toggle(lead, for: reset) }
+                    ))
+                    .toggleStyle(CircularCheckboxStyle(size: 13))
+                    .font(.system(size: 11.5))
+                }
+            }
+        }
+        .padding(11)
+        .frame(width: 142, alignment: .leading)
+    }
+}
+
+/// A banked reset as its own thin line in the list, matching the iPhone companion.
 private struct BankedRow: View {
     let reset: BankedReset
     let now: Date
+    var isFirstBanked: Bool = false
     /// Only for typed-in resets: a reported one goes away by itself once used.
     var use: (() -> Void)? = nil
     var remove: () -> Void = {}
     @State private var hover = false
 
     var body: some View {
-        let timing = reset.useTiming(at: now)
-        HStack(spacing: 5) {
-            Image(systemName: "clock.arrow.circlepath").font(.system(size: 10)).foregroundStyle(Ink.detail)
+        let readiness = reset.readiness(at: now)
+        HStack(spacing: 6) {
+            ResetReadinessDot(readiness: readiness)
             Text("\(reset.provider) \(reset.count == 1 ? "reset" : "×\(reset.count)")")
                 .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85).layoutPriority(1)
-                .accessibilityLabel("\(reset.provider), \(reset.count == 1 ? "banked reset" : "\(reset.count) banked resets")")
-            if timing != .later {
-                let urgent = timing == .runningOut
-                Text(urgent ? "Use now" : "Start using").font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(urgent ? Color.white : Color.black)
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(urgent ? Color.hot : Color.yellow))
-            }
+                .accessibilityLabel("\(reset.provider), \(reset.count == 1 ? "banked reset" : "\(reset.count) banked resets"), \(readiness.accessibilityDescription)")
+            RemindMeClockButton(reset: reset, autoOpenForFixture: isFirstBanked)
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 0) {
                 Text(Self.format.string(from: reset.date)).foregroundStyle(Ink.detail)
                 Text("\(reset.countdown(at: now) ?? "0 min") left")
-                    .foregroundStyle(timing == .runningOut ? Ink.hot : Ink.detail)
+                    .foregroundStyle(readiness == .useNow ? Ink.hot : Ink.detail)
             }
             .font(.system(size: 10).monospacedDigit()).lineLimit(1).fixedSize()
             if let use, hover {
@@ -1499,7 +1632,7 @@ private struct BankedRow: View {
                 Button("Remove", role: .destructive, action: remove)
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityActions { if let use { Button("I used one", action: use); Button("Remove", action: remove) } }
     }
 

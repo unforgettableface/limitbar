@@ -214,10 +214,83 @@ public enum UsageCost {
         return String(format: "%@$%.2f", pfx, amount)
     }
 
+    /// Clean whole-dollar display for large headline cost numbers ("$0", "$1", "$29", "$111").
+    /// Any positive usage below $1.50 displays as "$1" rather than cents or "$0".
+    public static func formatWholeUSD(_ amount: Double) -> String {
+        guard amount.isFinite, amount > 0.005 else { return "$0" }
+        if amount < 1.5 { return "$1" }
+        let rounded = Int(amount.rounded())
+        return "$\(rounded.formatted())"
+    }
+
+    /// Compact token count shared across Mac and iPhone ("1.23B", "377.2M", "12.34M", "567.8k", "890").
+    public static func compactTokenCount(_ n: Int) -> String {
+        let x = Double(max(0, n))
+        if x >= 1e9 { return String(format: "%.2fB", x / 1e9) }
+        if x >= 1e8 { return String(format: "%.1fM", x / 1e6) }
+        if x >= 1e6 { return String(format: "%.2fM", x / 1e6) }
+        if x >= 1e3 { return String(format: "%.1fk", x / 1e3) }
+        return String(max(0, n))
+    }
+
     private static func hasGeneration(_ model: String, _ gens: [String]) -> Bool {
         for g in gens {
             if model.contains("-\(g)") || model.contains(" \(g)") || model.contains("_\(g)") { return true }
         }
         return false
+    }
+}
+
+/// Compact token & estimated API-cost summary transferred inside `ProviderQuota.balances`
+/// (strictly within QuotaContract v1 keys so live `LimitBar Sync` forwards it untouched).
+public struct SyncedUsageSummary: Equatable, Sendable {
+    public static let balanceLabel = "Roomies usage"
+
+    public var weekTokens: Int
+    public var weekCalls: Int
+    public var weekUSD: Double
+    public var todayTokens: Int
+    public var todayCalls: Int
+    public var todayUSD: Double
+
+    public init(weekTokens: Int, weekCalls: Int, weekUSD: Double,
+                todayTokens: Int, todayCalls: Int, todayUSD: Double) {
+        self.weekTokens = max(0, weekTokens)
+        self.weekCalls = max(0, weekCalls)
+        self.weekUSD = weekUSD.isFinite ? max(0, weekUSD) : 0
+        self.todayTokens = max(0, todayTokens)
+        self.todayCalls = max(0, todayCalls)
+        self.todayUSD = todayUSD.isFinite ? max(0, todayUSD) : 0
+    }
+
+    public func toBalance() -> QuotaBalance {
+        let display = "\(UsageCost.compactTokenCount(weekTokens)) · \(UsageCost.formatWholeUSD(weekUSD))"
+        let meta = String(format: "w:%d:%d:%.4f|d:%d:%d:%.4f",
+                          weekTokens, weekCalls, weekUSD, todayTokens, todayCalls, todayUSD)
+        return QuotaBalance(label: Self.balanceLabel, value: display, usedPercent: nil, footnote: meta)
+    }
+
+    public static func isInternalBalance(_ b: QuotaBalance) -> Bool {
+        b.label.caseInsensitiveCompare(balanceLabel) == .orderedSame
+    }
+
+    public static func from(balances: [QuotaBalance]) -> SyncedUsageSummary? {
+        guard let b = balances.first(where: isInternalBalance),
+              let note = b.footnote else { return nil }
+        let parts = note.split(separator: "|")
+        guard parts.count == 2 else { return nil }
+        func parseBucket(_ s: Substring, prefix: String) -> (Int, Int, Double)? {
+            guard s.hasPrefix(prefix) else { return nil }
+            let fields = s.dropFirst(prefix.count).split(separator: ":")
+            guard fields.count == 3,
+                  let t = Int(fields[0]),
+                  let c = Int(fields[1]),
+                  let u = Double(fields[2]), u.isFinite else { return nil }
+            return (t, c, u)
+        }
+        guard let w = parseBucket(parts[0], prefix: "w:"),
+              let d = parseBucket(parts[1], prefix: "d:") else { return nil }
+        return SyncedUsageSummary(weekTokens: w.0, weekCalls: w.1, weekUSD: w.2,
+                                  todayTokens: d.0, todayCalls: d.1, todayUSD: d.2)
     }
 }

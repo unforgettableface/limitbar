@@ -1,30 +1,127 @@
 import LimitBarKit
 import SwiftUI
 
-/// A thin reset row: what it is, when it expires and how long is left, with a small pill once it is time to use it.
+/// Interactive clock "Remind me" button sitting right next to each banked reset's title.
+/// Opens a compact popover with multi-select circular tickboxes for 5 min, 15 min, 30 min, and 1 hr.
+struct PhoneRemindMeClockButton: View {
+    let reset: BankedReset
+    var autoOpenForFixture: Bool = false
+    @ObservedObject private var tracking = RoomTracking.shared
+    @State private var showPopover = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let leads = tracking.bankedReminderLeads(for: reset.id)
+        let active = !leads.isEmpty
+
+        Button {
+            showPopover.toggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(
+                        active
+                            ? Color.accentColor.opacity(dark ? 0.24 : 0.16)
+                            : (dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                active
+                                    ? Color.accentColor.opacity(0.45)
+                                    : (dark ? Color.white.opacity(0.18) : Color.black.opacity(0.10)),
+                                lineWidth: 0.65
+                            )
+                    )
+                Image(systemName: active ? "clock.fill" : "clock")
+                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                    .foregroundStyle(active ? Color.accentColor : Color.secondary)
+            }
+            .frame(width: 24, height: 24)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remind me for \(reset.provider) reset")
+        .accessibilityValue(active ? "\(leads.count) selected" : "Off")
+        .popover(isPresented: $showPopover, attachmentAnchor: .rect(.bounds), arrowEdge: .top) {
+            PhoneRemindMePopover(reset: reset)
+                .presentationCompactAdaptation(.popover)
+        }
+        .onAppear {
+            #if DEBUG
+            if autoOpenForFixture && ProcessInfo.processInfo.arguments.contains("-RoomiesOpenRemind") {
+                Task { @MainActor in
+                    if tracking.bankedReminderLeads(for: reset.id).isEmpty {
+                        await tracking.toggleBankedReminder(.fifteenMin, for: reset)
+                        await tracking.toggleBankedReminder(.oneHour, for: reset)
+                    }
+                    try? await Task.sleep(for: .milliseconds(350))
+                    showPopover = true
+                }
+            }
+            #endif
+        }
+    }
+}
+
+private struct PhoneRemindMePopover: View {
+    let reset: BankedReset
+    @ObservedObject private var tracking = RoomTracking.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Remind me")
+                    .font(.subheadline.weight(.semibold))
+                Text("Before expiry")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                ForEach(ResetReminderLead.allCases, id: \.self) { lead in
+                    Toggle(lead.title, isOn: Binding(
+                        get: { tracking.isBankedReminderSelected(lead, for: reset.id) },
+                        set: { _ in
+                            Task { await tracking.toggleBankedReminder(lead, for: reset) }
+                        }
+                    ))
+                    .toggleStyle(PhoneCircularCheckboxStyle(size: 17))
+                    .font(.subheadline)
+                }
+            }
+        }
+        .padding(14)
+        .frame(minWidth: 162, alignment: .leading)
+    }
+}
+
+/// A banked reset row with 4-color readiness dot on the left (white/green/yellow/red),
+/// title, interactive right-side Clock "Remind me" button, and trailing expiry date + countdown.
 struct BankedResetRow: View {
     let reset: BankedReset
     let now: Date
     var estimate: ResetPacing.Estimate? = nil
+    var showReminderButton: Bool = true
+    var isFirstBanked: Bool = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    title
-                    badge
-                    Spacer(minLength: 2)
-                    VStack(alignment: .trailing, spacing: 1) { deadline; remaining }
+        let readiness = reset.readiness(at: now)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                PhoneReadinessDot(readiness: readiness)
+                Text("\(reset.provider) \(reset.count == 1 ? "reset" : "×\(reset.count)")")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if showReminderButton {
+                    PhoneRemindMeClockButton(reset: reset, autoOpenForFixture: isFirstBanked)
                 }
-                // Reflow whole elements rather than squeezing a pill or splitting the clock.
-                VStack(alignment: .leading, spacing: 4) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { title; badge }
-                        VStack(alignment: .leading, spacing: 3) { title; badge }
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack { deadline; Spacer(minLength: 4); remaining }
-                        VStack(alignment: .leading, spacing: 2) { deadline; remaining }
-                    }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 1) {
+                    deadline
+                    remaining(readiness)
                 }
             }
             if let estimate {
@@ -40,38 +137,17 @@ struct BankedResetRow: View {
             }
         }
         .foregroundStyle(.primary)
-        .padding(.vertical, 1)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var title: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("\(reset.provider) · \(reset.count == 1 ? "reset" : "\(reset.count) resets")")
-                .font(.subheadline.weight(.medium))
-        }
-    }
-
-    @ViewBuilder private var badge: some View {
-        if let pill = Self.pill(reset.useTiming(at: now)) {
-            Text(pill.title)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(pill.text)
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(Capsule().fill(pill.fill))
-                .accessibilityIdentifier("banked-reset-pill")
-        }
+        .padding(.vertical, 2)
     }
 
     private var deadline: some View {
         Text(dateText).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
     }
 
-    @ViewBuilder private var remaining: some View {
+    @ViewBuilder private func remaining(_ readiness: BankedReset.Readiness) -> some View {
         if let left = Self.timeLeft(reset, at: now) {
             Text("Expires in \(left)").font(.caption2.monospacedDigit())
-                .foregroundStyle(reset.useTiming(at: now) == .runningOut ? Color.red : Color.secondary)
+                .foregroundStyle(readiness == .useNow ? Color.roomHot : Color.secondary)
         }
     }
 
@@ -99,6 +175,78 @@ struct BankedResetRow: View {
         format.timeZone = reset.timeZone
         format.setLocalizedDateFormatFromTemplate(reset.includesTime ? "MMMd jmm" : "EEEMMMd")
         return format.string(from: reset.date)
+    }
+}
+
+/// Natural-language quick-add sheet launched from the circular Liquid Glass `+` button next to a provider.
+struct QuickAddResetSheet: View {
+    let initialProvider: String
+    let providerOptions: [String]
+    let onAdd: (BankedReset) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var provider: String
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    init(initialProvider: String, providerOptions: [String], onAdd: @escaping (BankedReset) -> Void) {
+        self.initialProvider = initialProvider
+        self.providerOptions = providerOptions.isEmpty ? [initialProvider] : providerOptions
+        self.onAdd = onAdd
+        _provider = State(initialValue: initialProvider)
+    }
+
+    private var reading: Result<ResetPhrase, ResetPhrase.Failure> { ResetPhrase.parse(text) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Provider") {
+                    Picker("Provider", selection: $provider) {
+                        ForEach(providerOptions, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                Section {
+                    TextField("Dec 15 at 11:59 PM, 2 resets", text: $text)
+                        .focused($focused)
+                        .onSubmit(submit)
+                } header: {
+                    Text("When does it expire?")
+                } footer: {
+                    Text(hint)
+                        .foregroundStyle((try? reading.get()) != nil ? Color.primary : Color.secondary)
+                }
+            }
+            .navigationTitle("Add \(provider) reset")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add", action: submit)
+                        .disabled((try? reading.get()) == nil)
+                }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var hint: String {
+        switch reading {
+        case .success(let p):
+            let f = DateFormatter()
+            f.setLocalizedDateFormatFromTemplate("EEEMMMd jmm")
+            return (p.count > 1 ? "\(p.count) resets · " : "") + f.string(from: p.date)
+                + (p.assumedEndOfDay ? " (end of day)" : "")
+        case .failure(.alreadyPassed): return "That time has already passed"
+        case .failure(.notUnderstood):
+            return text.isEmpty ? "Also works: tomorrow at 5pm, in 3 days, 2d 4h" : "Try a date and time, like Dec 15 at 5pm"
+        }
+    }
+
+    private func submit() {
+        guard let p = try? reading.get() else { return }
+        onAdd(BankedReset(provider: provider, count: p.count, date: p.date, includesTime: true, timeZone: .current))
+        dismiss()
     }
 }
 
@@ -148,7 +296,7 @@ struct BankedResetsView: View {
     }
 
     private func row(_ reset: BankedReset) -> some View {
-        Button { editing = reset } label: { BankedResetRow(reset: reset, now: now) }
+        Button { editing = reset } label: { BankedResetRow(reset: reset, now: now, showReminderButton: false) }
             .buttonStyle(.plain)
             .swipeActions(allowsFullSwipe: false) {
                 Button("Remove", role: .destructive) { resets.removeAll { $0.id == reset.id } }
@@ -245,7 +393,7 @@ private struct BankedResetImport: View {
                 }
                 if !preview.isEmpty {
                     Section("Preview") {
-                        ForEach(preview) { BankedResetRow(reset: $0, now: .now) }
+                        ForEach(preview) { BankedResetRow(reset: $0, now: .now, showReminderButton: false) }
                     }
                 }
             }

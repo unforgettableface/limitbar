@@ -104,9 +104,36 @@ enum CompanionExport {
         guard enabled else { return }
         var e = envelope(snaps, source: source, now: now)
         e.providers = ManualResets.adding(ManualResets.load(now: now), to: e.providers)
+        e.providers = addingCachedUsage(to: e.providers, now: now)
         if let last = lastWritten, last.sameContent(as: e), now.timeIntervalSince(last.generatedAt) < policy.heartbeat { return }
         guard let data = try? QuotaCodec.encode(e) else { return }
         Paths.write(data, to: outboxPath)
         lastWritten = e
+    }
+
+    /// Attaches cached local CLI token & estimated USD summaries inside `ProviderQuota.balances`
+    /// (strictly within v1 keys) so the iPhone Usage tab shows live Mac token value without altering `--export-envelope`.
+    private static func addingCachedUsage(to providers: [ProviderQuota], now: Date) -> [ProviderQuota] {
+        guard let summary = UsageScanner.cachedSummary(cacheFile: "\(Paths.cache)/usage.json", now: now) else {
+            return providers
+        }
+        let weekDays = summary.keys
+        guard let todayKey = weekDays.last else { return providers }
+        return providers.map { provider in
+            guard let vendor = Vendor(rawValue: provider.id.rawValue),
+                  let vu = summary.vendors[vendor], vu.reported else { return provider }
+            let wTotal = vu.total(weekDays)
+            let wUSD = vu.estimatedCostUSD(weekDays)
+            let dTotal = vu.total([todayKey])
+            let dUSD = vu.estimatedCostUSD([todayKey])
+            guard wTotal.tokens > 0 || dTotal.tokens > 0 else { return provider }
+            var updated = provider
+            updated.balances.removeAll(where: SyncedUsageSummary.isInternalBalance)
+            updated.balances.append(
+                SyncedUsageSummary(weekTokens: wTotal.tokens, weekCalls: wTotal.calls, weekUSD: wUSD,
+                                   todayTokens: dTotal.tokens, todayCalls: dTotal.calls, todayUSD: dUSD).toBalance()
+            )
+            return updated
+        }
     }
 }

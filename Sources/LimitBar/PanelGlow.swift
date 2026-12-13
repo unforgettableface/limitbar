@@ -109,8 +109,8 @@ struct OptionalEdgeGlow: View {
             if reduceMotion {
                 EdgeGlowRim(angle: 18, dark: scheme == .dark)
             } else {
-                TimelineView(.animation(minimumInterval: 1.0 / 8.0)) { ctx in
-                    let angle = (ctx.date.timeIntervalSinceReferenceDate * 12.0).truncatingRemainder(dividingBy: 360)
+                TimelineView(.animation) { ctx in
+                    let angle = (ctx.date.timeIntervalSinceReferenceDate * 22.0).truncatingRemainder(dividingBy: 360)
                     EdgeGlowRim(angle: angle, dark: scheme == .dark)
                 }
             }
@@ -141,6 +141,7 @@ struct EdgeGlowRim: View {
             shape.strokeBorder(spectrum, lineWidth: 3.0).opacity(dark ? 0.28 : 0.24)
             shape.strokeBorder(spectrum, lineWidth: 1.5).opacity(dark ? 0.85 : 0.78)
         }
+        .drawingGroup()
         .clipShape(shape)
         .allowsHitTesting(false)
         .accessibilityHidden(true)

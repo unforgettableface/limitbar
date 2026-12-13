@@ -45,6 +45,37 @@ public struct BankedReset: Identifiable, Codable, Equatable, Sendable {
         return .later
     }
 
+    /// Four-color dot pacing for banked resets:
+    /// - `.far` (white): still far away (> 6 days per reset)
+    /// - `.goodTime` (green): ok time to use it (3–6 days per reset)
+    /// - `.getReady` (yellow): start getting ready (1–3 days per reset)
+    /// - `.useNow` (red): use it now to get the most out of it (≤ 1 day per reset)
+    public enum Readiness: String, Codable, Equatable, Sendable {
+        case far
+        case goodTime
+        case getReady
+        case useNow
+
+        public var accessibilityDescription: String {
+            switch self {
+            case .far: return "Far away"
+            case .goodTime: return "Good time to use"
+            case .getReady: return "Get ready to use"
+            case .useNow: return "Use now"
+            }
+        }
+    }
+
+    public func readiness(at now: Date) -> Readiness {
+        let left = expiryBoundary.timeIntervalSince(now)
+        guard left > 0 else { return .far }
+        let n = Double(max(1, count))
+        if left <= 86_400 * n { return .useNow }
+        if left <= 3 * 86_400 * n { return .getReady }
+        if left <= 6 * 86_400 * n { return .goodTime }
+        return .far
+    }
+
     /// "41 h" under three days, else "5 d 3 h"; nil once expired.
     public func countdown(at now: Date) -> String? {
         let left = expiryBoundary.timeIntervalSince(now)
@@ -163,5 +194,86 @@ extension BankedReset {
             rows.append(.card(card))
         }
         return rows + waiting.map(Slot<Card>.banked)
+    }
+}
+
+/// Multi-select reminder offsets before a banked reset expires.
+public enum ResetReminderLead: Int, CaseIterable, Codable, Hashable, Sendable {
+    case fiveMin = 5
+    case fifteenMin = 15
+    case thirtyMin = 30
+    case oneHour = 60
+
+    public var title: String {
+        switch self {
+        case .fiveMin: return "5 min"
+        case .fifteenMin: return "15 min"
+        case .thirtyMin: return "30 min"
+        case .oneHour: return "1 hr"
+        }
+    }
+
+    public var leadDescription: String {
+        switch self {
+        case .fiveMin: return "5 min"
+        case .fifteenMin: return "15 min"
+        case .thirtyMin: return "30 min"
+        case .oneHour: return "1 hour"
+        }
+    }
+
+    public func fireDate(for expiryBoundary: Date) -> Date {
+        expiryBoundary.addingTimeInterval(-Double(rawValue) * 60)
+    }
+}
+
+/// Per-reset multi-select reminder configuration shared by Mac and iPhone.
+public struct ResetReminderSelections: Codable, Equatable, Sendable {
+    public var byResetID: [String: Set<Int>]
+
+    public init(byResetID: [String: Set<Int>] = [:]) {
+        self.byResetID = byResetID
+    }
+
+    public func leads(for id: UUID) -> Set<ResetReminderLead> {
+        let raw = byResetID[id.uuidString] ?? []
+        return Set(raw.compactMap(ResetReminderLead.init(rawValue:)))
+    }
+
+    public func isSelected(_ lead: ResetReminderLead, for id: UUID) -> Bool {
+        byResetID[id.uuidString]?.contains(lead.rawValue) == true
+    }
+
+    public mutating func toggle(_ lead: ResetReminderLead, for id: UUID) {
+        let key = id.uuidString
+        var set = byResetID[key] ?? []
+        if set.contains(lead.rawValue) {
+            set.remove(lead.rawValue)
+        } else {
+            set.insert(lead.rawValue)
+        }
+        if set.isEmpty {
+            byResetID.removeValue(forKey: key)
+        } else {
+            byResetID[key] = set
+        }
+    }
+
+    public mutating func set(_ leads: Set<ResetReminderLead>, for id: UUID) {
+        let key = id.uuidString
+        if leads.isEmpty {
+            byResetID.removeValue(forKey: key)
+        } else {
+            byResetID[key] = Set(leads.map(\.rawValue))
+        }
+    }
+
+    public mutating func prune(keeping activeIDs: Set<UUID>) {
+        let keep = Set(activeIDs.map(\.uuidString))
+        byResetID = byResetID.filter { keep.contains($0.key) && !$0.value.isEmpty }
+    }
+
+    public var isEmpty: Bool {
+        byResetID.values.allSatisfy(\.isEmpty)
     }
 }

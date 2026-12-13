@@ -48,7 +48,17 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
                                               owner: self, userInfo: ["zone": "item"]))
         resizeItem()
         store.$snaps.receive(on: RunLoop.main).sink { [weak self] _ in
-            DispatchQueue.main.async { self?.resizeItem(); self?.resizePanel() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.resizeItem(); self.resizePanel()
+                MacResetReminders.shared.sync(resets: self.store.bankedResets)
+            }
+        }.store(in: &subs)
+        store.$manualResets.receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                MacResetReminders.shared.sync(resets: self.store.bankedResets)
+            }
         }.store(in: &subs)
         store.$busy.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.resizePanel() }
@@ -254,7 +264,8 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         guard !pinned else { return }
         hideTimer?.invalidate()
         hideTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in
-            guard let self = self, !self.overItem, !self.overPanel else { return }
+            guard let self = self, !self.overItem, !self.overPanel,
+                  self.panel.childWindows?.isEmpty ?? true else { return }
             self.hide()
         }
     }

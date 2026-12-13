@@ -1,5 +1,27 @@
 # Changelog
 
+## Roomies V23
+
+- **Mac & iOS: 120 FPS ProMotion animations.** Removed the 8 FPS frame cap on the optional Rainbow edge rim
+  (GPU-composited via Metal while open, still `0.0%` CPU when closed), removed live drag interpolation lag on
+  Liquid Glass segmented sliders and toggle switches so drags track 1:1 at 120 Hz, and enabled
+  `CADisableMinimumFrameDurationOnPhone` for 120 FPS ProMotion on iPhone.
+- **Mac & iOS: 4-color banked reset dots & right-side Clock "Remind me" button.** Replaced the left clock icon on
+  every banked reset row with a 4-color readiness dot (white = far away, green = good time to use, yellow = start
+  getting ready, red = use now) and moved the clock icon to the right side of the reset title as an interactive
+  "Remind me" button with multi-select circular tickboxes (`5 min`, `15 min`, `30 min`, `1 hr`) backed by local
+  notifications.
+- **Mac & iOS: swapped Usage token/cost hierarchy with clean whole-dollar numbers.** Swapped cost and token positions
+  so clean whole-dollar estimates (`$1`, `$29`, `$111`, `$212`) lead as the large headline figure while `estimated`
+  sits in the subtitle alongside the token count.
+- **iOS: full Liquid Glass overhaul & Home Screen Screenshot Overlay.** Rebuilt the iPhone companion app with
+  Roomies Liquid Glass cards (`Clear | Glass | Solid`, optional Rainbow edge), bouncy 120 FPS `Limits | Usage | Providers`
+  navigation, authentic brand marks (orange Claude, Gemini gradient, Codex, Grok, Muse, Devin), circular Liquid Glass
+  `+` quick-add reset buttons with per-provider `"Gives resets?"` circular tickboxes, a dedicated iOS `Usage` tab
+  synced from Mac token & plan values (including Duet promotional credit, Devin `$200/mo Max`, and Muse `$20/mo`
+  paid-equivalent), and a Home Screen Screenshot Overlay option so Roomies can float as a translucent Liquid Glass
+  overlay directly on top of a screenshot of the user's iPhone Home Screen.
+
 ## Roomies V22
 
 - **Mac: menu bar status dots for 100% and 0%.** Replaces red `100` in the menu bar with a compact red dot and replaces

@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var store: CompanionStore
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var appearance = PhoneAppearanceStore.shared
     @State private var limitAlert = false
     @AppStorage("dashboard.bankedResets.v1") private var resetsData = Data()
     @State private var showBanked = false
@@ -53,17 +54,30 @@ struct SettingsView: View {
                 Section {
                     ForEach(store.readings) { r in
                         let on = store.tracked.contains(r.id)
-                        Button {
-                            if store.toggleTracked(r.id) == .limitReached { limitAlert = true }
-                        } label: {
-                            HStack {
-                                Text(r.quota.name).foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                if store.toggleTracked(r.id) == .limitReached { limitAlert = true }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    PhoneVendorMark(id: r.id, size: 18)
+                                    Text(r.quota.name).foregroundStyle(.primary)
+                                    Spacer()
+                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(on ? Color.accentColor : .secondary)
+                                }
+                            }
+                            .accessibilityValue(on ? "Tracked" : "Not tracked")
+                            if on {
+                                Toggle("Gives resets?", isOn: Binding(
+                                    get: { appearance.givesResets(r.id) },
+                                    set: { appearance.setGivesResets(r.id, $0) }
+                                ))
+                                .toggleStyle(PhoneCircularCheckboxStyle(size: 16))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 28)
                             }
                         }
-                        .accessibilityValue(on ? "Tracked" : "Not tracked")
                     }
                 } header: {
                     Text("Tracked providers")
@@ -82,6 +96,11 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings-banked-resets")
                 } header: { Text("Banked resets") } footer: {
                     Text("Codex resets come from your Mac on their own. Other providers don't share theirs, so add those here and the app counts down to them. Passed resets move to Expired and are deleted after a week.")
+                }
+
+                Section("Liquid Glass & Home Screen Overlay") {
+                    HomeScreenOverlayControls()
+                        .padding(.vertical, 4)
                 }
 
                 Section("Sync") {

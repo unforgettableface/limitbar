@@ -33,6 +33,7 @@ final class RoomTracking: ObservableObject {
     @Published private(set) var live: [String] = []                 // provider ids, in the order added
     @Published private(set) var colors: [String: RingColor] = [:]
     @Published private(set) var alerts: [String: ResetAlert] = [:]  // by alert id
+    @Published private(set) var bankedReminders = ResetReminderSelections()
     @Published var message: String?
 
     private let defaults = UserDefaults.standard
@@ -43,6 +44,10 @@ final class RoomTracking: ObservableObject {
         colors = (defaults.data(forKey: "room.colors")).flatMap { try? JSONDecoder().decode([String: RingColor].self, from: $0) } ?? [:]
         let list = (defaults.data(forKey: "room.alerts")).flatMap { try? JSONDecoder().decode([ResetAlert].self, from: $0) } ?? []
         alerts = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        if let remData = defaults.data(forKey: "room.bankedReminders.v1"),
+           let decoded = try? JSONDecoder().decode(ResetReminderSelections.self, from: remData) {
+            bankedReminders = decoded
+        }
         // An activity the system ended (or that outlived a reinstall) no longer counts as live.
         if Activity<RoomActivityAttributes>.activities.isEmpty, !live.isEmpty { live = []; save() }
     }
@@ -169,6 +174,74 @@ final class RoomTracking: ObservableObject {
         }
     }
 
+    // MARK: banked reset multi-reminders
+
+    func bankedReminderLeads(for resetID: UUID) -> Set<ResetReminderLead> {
+        bankedReminders.leads(for: resetID)
+    }
+
+    func isBankedReminderSelected(_ lead: ResetReminderLead, for resetID: UUID) -> Bool {
+        bankedReminders.isSelected(lead, for: resetID)
+    }
+
+    func toggleBankedReminder(_ lead: ResetReminderLead, for reset: BankedReset) async {
+        let turningOn = !bankedReminders.isSelected(lead, for: reset.id)
+        if turningOn {
+            let center = UNUserNotificationCenter.current()
+            #if DEBUG
+            let skipAuthPrompt = ScreenshotData.isOn || ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest")
+            #else
+            let skipAuthPrompt = false
+            #endif
+            if !skipAuthPrompt {
+                let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+                guard granted else {
+                    message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
+                    return
+                }
+            }
+        }
+        bankedReminders.toggle(lead, for: reset.id)
+        save()
+        scheduleBankedReminders(for: reset)
+    }
+
+    func syncBankedReminders(_ resets: [BankedReset]) {
+        let activeIDs = Set(resets.map(\.id))
+        let before = bankedReminders
+        bankedReminders.prune(keeping: activeIDs)
+        if bankedReminders != before { save() }
+        for r in resets where !bankedReminders.leads(for: r.id).isEmpty {
+            scheduleBankedReminders(for: r)
+        }
+    }
+
+    private func scheduleBankedReminders(for reset: BankedReset) {
+        let center = UNUserNotificationCenter.current()
+        let selected = bankedReminders.leads(for: reset.id)
+        let now = Date()
+        for lead in ResetReminderLead.allCases {
+            let reqID = "room.banked.\(reset.id.uuidString).\(lead.rawValue)"
+            guard selected.contains(lead) else {
+                center.removePendingNotificationRequests(withIdentifiers: [reqID])
+                continue
+            }
+            let fire = lead.fireDate(for: reset.expiryBoundary)
+            guard fire > now else {
+                center.removePendingNotificationRequests(withIdentifiers: [reqID])
+                continue
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "\(reset.provider) reset expires in \(lead.title)"
+            content.body = "Use your banked \(reset.provider) reset now to get the most out of it."
+            content.sound = .default
+            content.threadIdentifier = "room.banked"
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fire)
+            center.add(UNNotificationRequest(identifier: reqID, content: content,
+                                             trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
+        }
+    }
+
     // MARK: new numbers
 
     func refresh(_ readings: [ProviderReading]) {
@@ -181,5 +254,6 @@ final class RoomTracking: ObservableObject {
         defaults.set(live, forKey: "room.live")
         defaults.set(try? JSONEncoder().encode(colors), forKey: "room.colors")
         defaults.set(try? JSONEncoder().encode(Array(alerts.values)), forKey: "room.alerts")
+        defaults.set(try? JSONEncoder().encode(bankedReminders), forKey: "room.bankedReminders.v1")
     }
 }

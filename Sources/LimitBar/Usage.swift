@@ -359,11 +359,28 @@ final class UsageScanner {
         save()
         if stopped { return nil }
 
+        return Self.summarize(index: index, days: days, now: now)
+    }
+
+    /// Reads the already-indexed cache file without touching CLI logs (cheap: used for companion export).
+    static func cachedSummary(cacheFile: String, now: Date = Date()) -> UsageSummary? {
+        var ist = stat()
+        guard lstat(cacheFile, &ist) == 0, ist.st_size < 64 << 20,
+              let d = try? Data(contentsOf: URL(fileURLWithPath: cacheFile)),
+              let i = try? JSONDecoder().decode(IndexFile.self, from: d),
+              i.version == Self.indexVersion,
+              i.timeZone == TimeZone.current.identifier else { return nil }
+        let days = UsageDays.window(now)
+        return summarize(index: i.files, days: days, now: now)
+    }
+
+    private static func summarize(index: [String: FileState], days: [UsageDay], now: Date) -> UsageSummary {
+        let first = days[0].key
         var vendors: [Vendor: VendorUsage] = [:]
         for v in [Vendor.codex, .grok, .gemini] {
             var b: DayBuckets = [:]
             for s in index.values where s.vendor == v {
-                for (day, models) in s.buckets {
+                for (day, models) in s.buckets where day >= first {
                     for (m, t) in models {
                         Self.add(&b, day, m, t.tokens, t.calls,
                                  inp: t.inputTokens, cw: t.cacheWriteTokens, cr: t.cacheReadTokens, out: t.outputTokens)
@@ -376,7 +393,7 @@ final class UsageScanner {
         // its history into a new file); the copy that saw the most tokens wins.
         var replies: [String: Reply] = [:]
         for s in index.values where s.vendor == .claude {
-            for (id, r) in s.replies ?? [:] where (replies[id]?.t ?? -1) < r.t { replies[id] = r }
+            for (id, r) in s.replies ?? [:] where r.d >= first && (replies[id]?.t ?? -1) < r.t { replies[id] = r }
         }
         var b: DayBuckets = [:]
         for r in replies.values { Self.add(&b, r.d, r.m, r.t, 1, inp: r.inp, cw: r.cw, cr: r.cr, out: r.out) }
