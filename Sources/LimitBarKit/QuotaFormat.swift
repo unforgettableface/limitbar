@@ -34,8 +34,12 @@ public enum QuotaFormat {
         return m > 0 ? "\(m)m" : "<1m"
     }
 
-    /// "just now", "4 min ago", "2 h ago", "3 days ago".
+    /// "just now", "4 min ago", "2 h ago", "3 days ago", or "clock ahead +…" when future-skewed.
     public static func age(_ date: Date, now: Date) -> String {
+        let futureSkew = date.timeIntervalSince(now)
+        if futureSkew > FreshnessPolicy.standard.maxFutureSkew {
+            return "clock ahead +\(duration(futureSkew))"
+        }
         let s = max(0, now.timeIntervalSince(date))
         switch s {
         case ..<60: return "just now"

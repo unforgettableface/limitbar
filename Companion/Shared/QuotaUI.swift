@@ -134,6 +134,15 @@ enum CompanionConfig {
     static var cloudContainer: String {
         Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.com.joseledea.roomies"
     }
+    static var cloudEnvironment: CloudEnvironmentName {
+        CloudEnvironmentName(infoPlistValue: Bundle.main.object(forInfoDictionaryKey: "LBCloudEnvironment") as? String)
+    }
+    static var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        if let short, let build, short != build { return "\(short) (\(build))" }
+        return build ?? short ?? "unknown"
+    }
     static var sharedDirectory: URL {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

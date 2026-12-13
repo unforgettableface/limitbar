@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var showManage = false
     @State private var restoring = false
     @State private var restoreMessage: String?
+    @State private var copiedReceipt = false
     private var resetsBinding: Binding<[BankedReset]> {
         Binding(get: { (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? [] },
                 set: { if let d = try? JSONEncoder().encode($0) { resetsData = d; BankedResetUpkeep.run(store.snapshot.readings) } })
@@ -104,13 +105,24 @@ struct SettingsView: View {
                 }
 
                 Section("Sync") {
+                    let receipt = store.diagnosticReceipt
                     LabeledContent("Last successful sync",
                                    value: store.snapshot.lastSyncSuccess.map { QuotaFormat.age($0, now: store.now) } ?? "never")
+                    LabeledContent("Cloud environment", value: receipt.cloudEnvironment.rawValue)
+                    LabeledContent("Diagnosis", value: receipt.headline)
+                    if receipt.verdict != .healthy {
+                        Text(receipt.detail).font(.footnote).foregroundStyle(.secondary)
+                    }
                     if let e = store.snapshot.lastSyncError { Text(e).font(.footnote).foregroundStyle(.secondary) }
                     ForEach(store.snapshot.sources, id: \.id) { s in
                         LabeledContent(s.name, value: s.appVersion.map { "Roomies \($0)" } ?? "")
                     }
                     Button("Sync now") { Task { await store.sync() } }
+                    Button(copiedReceipt ? "Diagnostic receipt copied" : "Copy diagnostic receipt") {
+                        UIPasteboard.general.string = receipt.redactedJSON()
+                        copiedReceipt = true
+                    }
+                    .accessibilityIdentifier("settings-copy-diagnostic-receipt")
                 }
 
                 Section {

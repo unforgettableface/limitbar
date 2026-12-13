@@ -17,6 +17,9 @@ final class CompanionStore: ObservableObject {
     @Published private(set) var settings: CompanionSettings
     @Published private(set) var syncing = false
     @Published private(set) var cloudIssue: String?
+    @Published private(set) var lastErrorKind: SyncErrorKind = .none
+    @Published private(set) var lastRejectedReasons: [String] = []
+    @Published private(set) var lastZoneNotFound = false
     @Published var now = Date()
     @Published private(set) var resetPacing = ResetPacing()
 
@@ -77,11 +80,31 @@ final class CompanionStore: ObservableObject {
     var tracked: [ProviderID] { ClaudeDuetMerge.tracked(settings.selection.tracked(available: readings, tier: tier)) }
     var trackedReadings: [ProviderReading] { tracked.compactMap { id in readings.first { $0.id == id } } }
     var lockedReadings: [ProviderReading] { readings.filter { !tracked.contains($0.id) } }
-    /// Something the dashboard should say even in its minimal look: demo data, a silent Mac, an iCloud problem.
+    /// Something the dashboard should say even in its minimal look: demo data, a silent Mac, an iCloud problem,
+    /// clock skew, environment mismatch, or schema/decode issue.
     var needsAttention: Bool {
-        snapshot.nonRealOrigin != nil || (macIsSilent && snapshot.hasRealData) || cloudIssue != nil
+        let v = diagnosticReceipt.verdict
+        return snapshot.nonRealOrigin != nil
+            || (macIsSilent && snapshot.hasRealData)
+            || cloudIssue != nil
+            || v == .clockSkew
+            || v == .environmentMismatch
+            || v == .schemaOrDecodeProblem
     }
     var macIsSilent: Bool { FreshnessPolicy.standard.macIsSilent(lastGeneratedAt: snapshot.latestGeneratedAt, now: now) }
+
+    /// Redacted diagnostic receipt classifying sync health without exposing device names, IDs, or credentials.
+    var diagnosticReceipt: SyncDiagnosticReceipt {
+        SyncDiagnosticReceipt.diagnoseCompanion(
+            snapshot: snapshot,
+            now: now,
+            cloudEnvironment: CompanionConfig.cloudEnvironment,
+            appVersion: CompanionConfig.appVersion,
+            syncErrorKind: lastErrorKind,
+            rejectedReasons: lastRejectedReasons,
+            zoneMissing: lastZoneNotFound
+        )
+    }
 
     // MARK: sync
 
@@ -107,6 +130,7 @@ final class CompanionStore: ObservableObject {
     private func syncOnce() async {
         snapshot.lastSyncAttempt = Date()
         if let issue = await cloud.accountIssue() {
+            lastErrorKind = issue.errorKind
             cloudIssue = issue.description
             snapshot.lastSyncError = issue.description
             persist(reloadWidgets: false)
@@ -126,14 +150,28 @@ final class CompanionStore: ObservableObject {
                 changed = true
             }
             if let t = result.newToken { UserDefaults.standard.set(t, forKey: tokenKey) }
+            lastZoneNotFound = result.zoneNotFound
+            lastRejectedReasons = result.rejected
+            lastErrorKind = result.rejected.isEmpty ? .none : .schemaOrDecode
             cloudIssue = result.rejected.first.map { "Some data was skipped: \($0)" }
             snapshot.lastSyncSuccess = Date()
             snapshot.lastSyncError = cloudIssue
             persist(reloadWidgets: changed)
             if changed { BankedResetUpkeep.run(snapshot.readings) }
-            try? await cloud.ensureSubscription()
+            do {
+                try await cloud.ensureSubscription()
+            } catch {
+                let subIssue = CloudSyncIssue(error)
+                if subIssue.errorKind == .environmentMismatch || subIssue.errorKind == .schemaOrDecode {
+                    lastErrorKind = subIssue.errorKind
+                    cloudIssue = subIssue.description
+                    snapshot.lastSyncError = subIssue.description
+                    persist(reloadWidgets: false)
+                }
+            }
         } catch {
             let issue = CloudSyncIssue(error)
+            lastErrorKind = issue.errorKind
             cloudIssue = issue.description
             snapshot.lastSyncError = issue.description
             persist(reloadWidgets: false)
@@ -172,6 +210,9 @@ final class CompanionStore: ObservableObject {
     /// Forget everything synced (the Mac's next publish restores it).
     func resetLocalData() {
         snapshot = .empty
+        lastErrorKind = .none
+        lastRejectedReasons = []
+        lastZoneNotFound = false
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: pacingKey)
         resetPacing = ResetPacing()

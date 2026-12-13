@@ -212,7 +212,7 @@ struct PanelView: View {
 
     var body: some View {
         Group {
-            if ui.visible {
+            if PanelAnimationPolicy.runsPeriodicCountdown(panelVisible: ui.visible) {
                 TimelineView(.periodic(from: .now, by: 30)) { _ in panelContent }
             } else {
                 panelContent

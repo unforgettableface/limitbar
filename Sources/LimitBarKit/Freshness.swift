@@ -19,13 +19,28 @@ public struct FreshnessPolicy: Sendable, Equatable {
     /// The Mac re-publishes at least this often; no envelope for `macSilentAfter` = Mac offline.
     public var heartbeat: TimeInterval
     public var macSilentAfter: TimeInterval
+    /// Maximum tolerated forward clock drift before a reading is treated as clock-skewed (never "Live").
+    public var maxFutureSkew: TimeInterval
 
     public init(freshFor: TimeInterval = 35 * 60, staleAfter: TimeInterval = 3 * 3600,
-                heartbeat: TimeInterval = 10 * 60, macSilentAfter: TimeInterval = 45 * 60) {
+                heartbeat: TimeInterval = 10 * 60, macSilentAfter: TimeInterval = 45 * 60,
+                maxFutureSkew: TimeInterval = 2 * 60) {
         self.freshFor = freshFor; self.staleAfter = staleAfter; self.heartbeat = heartbeat
-        self.macSilentAfter = macSilentAfter
+        self.macSilentAfter = macSilentAfter; self.maxFutureSkew = maxFutureSkew
     }
     public static let standard = FreshnessPolicy()
+
+    /// True when `timestamp` lies further ahead of `now` than tolerated clock drift.
+    public func isFutureSkewed(_ timestamp: Date, now: Date) -> Bool {
+        timestamp.timeIntervalSince(now) > maxFutureSkew
+    }
+
+    /// True when either the reading's own timestamp or its enclosing envelope timestamp is future-dated.
+    public func hasClockSkew(_ p: ProviderQuota, generatedAt: Date, now: Date) -> Bool {
+        if isFutureSkewed(generatedAt, now: now) { return true }
+        if let m = p.measuredAt, isFutureSkewed(m, now: now) { return true }
+        return false
+    }
 
     /// One provider's freshness. `generatedAt` is the envelope's time, used when the reading has no time.
     public func evaluate(_ p: ProviderQuota, generatedAt: Date, now: Date) -> Freshness {
@@ -33,6 +48,11 @@ public struct FreshnessPolicy: Sendable, Equatable {
         let taken = p.measuredAt ?? generatedAt
         let age = max(0, now.timeIntervalSince(taken))
         if age > staleAfter || p.status == .expired { return .stale }
+        // Never present future-dated / clock-skewed readings as Live.
+        let futureSkew = max(taken.timeIntervalSince(now), generatedAt.timeIntervalSince(now))
+        if futureSkew > maxFutureSkew {
+            return futureSkew > staleAfter ? .stale : .aging
+        }
         // A reading the Mac re-sent after a failed refresh is never "fresh", whatever its age.
         if age > freshFor || p.isCarriedOver { return .aging }
         // The Mac itself went quiet: the reading may be young, but nobody is watching it.
@@ -51,6 +71,11 @@ public struct FreshnessPolicy: Sendable, Equatable {
     public func transitions(for p: ProviderQuota, generatedAt: Date, after now: Date, limit: Int = 8) -> [Date] {
         var out: [Date] = []
         let taken = p.measuredAt ?? generatedAt
+        let furthest = max(taken, generatedAt)
+        if furthest.timeIntervalSince(now) > maxFutureSkew {
+            out.append(furthest.addingTimeInterval(-staleAfter))
+            out.append(furthest.addingTimeInterval(-maxFutureSkew))
+        }
         out.append(taken.addingTimeInterval(freshFor))
         out.append(taken.addingTimeInterval(staleAfter))
         out.append(generatedAt.addingTimeInterval(macSilentAfter))

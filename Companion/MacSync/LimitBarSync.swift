@@ -11,6 +11,7 @@ import ServiceManagement
 ///   LimitBarSync                 run as an agent: publish on every outbox change (polled every 15 s)
 ///   LimitBarSync --once          publish the current outbox once, print the result, exit (validation)
 ///   LimitBarSync --fetch         read back what the private database holds, print a summary, exit (validation)
+///   LimitBarSync --diagnose      print a redacted JSON sync diagnostic receipt without touching CloudKit
 ///   LimitBarSync --login on|off  start automatically at login (SMAppService)
 ///
 /// Prefer scripts/install-sync-agent.sh over --login: its LaunchAgent also restarts the helper if it exits.
@@ -20,16 +21,45 @@ enum SyncAgent {
     static var containerID: String {
         Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.com.joseledea.roomies"
     }
+    static var cloudEnvironment: CloudEnvironmentName {
+        CloudEnvironmentName(infoPlistValue: Bundle.main.object(forInfoDictionaryKey: "LBCloudEnvironment") as? String)
+    }
+    static var appVersion: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        if let short, let build, short != build { return "\(short) (\(build))" }
+        return build ?? short ?? "unknown"
+    }
 
     static func log(_ s: String) {
         FileHandle.standardError.write(Data("[\(ISO8601DateFormatter().string(from: Date()))] \(s)\n".utf8))
     }
 
-    static func readOutbox() throws -> QuotaEnvelope {
-        let data = try Data(contentsOf: outbox)
+    static func readOutbox(from url: URL = outbox) throws -> QuotaEnvelope {
+        let data = try Data(contentsOf: url)
         let e = try QuotaCodec.decode(data)
         guard e.origin == .collector else { throw QuotaCodecError.malformed }   // only real readings go to iCloud
         return e
+    }
+
+    static func diagnose(outboxURL: URL = outbox, now: Date = Date()) -> SyncDiagnosticReceipt {
+        var envelope: QuotaEnvelope?
+        var decodeError: String?
+        if FileManager.default.fileExists(atPath: outboxURL.path) {
+            do {
+                envelope = try readOutbox(from: outboxURL)
+            } catch {
+                decodeError = String(describing: error)
+            }
+        }
+        return SyncDiagnosticReceipt.diagnoseMacPublisher(
+            outbox: envelope,
+            outboxDecodeError: decodeError,
+            policyState: SyncPublishPolicy(),
+            now: now,
+            cloudEnvironment: cloudEnvironment,
+            appVersion: appVersion
+        )
     }
 
     static func summary(_ e: QuotaEnvelope) -> String {
@@ -44,14 +74,9 @@ enum SyncAgent {
 @MainActor
 final class SyncLoop {
     private let cloud = CloudQuotaSync(containerID: SyncAgent.containerID)
-    private var lastPublished: Date?
-    private var notBefore = Date.distantPast
-    private var failures = 0
-    private var busySince: Date?
+    private var policy = SyncPublishPolicy()
     private var timer: Timer?
     private var activity: NSObjectProtocol?
-    /// A CloudKit call that never returns would stop all publishing; past this, exit and let launchd start afresh.
-    private let stuckAfter: TimeInterval = 5 * 60
 
     func start() {
         // No windows: without this App Nap can stretch the timer far past its interval.
@@ -62,12 +87,11 @@ final class SyncLoop {
                                                           queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.failures = 0; self.notBefore = .distantPast
-                if self.busySince != nil { self.busySince = Date() }     // time asleep is not time stuck
+                self.policy.handleWake(at: Date())
                 self.tick()
             }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: policy.pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
         timer?.tolerance = 5
@@ -75,26 +99,28 @@ final class SyncLoop {
     }
 
     func tick() {
-        if let since = busySince, Date().timeIntervalSince(since) > stuckAfter {
-            SyncAgent.log("publish stuck for \(Int(stuckAfter)) s; exiting for a restart")
+        let now = Date()
+        let outbox = try? SyncAgent.readOutbox()
+        switch policy.evaluateTick(now: now, outbox: outbox) {
+        case .exitStuck:
+            SyncAgent.log("publish stuck for \(Int(policy.stuckAfter)) s; exiting for a restart")
             exit(1)
-        }
-        guard busySince == nil, Date() >= notBefore else { return }
-        guard let e = try? SyncAgent.readOutbox() else { return }             // no outbox yet, or LimitBar off
-        if let last = lastPublished, e.generatedAt <= last { return }       // nothing new since the last publish
-        busySince = Date()
-        Task { @MainActor in
-            defer { busySince = nil }
-            do {
-                try await cloud.publish(e)
-                lastPublished = e.generatedAt; failures = 0
-                SyncAgent.log("published \(SyncAgent.summary(e))")
-            } catch {
-                failures += 1
-                let issue = CloudSyncIssue(error)
-                let wait = issue.retryAfter ?? min(3600, 30 * pow(2, Double(min(failures, 7))))
-                notBefore = Date().addingTimeInterval(wait)
-                SyncAgent.log("publish failed (\(issue)); retrying in \(Int(wait)) s")
+        case .skip:
+            return
+        case .publish:
+            guard let e = outbox else { return }
+            policy.beginPublish(at: now)
+            Task { @MainActor in
+                do {
+                    try await cloud.publish(e)
+                    policy.recordSuccess(publishedGeneratedAt: e.generatedAt, at: Date())
+                    SyncAgent.log("published \(SyncAgent.summary(e))")
+                } catch {
+                    let issue = CloudSyncIssue(error)
+                    let wait = policy.recordFailure(kind: issue.errorKind, description: issue.description,
+                                                    retryAfter: issue.retryAfter, at: Date())
+                    SyncAgent.log("publish failed (\(issue)); retrying in \(Int(wait)) s")
+                }
             }
         }
     }
@@ -111,6 +137,17 @@ enum LimitBarSyncMain {
 
     static func main() {
         let args = CommandLine.arguments
+
+        if args.contains("--diagnose") {
+            let customURL: URL = {
+                if let i = args.firstIndex(of: "--outbox"), i + 1 < args.count {
+                    return URL(fileURLWithPath: args[i + 1])
+                }
+                return SyncAgent.outbox
+            }()
+            print(SyncAgent.diagnose(outboxURL: customURL).redactedJSON())
+            exit(0)
+        }
 
         if args.contains("--once") {
             runAsync {

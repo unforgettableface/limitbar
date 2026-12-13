@@ -44,6 +44,7 @@ targets:
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).refresh"]
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         CADisableMinimumFrameDurationOnPhone: true
     settings:
@@ -73,6 +74,7 @@ targets:
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).widgets
@@ -122,9 +124,12 @@ targets:
       path: MacSync/Info.plist
       properties:
         CFBundleDisplayName: Roomies Sync
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSUIElement: true
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).sync
@@ -133,7 +138,8 @@ schemes:
   LimitBarCompanion:
     build: { targets: { LimitBarCompanion: all, LimitBarWidgets: all } }
     # Local StoreKit testing: Run from Xcode uses Roomies.storekit instead of App Store Connect.
-    run: { storeKitConfiguration: Roomies.storekit }
+    # Path is relative to XcodeGen's scheme-reference resolution (one directory shallower than xcshareddata/xcschemes).
+    run: { storeKitConfiguration: ../Roomies.storekit }
     test: { targets: [LimitBarCompanionTests, LimitBarCompanionUITests] }
   LimitBarSync:
     build: { targets: { LimitBarSync: all } }

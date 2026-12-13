@@ -75,9 +75,9 @@ final class ProStore: ObservableObject {
     }
 
     /// Restore: asks the App Store to resync this Apple Account's purchases (may show a sign-in prompt).
-    func restore() async -> String? {
+    func restore(syncAccount: () async throws -> Void = { try await AppStore.sync() }) async -> String? {
         do {
-            try await AppStore.sync()
+            try await syncAccount()
             await refreshEntitlement()
             return isPro ? nil : "No active Roomies Pro subscription was found for this Apple Account."
         } catch {

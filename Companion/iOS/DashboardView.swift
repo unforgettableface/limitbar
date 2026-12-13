@@ -472,6 +472,15 @@ struct SyncStatusHeader: View {
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote).foregroundStyle(.orange)
             }
+            let receipt = store.diagnosticReceipt
+            if receipt.verdict == .clockSkew {
+                Label("\(receipt.headline): \(receipt.detail)", systemImage: "clock.badge.exclamationmark")
+                    .font(.footnote).foregroundStyle(.orange)
+            } else if (receipt.verdict == .environmentMismatch || receipt.verdict == .schemaOrDecodeProblem),
+                      store.cloudIssue == nil {
+                Label("\(receipt.headline): \(receipt.detail)", systemImage: "exclamationmark.icloud")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
             if let issue = store.cloudIssue {
                 Label(issue, systemImage: "icloud.slash").font(.footnote).foregroundStyle(.secondary)
             }

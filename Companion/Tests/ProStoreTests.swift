@@ -24,16 +24,31 @@ final class ProStoreTests: XCTestCase {
         XCTAssertTrue(products.allSatisfy { $0.type == .autoRenewable })
     }
 
-    func testPurchaseUnlocksProAndRefundLocksIt() async throws {
+    func testProStoreLoadProductsLoadsLocalProductWithoutIssue() async {
+        await ProStore.shared.loadProducts()
+        XCTAssertEqual(ProStore.shared.products.map(\.id), [ProConfig.monthlyID])
+        XCTAssertNil(ProStore.shared.loadIssue)
+    }
+
+    func testPurchaseRestoreAndRefundLifecycle() async throws {
         XCTAssertFalse(ProStore.shared.isPro)
-        let found = try await Product.products(for: [ProConfig.monthlyID])
-        let product = try XCTUnwrap(found.first)
+        let beforeRestore = await ProStore.shared.restore(syncAccount: {})
+        XCTAssertNotNil(beforeRestore)
+        XCTAssertFalse(ProStore.shared.isPro)
+
+        await ProStore.shared.loadProducts()
+        let product = try XCTUnwrap(ProStore.shared.products.first { $0.id == ProConfig.monthlyID })
         let result = try await product.purchase()
         guard case .success(.verified(let t)) = result else { return XCTFail("purchase did not succeed: \(result)") }
         await t.finish()
         await ProStore.shared.refreshEntitlement()
         XCTAssertTrue(ProStore.shared.isPro)
+        XCTAssertEqual(ProStore.shared.activeProductID, ProConfig.monthlyID)
         XCTAssertEqual(CompanionStore.shared.settings.storeEntitled, true)
+
+        let activeRestore = await ProStore.shared.restore(syncAccount: {})
+        XCTAssertNil(activeRestore)
+        XCTAssertTrue(ProStore.shared.isPro)
 
         // A refund revokes the subscription; the test store applies it asynchronously, so give it a few seconds.
         try session.refundTransaction(identifier: UInt(t.id))
@@ -44,5 +59,9 @@ final class ProStoreTests: XCTestCase {
         }
         XCTAssertFalse(ProStore.shared.isPro)
         XCTAssertEqual(CompanionStore.shared.settings.storeEntitled, false)
+
+        let postRefundRestore = await ProStore.shared.restore(syncAccount: {})
+        XCTAssertNotNil(postRefundRestore)
+        XCTAssertFalse(ProStore.shared.isPro)
     }
 }

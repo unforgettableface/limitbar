@@ -7,6 +7,7 @@ final class CompanionTests: XCTestCase {
     func testConfigComesFromInfoPlist() {
         XCTAssertTrue(CompanionConfig.appGroup.hasPrefix("group."))
         XCTAssertTrue(CompanionConfig.cloudContainer.hasPrefix("iCloud."))
+        XCTAssertEqual(CompanionConfig.cloudEnvironment, .development)
         XCTAssertNotNil(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: CompanionConfig.appGroup),
                         "App Group entitlement missing: widgets could not read the synced state")
     }
@@ -45,6 +46,7 @@ final class LiveActivityFreshnessTests: XCTestCase {
     func testOldReadingOrSystemStaleIsDimmed() {
         XCTAssertTrue(ring(taken: t0, reset: nil).asOf(t0.addingTimeInterval(36 * 60)).stale)
         XCTAssertFalse(ring(taken: t0, reset: nil).asOf(t0.addingTimeInterval(34 * 60)).stale)
+        XCTAssertTrue(ring(taken: t0.addingTimeInterval(3600), reset: nil).asOf(t0).stale)
         XCTAssertTrue(ring(taken: nil, reset: nil).asOf(t0, systemStale: true).stale)
     }
 

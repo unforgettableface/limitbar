@@ -5,7 +5,7 @@ import LimitBarKit
 /// User-facing reasons CloudKit sync is not working, from CKError codes.
 public enum CloudSyncIssue: Equatable, Sendable, CustomStringConvertible {
     case noAccount, restricted, temporarilyUnavailable, quotaExceeded, network, rateLimited(TimeInterval?),
-         notAuthenticated, other(String)
+         notAuthenticated, badContainer, permissionFailure, schemaNotDeployed, zoneNotFound, other(String)
 
     public init(_ error: Error) {
         guard let ck = error as? CKError else { self = .other(String(describing: error)); return }
@@ -19,6 +19,10 @@ public enum CloudSyncIssue: Equatable, Sendable, CustomStringConvertible {
         case .networkUnavailable, .networkFailure: self = .network
         case .quotaExceeded: self = .quotaExceeded
         case .requestRateLimited, .zoneBusy, .serviceUnavailable: self = .rateLimited(ck.retryAfterSeconds)
+        case .badContainer: self = .badContainer
+        case .permissionFailure, .missingEntitlement: self = .permissionFailure
+        case .invalidArguments: self = .schemaNotDeployed
+        case .zoneNotFound: self = .zoneNotFound
         default: self = .other("CloudKit error \(ck.code.rawValue)")
         }
     }
@@ -39,7 +43,23 @@ public enum CloudSyncIssue: Equatable, Sendable, CustomStringConvertible {
         case .network: return "No network connection"
         case .rateLimited: return "iCloud asked to wait — will retry"
         case .notAuthenticated: return "Not signed in to iCloud"
+        case .badContainer: return "iCloud container mismatch — check build environment"
+        case .permissionFailure: return "iCloud permission or environment mismatch"
+        case .schemaNotDeployed: return "iCloud schema is not deployed in this environment"
+        case .zoneNotFound: return "No iCloud quota zone yet"
         case .other(let s): return s
+        }
+    }
+    public var errorKind: SyncErrorKind {
+        switch self {
+        case .noAccount, .notAuthenticated: return .noAccount
+        case .restricted: return .restricted
+        case .temporarilyUnavailable, .rateLimited: return .rateLimited
+        case .quotaExceeded: return .quotaExceeded
+        case .network: return .network
+        case .badContainer, .permissionFailure, .zoneNotFound: return .environmentMismatch
+        case .schemaNotDeployed: return .schemaOrDecode
+        case .other: return .unknown
         }
     }
     public var retryAfter: TimeInterval? { if case .rateLimited(let t) = self { return t ?? 60 } else { return nil } }
@@ -110,6 +130,12 @@ public final class CloudQuotaSync: @unchecked Sendable {
         public var envelopes: [QuotaEnvelope]
         public var rejected: [String]          // records that failed validation (e.g. newer format), reasons only
         public var newToken: Data?
+        public var zoneNotFound: Bool
+
+        public init(envelopes: [QuotaEnvelope], rejected: [String], newToken: Data?, zoneNotFound: Bool = false) {
+            self.envelopes = envelopes; self.rejected = rejected; self.newToken = newToken
+            self.zoneNotFound = zoneNotFound
+        }
     }
 
     /// Changes in the quota zone since `token` (nil = everything). A token the server no longer accepts is
@@ -121,7 +147,7 @@ public final class CloudQuotaSync: @unchecked Sendable {
         } catch let err as CKError where err.code == .changeTokenExpired {
             return try await fetch(nil)
         } catch let err as CKError where err.code == .zoneNotFound {
-            return FetchResult(envelopes: [], rejected: [], newToken: nil)     // no Mac has published yet
+            return FetchResult(envelopes: [], rejected: [], newToken: nil, zoneNotFound: true) // no Mac has published yet
         }
     }
 

@@ -63,12 +63,21 @@ public enum IngestResult: String, Equatable, Sendable {
 public enum QuotaMerge {
     /// Folds one received envelope into the state. Pure; the caller persists the result.
     @discardableResult
-    public static func ingest(_ e: QuotaEnvelope, receivedAt: Date, into s: inout CompanionSnapshot) -> IngestResult {
+    public static func ingest(_ e: QuotaEnvelope, receivedAt: Date, into s: inout CompanionSnapshot,
+                              policy: FreshnessPolicy = .standard) -> IngestResult {
         if !e.origin.isReal, s.hasRealData { return .sampleIgnored }
         if e.origin.isReal { s.envelopes.removeAll { !$0.envelope.origin.isReal } }   // real data replaces samples
         if let i = s.envelopes.firstIndex(where: { $0.envelope.source.id == e.source.id }) {
-            let old = s.envelopes[i].envelope
-            if e.generatedAt < old.generatedAt { return .olderIgnored }
+            let prior = s.envelopes[i]
+            let old = prior.envelope
+            // If the stored envelope was future-skewed when received and is still ahead of `receivedAt`,
+            // let a newly arrived sane-clock (non-stale) envelope from the same Mac heal the clock jump.
+            let oldWasFutureSkewed = policy.isFutureSkewed(old.generatedAt, now: prior.receivedAt)
+                && policy.isFutureSkewed(old.generatedAt, now: receivedAt)
+            let incomingIsSane = !policy.isFutureSkewed(e.generatedAt, now: receivedAt)
+                && receivedAt.timeIntervalSince(e.generatedAt) <= policy.staleAfter
+            let healsFutureSkew = oldWasFutureSkewed && incomingIsSane && receivedAt >= prior.receivedAt
+            if e.generatedAt < old.generatedAt && !healsFutureSkew { return .olderIgnored }
             if e.generatedAt == old.generatedAt, e.sameContent(as: old) { return .unchanged }
             s.envelopes[i] = StoredEnvelope(envelope: e, receivedAt: receivedAt)
         } else {
