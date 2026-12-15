@@ -34,6 +34,37 @@ import Testing
         QuotaAutopilot.plan(task: task, readings: readings, history: h, manualResets: manual, now: now)
     }
 
+    @Test func workloadReroutesAnOverbookedProviderAndDefersWhenFull() {
+        let candidates = [reading(70, reset: 0.10), reading(70, provider: .claude, reset: 0.10)]
+        let result = QuotaWorkload.plan(Array(repeating: .coding, count: 6),
+                                         readings: candidates, history: QuotaHistory(), now: now)
+        #expect(result.compactMap { $0.route?.provider } == [.claude, .codex])
+        #expect(result.filter { $0.route == nil }.count == 4)
+        #expect(result.first?.remainingAfter == 5)
+        #expect(result.last?.reason.contains("already held") == true)
+    }
+
+    @Test func workloadPriorityLimitsBatchAndNeverCreditsAReset() {
+        let candidates = [reading(70, reset: 0.10)]
+        let noCredit = QuotaWorkload.plan([.overnight, .tiny], readings: candidates,
+                                           history: QuotaHistory(), now: now)
+        #expect(noCredit[0].route == nil)
+        #expect(noCredit[1].route != nil)
+        let repeated = QuotaWorkload.plan(Array(repeating: .tiny, count: 50), readings: candidates,
+                                           history: QuotaHistory(), now: now)
+        #expect(repeated.count == QuotaWorkload.maxJobs)
+        #expect(repeated[1].reservedBefore == 2)
+    }
+
+    @Test func workloadDoesNotSpendSameFamilyCapacityAcrossModels() {
+        // Unknown sharing: do not overbook the Antigravity and consumer Gemini readings.
+        let candidates = [reading(70, provider: .gemini, reset: 0.10), reading(70, provider: .geminiApp, reset: 0.10)]
+        let result = QuotaWorkload.plan(Array(repeating: .coding, count: 3),
+                                         readings: candidates, history: QuotaHistory(), now: now)
+        #expect(result.filter { $0.route != nil }.count == 1)
+        #expect(result.filter { $0.route == nil }.count == 2)
+    }
+
     @Test func measuredPaceAndUnusedArePerWindowAndClockAligned() throws {
         let h = history()
         let p = plan([reading()], h)

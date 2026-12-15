@@ -240,6 +240,12 @@ if args.contains("--statusline") {
 }
 
 #if DEBUG
+if let index = args.firstIndex(of: "--render-workload-queue") {
+    guard index + 2 < args.count, let fixture = AutopilotFixture(rawValue: args[index + 2]) else { exit(2) }
+    let produced = MainActor.assumeIsolated { AutopilotDemo.render(fixture, path: args[index + 1]) }
+    exit(produced ? 0 : 1)
+}
+
 if let index = args.firstIndex(of: "--autopilot-demo") {
     let scenario = args.indices.contains(index + 1) ? AutopilotFixture(rawValue: args[index + 1]) : .surplus
     guard let scenario else { exit(2) }
