@@ -246,6 +246,15 @@ if let index = args.firstIndex(of: "--render-workload-queue") {
     exit(produced ? 0 : 1)
 }
 
+if let i = args.firstIndex(of: "--export-quota-advice") {
+    guard args.count == i + 3, let task = QuotaTask(rawValue: args[i+2]) else { exit(2) }
+    let fixture = AutopilotFixture(rawValue: args[i+1])
+    guard fixture != nil || args[i+1] == "empty" else { exit(2) }
+    do { try QuotaAdvisoryExport.write(fixture: fixture, task: task, now: Date()) }
+    catch { exit(1) }
+    exit(0)
+}
+
 if args.contains("--forecast-receipts-demo") {
     MainActor.assumeIsolated { AutopilotDemo.show(.surplus, receipts: true) }
     exit(0)
