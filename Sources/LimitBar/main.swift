@@ -255,8 +255,13 @@ if let i = args.firstIndex(of: "--export-quota-advice") {
     exit(0)
 }
 
+if args.contains("--banked-reset-rehearsal-demo") {
+    MainActor.assumeIsolated { AutopilotDemo.show(.surplus, mode: .rehearsal) }
+    exit(0)
+}
+
 if args.contains("--forecast-receipts-demo") {
-    MainActor.assumeIsolated { AutopilotDemo.show(.surplus, receipts: true) }
+    MainActor.assumeIsolated { AutopilotDemo.show(.surplus, mode: .receipts) }
     exit(0)
 }
 

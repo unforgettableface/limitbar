@@ -1,0 +1,4 @@
+# Banked reset rehearsal (Mac fixture)
+Build with `swift build -j 2`, then run `.build/debug/LimitBar --banked-reset-rehearsal-demo`.
+Compare using the earliest expiring voucher versus waiting for a routine session refill. The rehearsal keeps the first and second expirations separate, checks that current and weekly limits are both full, and refuses to infer benefit without a queued useful job or fresh complete evidence. The job threshold is an advisory planning hold, not actual measured cost. A session refill cannot prove that the weekly cap clears, and neither a refill nor a voucher is executed by this demo.
+This is local, in-memory and synthetic; it does not read accounts, run extra work, consume, redeem or automate anything. Existing Roomies forecasts and the Council advisory file schema are unchanged.

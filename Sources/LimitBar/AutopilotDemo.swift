@@ -9,7 +9,7 @@ struct AutopilotDemo: View {
     @State private var fixture: AutopilotFixture
     @State private var task: QuotaTask = .coding
     @State private var expanded = false
-    enum Mode { case queue, single, receipts }
+    enum Mode { case queue, single, receipts, rehearsal }
     @State private var mode: Mode
     @State private var jobs: [QuotaTask] = [.coding, .overnight, .research, .tiny]
     private let now = Date()
@@ -29,21 +29,26 @@ struct AutopilotDemo: View {
             Text("Synthetic demo · recommendations only. No accounts or live usage.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Picker("Scenario", selection: $fixture) {
-                Text("Unused capacity").tag(AutopilotFixture.surplus)
-                Text("Weekly bottleneck").tag(AutopilotFixture.pressure)
-                Text("Unavailable").tag(AutopilotFixture.offline)
-                Text("Cold start").tag(AutopilotFixture.cold)
-            }.pickerStyle(.menu)
+            if mode == .queue || mode == .single {
+                Picker("Scenario", selection: $fixture) {
+                    Text("Unused capacity").tag(AutopilotFixture.surplus)
+                    Text("Weekly bottleneck").tag(AutopilotFixture.pressure)
+                    Text("Unavailable").tag(AutopilotFixture.offline)
+                    Text("Cold start").tag(AutopilotFixture.cold)
+                }.pickerStyle(.menu)
+            }
             Picker("View", selection: $mode) {
                 Text("What-if queue").tag(Mode.queue)
                 Text("Single job").tag(Mode.single)
-                Text("Forecast receipts").tag(Mode.receipts)
+                Text("Receipts").tag(Mode.receipts)
+                Text("Rehearsal").tag(Mode.rehearsal)
             }.pickerStyle(.segmented)
             if mode == .queue {
                 workload
             } else if mode == .receipts {
                 AutopilotBacktestView()
+            } else if mode == .rehearsal {
+                BankedResetRehearsalView()
             } else {
                 AutopilotCard(plan: fixture.make(now: now).plan(task), task: $task, expanded: $expanded) { _ in
                     Image(systemName: "circle.hexagongrid.fill").accessibilityHidden(true)
@@ -109,7 +114,7 @@ struct AutopilotDemo: View {
         } catch { return false }
     }
 
-    @MainActor static func show(_ fixture: AutopilotFixture, receipts: Bool = false) {
+    @MainActor static func show(_ fixture: AutopilotFixture, mode: Mode = .queue) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let window = NSWindow(
@@ -118,7 +123,7 @@ struct AutopilotDemo: View {
             backing: .buffered, defer: false
         )
         window.title = "Roomies · Quota Autopilot Demo"
-        window.contentView = NSHostingView(rootView: Self(fixture: fixture, mode: receipts ? .receipts : .queue))
+        window.contentView = NSHostingView(rootView: Self(fixture: fixture, mode: mode))
         window.isReleasedWhenClosed = false
         let close = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
             MainActor.assumeIsolated { NSApplication.shared.stop(nil) }
