@@ -1,0 +1,4 @@
+# Job start window
+On a Mac, build with `swift build -j 2`, then run `.build/debug/LimitBar --quota-start-window-demo`.
+Add `delayed` or `stale` for the other starting presets, or switch in the demo. Choose coding or overnight, and include or remove the earlier research hold. The timeline finds the first candidate that fits before the launch deadline in the selected fixture; it never treats scheduled refills as observations and doesn't assume two holds can spend the same headroom. Past-deadline, stale and lower-priority cases fail closed. The earlier forecast receipt is evaluated against comparable observations only; a refill bounds the old forecast. A future fixture is a what-if, not permission or a real booking.
+No actual accounts, resets, jobs, devices or external calls are touched. Next: demonstrate reliable matching of opt-in historical snapshots to their original receipt, before attaching any live data source.

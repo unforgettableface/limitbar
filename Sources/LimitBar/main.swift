@@ -255,6 +255,18 @@ if let i = args.firstIndex(of: "--export-quota-advice") {
     exit(0)
 }
 
+if let i = args.firstIndex(of: "--quota-start-window-demo") {
+    let fixture: QuotaStartWindowView.Fixture = if args.indices.contains(i + 1) {
+        switch args[i+1] {
+        case "delayed": .delayed
+        case "stale": .stale
+        default: .normal
+        }
+    } else { .normal }
+    MainActor.assumeIsolated { AutopilotDemo.show(.surplus, mode: .timeline, startFixture: fixture) }
+    exit(0)
+}
+
 if args.contains("--banked-reset-rehearsal-demo") {
     MainActor.assumeIsolated { AutopilotDemo.show(.surplus, mode: .rehearsal) }
     exit(0)

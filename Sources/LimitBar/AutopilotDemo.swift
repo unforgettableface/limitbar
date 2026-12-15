@@ -9,12 +9,14 @@ struct AutopilotDemo: View {
     @State private var fixture: AutopilotFixture
     @State private var task: QuotaTask = .coding
     @State private var expanded = false
-    enum Mode { case queue, single, receipts, rehearsal }
+    enum Mode { case queue, single, receipts, rehearsal, timeline }
     @State private var mode: Mode
     @State private var jobs: [QuotaTask] = [.coding, .overnight, .research, .tiny]
     private let now = Date()
+    private let startFixture: QuotaStartWindowView.Fixture
 
-    init(fixture: AutopilotFixture, mode: Mode = .queue) {
+    init(fixture: AutopilotFixture, mode: Mode = .queue, startFixture: QuotaStartWindowView.Fixture = .normal) {
+        self.startFixture = startFixture
         _mode = State(initialValue: mode)
         _fixture = State(initialValue: fixture)
     }
@@ -42,6 +44,7 @@ struct AutopilotDemo: View {
                 Text("Single job").tag(Mode.single)
                 Text("Receipts").tag(Mode.receipts)
                 Text("Rehearsal").tag(Mode.rehearsal)
+                Text("Timeline").tag(Mode.timeline)
             }.pickerStyle(.segmented)
             if mode == .queue {
                 workload
@@ -49,6 +52,8 @@ struct AutopilotDemo: View {
                 AutopilotBacktestView()
             } else if mode == .rehearsal {
                 BankedResetRehearsalView()
+            } else if mode == .timeline {
+                QuotaStartWindowView(fixture: startFixture)
             } else {
                 AutopilotCard(plan: fixture.make(now: now).plan(task), task: $task, expanded: $expanded) { _ in
                     Image(systemName: "circle.hexagongrid.fill").accessibilityHidden(true)
@@ -114,7 +119,7 @@ struct AutopilotDemo: View {
         } catch { return false }
     }
 
-    @MainActor static func show(_ fixture: AutopilotFixture, mode: Mode = .queue) {
+    @MainActor static func show(_ fixture: AutopilotFixture, mode: Mode = .queue, startFixture: QuotaStartWindowView.Fixture = .normal) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let window = NSWindow(
@@ -123,7 +128,7 @@ struct AutopilotDemo: View {
             backing: .buffered, defer: false
         )
         window.title = "Roomies · Quota Autopilot Demo"
-        window.contentView = NSHostingView(rootView: Self(fixture: fixture, mode: mode))
+        window.contentView = NSHostingView(rootView: Self(fixture: fixture, mode: mode, startFixture: startFixture))
         window.isReleasedWhenClosed = false
         let close = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
             MainActor.assumeIsolated { NSApplication.shared.stop(nil) }
