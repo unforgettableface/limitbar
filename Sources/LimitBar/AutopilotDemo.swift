@@ -18,32 +18,33 @@ struct AutopilotDemo: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Roomies Quota Autopilot").font(.title2.bold())
-                Text("Synthetic demo · recommendations only. No accounts or live usage.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Picker("Scenario", selection: $fixture) {
-                    Text("Unused capacity").tag(AutopilotFixture.surplus)
-                    Text("Weekly bottleneck").tag(AutopilotFixture.pressure)
-                    Text("Unavailable").tag(AutopilotFixture.offline)
-                    Text("Cold start").tag(AutopilotFixture.cold)
-                }.pickerStyle(.menu)
-                Picker("View", selection: $queueMode) {
-                    Text("What-if queue").tag(true)
-                    Text("Single job").tag(false)
-                }.pickerStyle(.segmented)
-                if queueMode {
-                    workload
-                } else {
-                    AutopilotCard(plan: fixture.make(now: now).plan(task), task: $task, expanded: $expanded) { _ in
-                        Image(systemName: "circle.hexagongrid.fill").accessibilityHidden(true)
-                    }
+        ScrollView { content }.frame(minWidth: 360, minHeight: 440)
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Roomies Quota Autopilot").font(.title2.bold())
+            Text("Synthetic demo · recommendations only. No accounts or live usage.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Picker("Scenario", selection: $fixture) {
+                Text("Unused capacity").tag(AutopilotFixture.surplus)
+                Text("Weekly bottleneck").tag(AutopilotFixture.pressure)
+                Text("Unavailable").tag(AutopilotFixture.offline)
+                Text("Cold start").tag(AutopilotFixture.cold)
+            }.pickerStyle(.menu)
+            Picker("View", selection: $queueMode) {
+                Text("What-if queue").tag(true)
+                Text("Single job").tag(false)
+            }.pickerStyle(.segmented)
+            if queueMode {
+                workload
+            } else {
+                AutopilotCard(plan: fixture.make(now: now).plan(task), task: $task, expanded: $expanded) { _ in
+                    Image(systemName: "circle.hexagongrid.fill").accessibilityHidden(true)
                 }
-            }.padding(20)
-        }
-        .frame(minWidth: 360, minHeight: 440)
+            }
+        }.padding(20)
     }
 
     private var workload: some View {
@@ -89,7 +90,7 @@ struct AutopilotDemo: View {
 
     @MainActor static func render(_ fixture: AutopilotFixture, path: String) -> Bool {
         _ = NSApplication.shared
-        let view = Self(fixture: fixture).frame(width: 520, height: 620)
+        let view = Self(fixture: fixture).content.frame(width: 520, height: 620, alignment: .topLeading)
             .background(Color(nsColor: .windowBackgroundColor))
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
