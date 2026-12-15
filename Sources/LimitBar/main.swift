@@ -246,6 +246,11 @@ if let index = args.firstIndex(of: "--render-workload-queue") {
     exit(produced ? 0 : 1)
 }
 
+if args.contains("--forecast-receipts-demo") {
+    MainActor.assumeIsolated { AutopilotDemo.show(.surplus, receipts: true) }
+    exit(0)
+}
+
 if let index = args.firstIndex(of: "--autopilot-demo") {
     let scenario = args.indices.contains(index + 1) ? AutopilotFixture(rawValue: args[index + 1]) : .surplus
     guard let scenario else { exit(2) }

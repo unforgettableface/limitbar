@@ -9,11 +9,13 @@ struct AutopilotDemo: View {
     @State private var fixture: AutopilotFixture
     @State private var task: QuotaTask = .coding
     @State private var expanded = false
-    @State private var queueMode = true
+    enum Mode { case queue, single, receipts }
+    @State private var mode: Mode
     @State private var jobs: [QuotaTask] = [.coding, .overnight, .research, .tiny]
     private let now = Date()
 
-    init(fixture: AutopilotFixture) {
+    init(fixture: AutopilotFixture, mode: Mode = .queue) {
+        _mode = State(initialValue: mode)
         _fixture = State(initialValue: fixture)
     }
 
@@ -33,12 +35,15 @@ struct AutopilotDemo: View {
                 Text("Unavailable").tag(AutopilotFixture.offline)
                 Text("Cold start").tag(AutopilotFixture.cold)
             }.pickerStyle(.menu)
-            Picker("View", selection: $queueMode) {
-                Text("What-if queue").tag(true)
-                Text("Single job").tag(false)
+            Picker("View", selection: $mode) {
+                Text("What-if queue").tag(Mode.queue)
+                Text("Single job").tag(Mode.single)
+                Text("Forecast receipts").tag(Mode.receipts)
             }.pickerStyle(.segmented)
-            if queueMode {
+            if mode == .queue {
                 workload
+            } else if mode == .receipts {
+                AutopilotBacktestView()
             } else {
                 AutopilotCard(plan: fixture.make(now: now).plan(task), task: $task, expanded: $expanded) { _ in
                     Image(systemName: "circle.hexagongrid.fill").accessibilityHidden(true)
@@ -104,7 +109,7 @@ struct AutopilotDemo: View {
         } catch { return false }
     }
 
-    @MainActor static func show(_ fixture: AutopilotFixture) {
+    @MainActor static func show(_ fixture: AutopilotFixture, receipts: Bool = false) {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let window = NSWindow(
@@ -113,7 +118,7 @@ struct AutopilotDemo: View {
             backing: .buffered, defer: false
         )
         window.title = "Roomies · Quota Autopilot Demo"
-        window.contentView = NSHostingView(rootView: Self(fixture: fixture))
+        window.contentView = NSHostingView(rootView: Self(fixture: fixture, mode: receipts ? .receipts : .queue))
         window.isReleasedWhenClosed = false
         let close = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
             MainActor.assumeIsolated { NSApplication.shared.stop(nil) }
