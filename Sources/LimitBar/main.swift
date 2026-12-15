@@ -240,6 +240,13 @@ if args.contains("--statusline") {
 }
 
 #if DEBUG
+if let index = args.firstIndex(of: "--autopilot-demo") {
+    let scenario = args.indices.contains(index + 1) ? AutopilotFixture(rawValue: args[index + 1]) : .surplus
+    guard let scenario else { exit(2) }
+    MainActor.assumeIsolated { AutopilotDemo.show(scenario) }
+    exit(0)
+}
+
 // --render-autopilot out.png surplus|pressure|offline|cold tiny|coding|research|overnight [expanded] [light]
 // Only normalized demo data. Never load the current provider cache or scan Usage for captures.
 if let i = args.firstIndex(of: "--render-autopilot") {
