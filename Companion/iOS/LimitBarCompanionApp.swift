@@ -4,6 +4,9 @@ import UIKit
 
 final class CompanionAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        #if DEBUG
+        if ScreenshotData.isOn { return true }
+        #endif
         // CloudKit's silent push (database subscription) when a Mac publishes. Needs no user permission.
         app.registerForRemoteNotifications()
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CompanionStore.refreshTaskID, using: nil) { task in
@@ -38,9 +41,17 @@ struct LimitBarCompanionApp: App {
             DashboardView()
                 .environmentObject(store)
                 .task { await store.sync(reason: "launch") }
-                .task { await ProStore.shared.start() }
+                .task {
+                    #if DEBUG
+                    if ScreenshotData.isOn { return }
+                    #endif
+                    await ProStore.shared.start()
+                }
         }
         .onChange(of: phase) { _, p in
+            #if DEBUG
+            if ScreenshotData.isOn { return }
+            #endif
             if p == .active {
                 Task { await store.sync(reason: "foreground") }
                 Task { await ProStore.shared.refreshEntitlement() }

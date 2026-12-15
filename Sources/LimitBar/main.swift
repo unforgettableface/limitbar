@@ -5,6 +5,8 @@ import LimitBarKit
 
 let args = CommandLine.arguments
 
+if args.contains("--use-next") { AutopilotCommand.run(args) }
+
 // `LimitBar --probe [--web]` asks every CLI once and prints what limitbar would show, as JSON
 // (with --web also Muse, Devin and Claude Duet):
 // state (ok / missing / untrusted / signedOut / failed), plan, windows. Nothing else of the account.
@@ -238,6 +240,35 @@ if args.contains("--statusline") {
 }
 
 #if DEBUG
+// --render-autopilot out.png surplus|pressure|offline|cold tiny|coding|research|overnight [expanded] [light]
+// Only normalized demo data. Never load the current provider cache or scan Usage for captures.
+if let i = args.firstIndex(of: "--render-autopilot") {
+    guard i + 3 < args.count, let fixture = AutopilotFixture(rawValue: args[i + 2]),
+          let task = QuotaTask(rawValue: args[i + 3]) else { exit(2) }
+    MainActor.assumeIsolated {
+        _ = NSApplication.shared
+        let light = args.contains("light")
+        NSApp.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        let ui = PanelState()
+        ui.autopilotTask = task
+        ui.autopilotExpanded = args.contains("expanded")
+        let store = Store(preview: fixture.make())
+        let view = PanelView(store: store, usage: UsageStore(), ui: ui, onQuit: {})
+            .background(PanelBackdrop(ui: ui))
+            .overlay(PanelRim(ui: ui))
+            .clipShape(RoundedRectangle(cornerRadius: PanelSurface.cornerRadius, style: .continuous))
+            .padding(16)
+            .background(Color(white: light ? 0.86 : 0.07))
+            .environment(\.colorScheme, light ? .light : .dark)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        guard let image = renderer.cgImage,
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { exit(1) }
+        do { try data.write(to: URL(fileURLWithPath: args[i + 1])) } catch { exit(1) }
+    }
+    exit(0)
+}
+
 // `LimitBar --render-panel <out.png> [limits|usage] [today|week]` (debug builds only): the panel drawn
 // offscreen from the cached limits and the real usage logs, for checking layout without the menu bar.
 if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {

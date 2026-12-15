@@ -19,6 +19,8 @@ final class CompanionStore: ObservableObject {
     @Published private(set) var cloudIssue: String?
     @Published var now = Date()
     @Published private(set) var resetPacing = ResetPacing()
+    @Published private(set) var quotaHistory = QuotaHistory()
+    private let historyKey = "local.autopilot.v1"
 
     private let files = CompanionConfig.files
     private lazy var cloud = CloudQuotaSync(containerID: CompanionConfig.cloudContainer)
@@ -31,6 +33,13 @@ final class CompanionStore: ObservableObject {
         snapshot = files.loadState()
         settings = files.loadSettings()
         #if DEBUG
+        if let fixture = ScreenshotData.autopilot {
+            let scenario = fixture.make(now: now)
+            snapshot = scenario.snapshot
+            quotaHistory = scenario.history
+            settings = CompanionSettings(debugTier: .pro)
+            return
+        }
         if ScreenshotData.isOn {           // in memory only: nothing below runs, nothing is saved or synced
             snapshot = ScreenshotData.snapshot()
             settings.debugTier = .pro
@@ -40,7 +49,8 @@ final class CompanionStore: ObservableObject {
         #endif
         if let data = UserDefaults.standard.data(forKey: pacingKey),
            let prior = try? JSONDecoder().decode(ResetPacing.self, from: data) { resetPacing = prior }
-        recordResetPacing(in: snapshot.readings)
+        quotaHistory = .restore(UserDefaults.standard.data(forKey: historyKey))
+        observeUsage(in: snapshot.readings)
         RoomTracking.shared.refresh(snapshot.readings)
         #if DEBUG
         importDebugEnvelope()
@@ -61,7 +71,9 @@ final class CompanionStore: ObservableObject {
         guard let path = ProcessInfo.processInfo.environment["LB_IMPORT_ENVELOPE"],
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let e = try? QuotaCodec.decode(data) else { return }
-        QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot)
+        if QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot) == .accepted {
+            observeUsage(in: snapshot.readings)
+        }
         try? files.saveState(snapshot)
         WidgetCenter.shared.reloadAllTimelines()
     }
@@ -122,7 +134,7 @@ final class CompanionStore: ObservableObject {
             var changed = false
             for e in result.envelopes.sorted(by: { $0.generatedAt < $1.generatedAt })
                 where QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot) == .accepted {
-                recordResetPacing(in: snapshot.readings)
+                observeUsage(in: snapshot.readings)
                 changed = true
             }
             if let t = result.newToken { UserDefaults.standard.set(t, forKey: tokenKey) }
@@ -175,6 +187,8 @@ final class CompanionStore: ObservableObject {
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: pacingKey)
         resetPacing = ResetPacing()
+        UserDefaults.standard.removeObject(forKey: historyKey)
+        quotaHistory = QuotaHistory()
         persist(reloadWidgets: true)
     }
 
@@ -183,7 +197,12 @@ final class CompanionStore: ObservableObject {
         return resetPacing.estimate(for: reset, current: reading, now: now)
     }
 
-    private func recordResetPacing(in readings: [ProviderReading]) {
+    private func observeUsage(in readings: [ProviderReading]) {
+        var history = quotaHistory
+        if history.record(readings, now: Date()), let data = history.localData {
+            quotaHistory = history
+            UserDefaults.standard.set(data, forKey: historyKey)
+        }
         guard let reading = readings.first(where: { $0.id == .codex }) else { return }
         var updated = resetPacing
         guard updated.record(reading, now: Date()), let data = try? JSONEncoder().encode(updated) else { return }

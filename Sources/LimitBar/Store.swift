@@ -42,9 +42,30 @@ final class Store: ObservableObject {
 
     /// Banked resets the enabled providers report plus the typed-in ones, soonest first.
     var bankedResets: [BankedReset] {
-        let quotas = Vendor.allCases.filter { ProviderSettings.enabled($0) }.compactMap { snaps[$0] }.map(CompanionExport.provider)
+        let quotas = quotaReadings(now: Date()).map(\.quota)
         let reported = BankedReset.reported(by: quotas)
         return BankedReset.active(BankedReset.unreported(manualResets, reported: reported) + reported, at: Date())
+    }
+
+    @Published private(set) var quotaHistory = QuotaHistory()
+    private(set) var cachedModels: [ProviderID: [String]] = [:]
+    private var quotaSource = SourceDevice(id: "local", name: "Mac")
+    private var historyFile: String { "\(Paths.cache)/autopilot.v1.json" }
+
+    func quotaReadings(now: Date) -> [ProviderReading] {
+        let enabled = snaps.filter { !quotaHistory.origin.isReal || ProviderSettings.enabled($0.key) }
+        return CompanionExport.envelope(enabled, source: quotaSource, now: now, origin: quotaHistory.origin).readings
+    }
+
+    private func observeQuotas() {
+        let now = Date()
+        var updated = quotaHistory
+        // Include disabled snapshots so switching a provider off also removes its old history.
+        let readings = snaps.values.map { ProviderReading(quota: CompanionExport.provider($0), source: quotaSource,
+                                                         generatedAt: now, origin: .collector) }
+        guard updated.record(readings, now: now) else { return }
+        quotaHistory = updated
+        if let data = updated.localData { Paths.write(data, to: historyFile) }
     }
 
     private let queue = DispatchQueue(label: "limitbar.fetch", qos: .utility)
@@ -140,6 +161,7 @@ final class Store: ObservableObject {
     /// Vendors the panel lists: turned on, and for CLI vendors installed. Missing ones get one quiet line.
     var installed: [Vendor] {
         Vendor.allCases.filter { v in
+            if !quotaHistory.origin.isReal { return snaps[v] != nil }
             guard ProviderSettings.enabled(v) else { return false }
             guard let s = snaps[v] else { return true }
             return s.state != .missing && s.state != .disabled
@@ -205,6 +227,26 @@ final class Store: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// Render the same panel as live, including the existing Snapshot → QuotaEnvelope mapping.
+    /// No migration, cache load, provider request, publication or reminder scheduling.
+    init(preview: AutopilotFixture.Scenario) {
+        manualResets = []
+        quotaHistory = preview.history
+        for reading in preview.snapshot.readings {
+            let q = reading.quota
+            guard let v = Vendor(rawValue: q.id.rawValue) else { continue }
+            quotaSource = reading.source
+            let windows = q.windows.map { Window(label: $0.label, short: $0.shortLabel, used: $0.usedPercent,
+                                                 resetsAt: $0.resetsAt, resetDateOnly: $0.resetIsDateOnly) }
+            snaps[v] = Snapshot(vendor: v, state: VendorState(rawValue: q.status.rawValue) ?? .failed,
+                                bar: windows.first, windows: windows, measuredAt: q.measuredAt,
+                                error: q.isCarriedOver ? "Couldn't read — showing last known values" : nil,
+                                resetCredits: q.bankedResets)
+        }
+    }
+    #endif
+
     /// `live: false` only loads the cached readings: no CLI runs, no timers (debug panel renders).
     init(live: Bool = true) {
         #if DEBUG
@@ -216,6 +258,10 @@ final class Store: ObservableObject {
         #endif
         loadCache()
         guard live else { return }
+        if CompanionExport.enabled { quotaSource.id = CompanionExport.sourceID }
+        quotaHistory = .restore(try? Data(contentsOf: URL(fileURLWithPath: historyFile)))
+        cachedModels = UsageScanner.cachedSummary(cacheFile: "\(Paths.cache)/usage.json")?.modelHints ?? [:]
+        observeQuotas()
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.asleep = true }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -419,6 +465,7 @@ final class Store: ObservableObject {
     }
 
     private func saveCache() {
+        observeQuotas()
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
         // Only readings worth showing again: never an error-only snapshot. No raw response is ever kept.
         let keep = snaps.filter { $0.value.state == .ok || ($0.value.state == .expired && !$0.value.windows.isEmpty) || $0.key.kind == .cli }

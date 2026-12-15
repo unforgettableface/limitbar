@@ -5,7 +5,12 @@ import LimitBarKit
 /// App Store screenshots only (DEBUG, `-RoomiesScreenshots`): a believable, fresh-looking set of providers held in
 /// memory. Never saved, synced or shown in a release build.
 enum ScreenshotData {
-    static var isOn: Bool { ProcessInfo.processInfo.arguments.contains("-RoomiesScreenshots") }
+    static var autopilot: AutopilotFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-RoomiesAutopilot"), i + 1 < args.count else { return nil }
+        return AutopilotFixture(rawValue: args[i + 1])
+    }
+    static var isOn: Bool { autopilot != nil || ProcessInfo.processInfo.arguments.contains("-RoomiesScreenshots") }
 
     static func snapshot(now: Date = Date()) -> CompanionSnapshot {
         func w(_ label: String, _ short: String, _ used: Double, _ resetIn: TimeInterval) -> QuotaWindow {

@@ -1,4 +1,5 @@
 import LimitBarKit
+import RoomiesUI
 import SwiftUI
 
 struct DashboardView: View {
@@ -17,6 +18,8 @@ struct DashboardView: View {
         #endif
         return .limits
     }()
+    @State private var autopilotTask = QuotaTask.coding
+    @State private var autopilotExpanded = false
     @State private var showSettings = false
     @State private var showBanked = false
     @State private var quickAddProvider: String?
@@ -24,7 +27,10 @@ struct DashboardView: View {
     @State private var showPaywall = false
     @AppStorage("dashboard.bankedResets.v1") private var resetsData = Data()
     private var resets: [BankedReset] {
-        (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? []
+        #if DEBUG
+        if ScreenshotData.autopilot != nil { return [] }
+        #endif
+        return (try? JSONDecoder().decode([BankedReset].self, from: resetsData)) ?? []
     }
     private var resetBinding: Binding<[BankedReset]> {
         Binding(get: { resets }, set: {
@@ -109,6 +115,9 @@ struct DashboardView: View {
             }
             .sheet(isPresented: $showPaywall) { PaywallView() }
             .onAppear {
+                #if DEBUG
+                if ScreenshotData.autopilot != nil { return }
+                #endif
                 BankedResetUpkeep.run(store.snapshot.readings)
                 tracking.syncBankedReminders(allResets)
             }
@@ -149,6 +158,18 @@ struct DashboardView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+            }
+
+            if !store.trackedReadings.isEmpty {
+                let plan = QuotaAutopilot.plan(task: autopilotTask, readings: store.trackedReadings,
+                                               history: store.quotaHistory, manualResets: resets, now: store.now)
+                AutopilotCard(plan: plan, task: $autopilotTask, expanded: $autopilotExpanded) { id in
+                    PhoneVendorMark(id: id, size: 22)
+                }
+                .phoneGlassCard(cornerRadius: 18)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
             }
 
             ForEach(rows) { row in

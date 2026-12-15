@@ -12,6 +12,7 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "LimitBarKit", targets: ["LimitBarKit"]),
+        .library(name: "RoomiesUI", targets: ["RoomiesUI"]),
         // CloudKit transport. Only for the team-signed companion targets (Companion/): never linked into the
         // ad-hoc signed menu bar app, which has no iCloud entitlement.
         .library(name: "LimitBarCloud", targets: ["LimitBarCloud"]),
@@ -26,9 +27,10 @@ let package = Package(
             dependencies: ["LimitBarKit"],
             path: "Sources/LimitBarCloud"
         ),
+        .target(name: "RoomiesUI", dependencies: ["LimitBarKit"]),
         .executableTarget(
             name: "LimitBar",
-            dependencies: ["LimitBarKit"],
+            dependencies: ["LimitBarKit", "RoomiesUI"],
             path: "Sources/LimitBar",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

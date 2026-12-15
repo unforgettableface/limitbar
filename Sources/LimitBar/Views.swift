@@ -1,5 +1,6 @@
 import AppKit
 import LimitBarKit
+import RoomiesUI
 import ServiceManagement
 import SwiftUI
 
@@ -190,8 +191,19 @@ final class PanelState: ObservableObject {
     @Published var visible = false
     /// The provider a banked reset is being typed in for; nil = the form is closed.
     @Published var addingReset: Vendor?
+    @Published var autopilotTask = QuotaTask.coding
+    @Published var autopilotExpanded = false
 
     init() {
+        #if DEBUG
+        if CommandLine.arguments.contains("--render-autopilot") {
+            page = .limits
+            range = .week
+            sort = .standard
+            look = .solid
+            return
+        }
+        #endif
         page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
         range = Range(rawValue: UserDefaults.standard.string(forKey: "usageRange") ?? "") ?? .week
         sort = ProviderSort(rawValue: UserDefaults.standard.string(forKey: "limitsSort") ?? "") ?? .standard
@@ -277,7 +289,7 @@ struct PanelView: View {
 
     private func limitsSnapshot(for v: Vendor) -> Snapshot? {
         guard v == .claude else { return store.snaps[v] }
-        guard ProviderSettings.enabled(.claude) else { return nil }
+        guard store.installed.contains(.claude) else { return nil }
         return mergedClaudeSnapshot(claude: store.snaps[.claude], duet: store.snaps[.duet])
     }
 
@@ -300,6 +312,15 @@ struct PanelView: View {
                          add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
                 .panelCard()
         }
+        if !cards.isEmpty || !store.manualResets.isEmpty {
+            let plan = QuotaAutopilot.plan(task: ui.autopilotTask, readings: store.quotaReadings(now: now),
+                                           history: store.quotaHistory, manualResets: store.manualResets,
+                                           recentModels: usage.summary?.modelHints ?? store.cachedModels, now: now)
+            AutopilotCard(plan: plan, task: $ui.autopilotTask, expanded: $ui.autopilotExpanded) { provider in
+                if let vendor = Vendor(rawValue: provider.rawValue) { VendorMark(vendor: vendor) }
+            }
+            .panelCard()
+        }
         let rows = BankedReset.interleave(ui.sort.apply(to: cards, now: now, quota: limitsQuota), banked: store.bankedResets,
                                           sort: ui.sort, now: now, quota: limitsQuota)
         let firstBankedID: UUID? = rows.compactMap { if case .banked(let b) = $0 { return b.id } else { return nil } }.first
@@ -321,7 +342,7 @@ struct PanelView: View {
                     .panelCard()
             }
         }
-        let missing = Vendor.cliCases.filter { ProviderSettings.enabled($0) && !store.installed.contains($0) }
+        let missing = Vendor.cliCases.filter { store.quotaHistory.origin.isReal && ProviderSettings.enabled($0) && !store.installed.contains($0) }
         if !missing.isEmpty {
             MissingRow(vendors: missing).panelCard()
         }

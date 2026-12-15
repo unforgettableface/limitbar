@@ -22,6 +22,8 @@ targets:
         product: LimitBarKit
       - package: LimitBar
         product: LimitBarCloud
+      - package: LimitBar
+        product: RoomiesUI
       - target: LimitBarWidgets
     entitlements:
       path: Config/App.entitlements
