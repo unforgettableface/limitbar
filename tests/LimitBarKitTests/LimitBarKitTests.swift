@@ -272,6 +272,37 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         #expect(QuotaFormat.reset(window("5-hour", 10, resetIn: -10), now: now) == "Reset since last reading")
         #expect(QuotaFormat.reset(window("5-hour", 10, resetIn: nil), now: now) == nil)
     }
+
+    @Test func dateOnlyResetTextUsesTheRawProviderDayThroughThatDay() throws {
+        var ny = Calendar(identifier: .gregorian)
+        ny.timeZone = try #require(TimeZone(identifier: "America/New_York"))
+        let locale = Locale(identifier: "en_US")
+        func dayText(_ date: Date) -> String {
+            let f = DateFormatter()
+            f.calendar = ny; f.locale = locale; f.timeZone = ny.timeZone
+            f.setLocalizedDateFormatFromTemplate("EEE MMM d")
+            return f.string(from: date)
+        }
+        let dayStart = try #require(ny.date(from: DateComponents(year: 2026, month: 12, day: 9)))
+        let w = QuotaWindow(id: "week", label: "Week", shortLabel: "w", period: .week,
+                            usedPercent: 20, resetsAt: dayStart, resetIsDateOnly: true)
+        let rawDay = "Resets \(dayText(dayStart))"
+
+        #expect(QuotaFormat.reset(w, now: dayStart.addingTimeInterval(-3600), calendar: ny, locale: locale) == rawDay)
+        #expect(QuotaFormat.reset(w, now: dayStart.addingTimeInterval(12 * 3600), calendar: ny, locale: locale) == rawDay)
+        #expect(QuotaFormat.reset(w, now: dayStart.addingTimeInterval(86_399), calendar: ny, locale: locale) == rawDay)
+        #expect(rawDay != "Resets \(dayText(dayStart.addingTimeInterval(86_400)))")
+        #expect(QuotaFormat.reset(w, now: dayStart.addingTimeInterval(86_400), calendar: ny, locale: locale) == "Reset since last reading")
+    }
+
+    @Test func timedResetTextStillUsesTheExactResetMoment() {
+        let reset = now.addingTimeInterval(2 * 3600 + 15 * 60)
+        let w = QuotaWindow(id: "5-hour", label: "5-hour", shortLabel: "5h", period: .fiveHour,
+                            usedPercent: 10, resetsAt: reset, resetIsDateOnly: false)
+        #expect(QuotaFormat.reset(w, now: now) == "Resets in 2h 15m")
+        #expect(QuotaFormat.reset(w, now: reset.addingTimeInterval(-1)) == "Resets in <1m")
+        #expect(QuotaFormat.reset(w, now: reset) == "Reset since last reading")
+    }
     @Test func accessibilitySentence() {
         let p = provider(.claude, used: 42)
         let s = QuotaFormat.accessibility(p, p.windows[0], freshness: .stale, now: now)

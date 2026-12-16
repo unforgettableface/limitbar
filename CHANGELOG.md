@@ -1,5 +1,9 @@
 # Changelog
 
+## Roomies V25
+
+- **iOS date-only reset parity:** Live Activities now show the provider's raw reset day for date-only windows instead of counting down to the internal end-of-day boundary. The `+24 hour` boundary remains only operational: reset-passed detection, expiry redraws, alert scheduling, ordering, freshness, and timed-reset countdowns are unchanged. Added regressions for raw date-only display, exact timed resets, expiration at the end of the raw day, timezone-aware formatting, and older Live Activity payload decoding.
+
 ## Roomies V24 (Paid-Pilot Reliability Checkpoint — Isolated Branch)
 
 - **Freshness, clock-skew & Lock Screen widget hardening:** Added `maxFutureSkew` (`120 s`) to `FreshnessPolicy` so future-dated or clock-skewed readings are never presented as `Live` (`QuotaFormat.age` reports `"clock ahead +..."`, Live Activity rings dim via `RoomActivityAttributes.Ring.asOf`, and `QuotaMerge` + `SyncPublishPolicy` automatically heal after NTP steps the Mac clock back). Fixed Lock Screen `.accessoryInline`, `.accessoryRectangular`, and `.accessoryCircular` widgets to display `—` / empty gauge instead of obsolete percentages once `resetPassed(at:)` is true.

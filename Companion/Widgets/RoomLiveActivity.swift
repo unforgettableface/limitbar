@@ -79,7 +79,12 @@ private struct LockScreenRings: View {
                         .frame(width: 58, height: 58)
                         .modifier(ClearGlass())
                     Text(r.name).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                    if let reset = r.resetsAt, reset > Date() {
+                    if let text = r.resetText {
+                        Text(text)
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .lineLimit(2).minimumScaleFactor(0.75)
+                            .multilineTextAlignment(.center).frame(maxWidth: 70)
+                    } else if let reset = r.resetsAt, reset > Date() {
                         Text(timerInterval: Date()...reset, countsDown: true)
                             .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                             .multilineTextAlignment(.center).frame(maxWidth: 70)

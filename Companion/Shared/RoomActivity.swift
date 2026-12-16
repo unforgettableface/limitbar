@@ -38,7 +38,10 @@ struct RoomActivityAttributes: ActivityAttributes {
         var name: String
         var window: String          // "5-hour", "Week", …
         var usedPercent: Double?
+        /// Operational expiry boundary. For a date-only reset this is the end of the raw provider day.
         var resetsAt: Date?
+        /// Ready-formatted raw provider day for a date-only reset; nil for timed resets and older payloads.
+        var resetText: String? = nil
         var color: RingColor
         var stale: Bool
         /// When the provider was last read (nil in activities started by older builds).
@@ -52,6 +55,7 @@ struct RoomActivityAttributes: ActivityAttributes {
             if let reset = resetsAt, reset <= now {
                 r.usedPercent = nil
                 r.resetsAt = nil
+                r.resetText = nil
                 r.window = "Reset"
             }
             let skewed = takenAt.map { policy.isFutureSkewed($0, now: now) } ?? false
