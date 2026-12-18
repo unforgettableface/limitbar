@@ -119,7 +119,8 @@ final class SyncLoop {
                     let issue = CloudSyncIssue(error)
                     let wait = policy.recordFailure(kind: issue.errorKind, description: issue.description,
                                                     retryAfter: issue.retryAfter, at: Date())
-                    SyncAgent.log("publish failed (\(issue)); retrying in \(Int(wait)) s")
+                    let context = (error as? CloudPublishFailure).map { " \($0)" } ?? ""
+                    SyncAgent.log("publish failed (\(issue)\(context)); retrying in \(Int(wait)) s")
                 }
             }
         }
@@ -158,7 +159,11 @@ enum LimitBarSyncMain {
                     try await cloud.publish(e)
                     print("published \(SyncAgent.summary(e))")
                     return 0
-                } catch { print("failed: \(error)"); return 1 }
+                } catch {
+                    let context = (error as? CloudPublishFailure).map { " \($0)" } ?? ""
+                    print("failed: \(CloudSyncIssue(error))\(context)")
+                    return 1
+                }
             }
         }
 
