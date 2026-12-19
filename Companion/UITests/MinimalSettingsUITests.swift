@@ -2,9 +2,9 @@ import XCTest
 
 /// Local fixtures exercise native Settings without reading or writing CloudKit.
 final class MinimalSettingsUITests: XCTestCase {
-    func testSettingsSummaryAndDestinations() throws {
+    @MainActor func testSettingsSummaryAndDestinations() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-RoomiesScreenshots", "-RoomiesPage", "providers"]
+        app.launchArguments = ["-RoomiesScreenshots", "-RoomiesPage", "usage"]
         app.launch()
         let settings = app.buttons["Settings"].firstMatch
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
@@ -17,9 +17,13 @@ final class MinimalSettingsUITests: XCTestCase {
         XCTAssertFalse(app.buttons["settings-copy-diagnostic-receipt"].exists)
         XCTAssertFalse(app.staticTexts["Cloud environment"].exists)
         XCTAssertFalse(app.switches["Show sample data"].exists)
-        XCTAssertFalse(app.staticTexts["Gives resets?"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["settings-resets-claude"].firstMatch.isHittable)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Roomies-minimal-settings"; screenshot.lifetime = .keepAlways; add(screenshot)
+        resets.tap()
+        let banked = app.navigationBars["Banked resets"]
+        XCTAssertTrue(banked.waitForExistence(timeout: 5))
+        banked.buttons["Done"].tap()
         let status = app.buttons["settings-sync-status"]
         XCTAssertTrue(status.exists)
         XCTAssertFalse((status.value as? String ?? "").isEmpty, "VoiceOver reads age and health, not just dot color")
@@ -31,7 +35,7 @@ final class MinimalSettingsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Tracked providers"].waitForExistence(timeout: 5))
         let claude = app.buttons["settings-provider-claude"].firstMatch
         XCTAssertTrue(claude.exists)
-        let reset = app.buttons["settings-resets-claude"].firstMatch
+        let reset = app.descendants(matching: .any)["settings-resets-claude"].firstMatch
         XCTAssertTrue(reset.exists)
         let resetBefore = reset.value as? String
         let before = claude.value as? String
@@ -48,9 +52,12 @@ final class MinimalSettingsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Restore purchases"].waitForExistence(timeout: 5))
     }
 
-    func testEmptyAndExplicitSampleExit() throws {
+    @MainActor func testEmptyAndExplicitSampleExit() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-RoomiesOfflineUITest"]
+        // Suppress the historical Dec 11 reset seed. A real manual reset correctly
+        // keeps the Limits list visible even before the first Mac snapshot.
+        app.launchArguments = ["-RoomiesOfflineUITest", "-dashboard.bankedResets.seed.20261211", "YES",
+                               "-dashboard.bankedResets.v1", "<5b5d>"]
         app.launch()
         let enter = app.buttons["Show sample data"].firstMatch
         XCTAssertTrue(enter.waitForExistence(timeout: 8))

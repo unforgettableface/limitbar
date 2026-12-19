@@ -205,7 +205,7 @@ struct DashboardView: View {
             }
 
             if let limit = store.tier.providerLimit {
-                Text("Free tracks \(limit) providers. Change which ones in Providers, or tap Get More Roomies in Settings to track them all.")
+                Text("The free plan tracks \(limit) providers. Choose them in Providers.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -299,7 +299,7 @@ struct DashboardView: View {
                     .padding(.bottom, 8)
 
                     if store.readings.isEmpty {
-                        Text("No providers synced yet. Turn on sample data in Settings or run Roomies Sync on your Mac.")
+                        Text("No providers synced yet. Run Roomies Sync on your Mac to see them here.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 16)
