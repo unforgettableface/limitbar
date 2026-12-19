@@ -456,6 +456,12 @@ struct SyncStatusHeader: View {
             if let origin = store.snapshot.nonRealOrigin {
                 SampleDataBadge(origin: origin)
                 Text("These numbers are demo data, not from your Mac.").font(.footnote).foregroundStyle(.secondary)
+                if origin == .sample {
+                    Button("Exit sample data") { store.setShowSampleData(false) }
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("dashboard-exit-sample")
+                }
             }
             ForEach(problemsOnly ? [] : store.snapshot.envelopes, id: \.envelope.source.id) { s in
                 HStack {
