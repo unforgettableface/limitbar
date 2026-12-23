@@ -32,13 +32,19 @@ final class DashboardUITests: XCTestCase {
     /// Starts live tracking on the first card, captures the Dynamic Island and the Lock Screen card, then stops it.
     func testLiveActivityRings() throws {
         let app = XCUIApplication()
+        // Without data there is no card to track and the checks below are skipped, so use the in-memory demo set.
+        app.launchArguments = ["-RoomiesScreenshots", "-RoomiesPage", "limits"]
         app.launch()
         let cell = app.collectionViews.firstMatch.cells.element(boundBy: 0)
         XCTAssertTrue(cell.waitForExistence(timeout: 10))
         cell.swipeLeft()
         let live = app.buttons["Live"]
         let alreadyLive = !live.waitForExistence(timeout: 2)
-        if !alreadyLive { live.tap() }
+        if alreadyLive {
+            XCTAssertTrue(app.buttons["Stop live"].exists, "the first card can be tracked")
+        } else {
+            live.tap()
+        }
         sleep(2)
 
         XCUIDevice.shared.press(.home)
