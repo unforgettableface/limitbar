@@ -1,11 +1,12 @@
 #!/bin/bash
 # The iPhone companion envelope (LimitBarKit contract v1) built from cache-file fixtures, exactly as the menu bar
 # builds its outbox. No network, no iCloud, no account. Usage: tests/companion.sh <path to LimitBar.app>
+# The fixtures are invented numbers. They are not called state*.json because .gitignore and leakcheck.sh refuse that name.
 set -euo pipefail
 APP="${1:?usage: tests/companion.sh <LimitBar.app>}"
 BIN="$APP/Contents/MacOS/LimitBar"
 F="$(cd "$(dirname "$0")" && pwd)/fixtures/companion"
-OUT="$("$BIN" --export-envelope "$F/state.json" "$F/state-web.json" --now 1796328000)"
+OUT="$("$BIN" --export-envelope "$F/cache-cli.json" "$F/cache-web.json" --now 1796328000)"
 fail=0
 check() {
   if /usr/bin/python3 -c "import json,sys; d=json.loads(sys.argv[1]); P={p['id']:p for p in d['providers']}; sys.exit(0 if ($1) else 1)" "$OUT"; then

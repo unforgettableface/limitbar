@@ -1,0 +1,71 @@
+{
+  "claude": {
+    "vendor": "claude",
+    "state": "ok",
+    "plan": "Max",
+    "windows": [
+      {
+        "label": "5-hour",
+        "short": "5h",
+        "used": 42,
+        "resetsAt": "2026-12-03T22:00:00Z"
+      },
+      {
+        "label": "Week",
+        "short": "w",
+        "used": 61,
+        "resetsAt": "2026-12-07T14:00:00Z"
+      }
+    ],
+    "notes": [],
+    "bar": {
+      "label": "5-hour",
+      "short": "5h",
+      "used": 42,
+      "resetsAt": "2026-12-03T22:00:00Z"
+    },
+    "measuredAt": "2026-12-03T19:55:00Z"
+  },
+  "gemini": {
+    "vendor": "gemini",
+    "state": "disabled",
+    "plan": "",
+    "windows": [],
+    "notes": []
+  },
+  "codex": {
+    "vendor": "codex",
+    "state": "ok",
+    "plan": "ChatGPT Plus",
+    "windows": [
+      {
+        "label": "5-hour",
+        "short": "5h",
+        "used": 18,
+        "resetsAt": "2026-12-03T23:10:00Z"
+      },
+      {
+        "label": "Week",
+        "short": "w",
+        "used": 33,
+        "resetsAt": "2026-12-08T09:00:00Z"
+      }
+    ],
+    "notes": [],
+    "bar": {
+      "label": "5-hour",
+      "short": "5h",
+      "used": 18,
+      "resetsAt": "2026-12-03T23:10:00Z"
+    },
+    "measuredAt": "2026-12-03T17:40:00Z",
+    "error": "Couldn't read Codex; showing the last known numbers"
+  },
+  "grok": {
+    "vendor": "grok",
+    "state": "missing",
+    "plan": "",
+    "windows": [],
+    "notes": []
+  }
+}

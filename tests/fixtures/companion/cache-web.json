@@ -1,0 +1,89 @@
+{
+  "muse": {
+    "vendor": "muse",
+    "state": "ok",
+    "plan": "Pro",
+    "windows": [
+      {
+        "label": "Week",
+        "short": "w",
+        "used": 12,
+        "resetsAt": "2026-12-08T05:00:00Z",
+        "resetDateOnly": true
+      }
+    ],
+    "notes": [],
+    "bar": {
+      "label": "Week",
+      "short": "w",
+      "used": 12,
+      "resetsAt": "2026-12-08T05:00:00Z",
+      "resetDateOnly": true
+    },
+    "measuredAt": "2026-12-03T19:50:00Z",
+    "extras": [
+      {
+        "label": "Additional tokens",
+        "value": "9.8B tokens left",
+        "footnote": "Never expires"
+      }
+    ]
+  },
+  "devin": {
+    "vendor": "devin",
+    "state": "expired",
+    "plan": "",
+    "windows": [
+      {
+        "label": "Daily",
+        "short": "d",
+        "used": 84,
+        "resetsAt": "2026-12-04T08:00:00Z"
+      }
+    ],
+    "notes": [],
+    "bar": {
+      "label": "Daily",
+      "short": "d",
+      "used": 84,
+      "resetsAt": "2026-12-04T08:00:00Z"
+    },
+    "measuredAt": "2026-12-03T11:00:00Z",
+    "error": "Session expired; sign in again"
+  },
+  "geminiapp": {
+    "vendor": "geminiapp",
+    "state": "disabled",
+    "plan": "",
+    "windows": [],
+    "notes": []
+  },
+  "duet": {
+    "vendor": "duet",
+    "state": "ok",
+    "plan": "Max",
+    "windows": [
+      {
+        "label": "Promo credit",
+        "short": "cr",
+        "used": 25,
+        "resetsAt": "2026-12-08T00:00:00Z"
+      }
+    ],
+    "notes": [],
+    "bar": {
+      "label": "Promo credit",
+      "short": "cr",
+      "used": 25,
+      "resetsAt": "2026-12-08T00:00:00Z"
+    },
+    "measuredAt": "2026-12-03T19:55:00Z",
+    "extras": [
+      {
+        "label": "Extra usage balance",
+        "value": "$12.40"
+      }
+    ],
+    "sharedWith": "claude"
+  }
+}
