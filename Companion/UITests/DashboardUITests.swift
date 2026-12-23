@@ -4,6 +4,8 @@ import XCTest
 final class DashboardUITests: XCTestCase {
     func testControlPillShowsOnScrollThenHides() throws {
         let app = XCUIApplication()
+        // The pill stays up while there is no data, so this needs a filled list. The demo set is in memory only.
+        app.launchArguments = ["-RoomiesScreenshots", "-RoomiesPage", "limits"]
         app.launch()
         let settings = app.buttons["Settings"]
         let list = app.collectionViews.firstMatch
