@@ -48,21 +48,12 @@ final class DashboardUITests: XCTestCase {
         sleep(2)
 
         XCUIDevice.shared.press(.home)
-        sleep(3)
-        keep(XCUIScreen.main.screenshot(), "dynamic-island")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        checkRings(on: springboard, "dynamic-island")
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.0))
             .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)))
         sleep(3)
-        keep(XCUIScreen.main.screenshot(), "lock-screen-card")
-        let card = springboard.descendants(matching: .any)
-            .matching(NSPredicate(format: "label CONTAINS[c] 'Claude'")).firstMatch
-        let shown = card.waitForExistence(timeout: 5)
-        if !shown {
-            let tree = XCTAttachment(string: springboard.debugDescription)
-            tree.name = "lock-screen-tree"; tree.lifetime = .keepAlways; add(tree)
-        }
-        XCTAssertTrue(shown, "the rings are on the Lock Screen")
+        checkRings(on: springboard, "lock-screen-card")
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
             .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
         sleep(1)
@@ -76,6 +67,20 @@ final class DashboardUITests: XCTestCase {
             XCTAssertTrue(stop.waitForExistence(timeout: 3))
             stop.tap()
         }
+    }
+
+    /// Waits for the Claude ring, then takes the picture, so a slow simulator can't give an empty one.
+    private func checkRings(on springboard: XCUIApplication, _ name: String) {
+        let ring = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'Claude'")).firstMatch
+        let shown = ring.waitForExistence(timeout: 15)
+        sleep(1)
+        keep(XCUIScreen.main.screenshot(), name)
+        if !shown {
+            let tree = XCTAttachment(string: springboard.debugDescription)
+            tree.name = name + "-tree"; tree.lifetime = .keepAlways; add(tree)
+        }
+        XCTAssertTrue(shown, "the rings show in \(name)")
     }
 
     /// By name, because a banked reset that is running out takes the first row and has no "Live" action.
