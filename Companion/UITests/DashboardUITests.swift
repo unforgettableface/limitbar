@@ -29,19 +29,19 @@ final class DashboardUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 3), "settings opens")
     }
 
-    /// Starts live tracking on the first card, captures the Dynamic Island and the Lock Screen card, then stops it.
+    /// Starts live tracking on the Claude card, captures the Dynamic Island and the Lock Screen card, then stops it.
     func testLiveActivityRings() throws {
         let app = XCUIApplication()
         // Without data there is no card to track and the checks below are skipped, so use the in-memory demo set.
         app.launchArguments = ["-RoomiesScreenshots", "-RoomiesPage", "limits"]
         app.launch()
-        let cell = app.collectionViews.firstMatch.cells.element(boundBy: 0)
-        XCTAssertTrue(cell.waitForExistence(timeout: 10))
+        let cell = claudeCard(in: app)
+        XCTAssertTrue(cell.waitForExistence(timeout: 10), "a provider card")
         cell.swipeLeft()
         let live = app.buttons["Live"]
         let alreadyLive = !live.waitForExistence(timeout: 2)
         if alreadyLive {
-            XCTAssertTrue(app.buttons["Stop live"].exists, "the first card can be tracked")
+            XCTAssertTrue(app.buttons["Stop live"].exists, "the card can be tracked")
         } else {
             live.tap()
         }
@@ -61,13 +61,18 @@ final class DashboardUITests: XCTestCase {
 
         app.activate()
         if !alreadyLive {
-            let c = app.collectionViews.firstMatch.cells.element(boundBy: 0)
+            let c = claudeCard(in: app)
             XCTAssertTrue(c.waitForExistence(timeout: 5))
             c.swipeLeft()
             let stop = app.buttons["Stop live"]
             XCTAssertTrue(stop.waitForExistence(timeout: 3))
             stop.tap()
         }
+    }
+
+    /// By name, because a banked reset that is running out takes the first row and has no "Live" action.
+    private func claudeCard(in app: XCUIApplication) -> XCUIElement {
+        app.collectionViews.firstMatch.cells.containing(.staticText, identifier: "Claude").firstMatch
     }
 
     private func keep(_ s: XCUIScreenshot, _ name: String) {
