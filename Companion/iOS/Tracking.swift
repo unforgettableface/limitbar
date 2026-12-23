@@ -84,17 +84,24 @@ final class RoomTracking: ObservableObject {
         Task { await updateActivity() }
     }
 
+    static func activityRing(id: String, reading r: ProviderReading, now: Date,
+                             ringColor: RingColor) -> RoomActivityAttributes.Ring {
+        let q = r.quota
+        let w = q.headline ?? q.windows.first
+        let passed = w?.resetPassed(at: now) ?? false
+        let resetText = !passed && w?.resetIsDateOnly == true ? w.flatMap { QuotaFormat.reset($0, now: now) } : nil
+        return .init(id: id, name: q.name, window: w?.label ?? "",
+                     usedPercent: passed ? 0 : w?.usedPercent, resetsAt: passed ? nil : w?.effectiveReset,
+                     resetText: resetText,
+                     color: ringColor, stale: r.freshness(now: now) >= .stale,
+                     takenAt: q.measuredAt ?? r.generatedAt)
+    }
+
     private func rings() -> [RoomActivityAttributes.Ring] {
         let now = Date()
         return live.compactMap { id in
             guard let r = lastReadings.first(where: { $0.id.rawValue == id }) else { return nil }
-            let q = r.quota
-            let w = q.headline ?? q.windows.first
-            let passed = w?.resetPassed(at: now) ?? false
-            return .init(id: id, name: q.name, window: w?.label ?? "",
-                         usedPercent: passed ? 0 : w?.usedPercent, resetsAt: passed ? nil : w?.effectiveReset,
-                         color: color(r.id), stale: r.freshness(now: now) >= .stale,
-                         takenAt: q.measuredAt ?? r.generatedAt)
+            return Self.activityRing(id: id, reading: r, now: now, ringColor: color(r.id))
         }
     }
 

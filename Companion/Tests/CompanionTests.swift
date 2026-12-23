@@ -7,6 +7,7 @@ final class CompanionTests: XCTestCase {
     func testConfigComesFromInfoPlist() {
         XCTAssertTrue(CompanionConfig.appGroup.hasPrefix("group."))
         XCTAssertTrue(CompanionConfig.cloudContainer.hasPrefix("iCloud."))
+        XCTAssertEqual(CompanionConfig.cloudEnvironment, .development)
         XCTAssertNotNil(FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: CompanionConfig.appGroup),
                         "App Group entitlement missing: widgets could not read the synced state")
     }
@@ -27,9 +28,9 @@ final class CompanionTests: XCTestCase {
 /// The Live Activity is redrawn by iOS without the app: its rings must age and reset on their own.
 final class LiveActivityFreshnessTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-    private func ring(taken: Date?, reset: Date?, used: Double = 62) -> RoomActivityAttributes.Ring {
+    private func ring(taken: Date?, reset: Date?, used: Double = 62, resetText: String? = nil) -> RoomActivityAttributes.Ring {
         .init(id: "claude", name: "Claude", window: "5-hour", usedPercent: used, resetsAt: reset,
-              color: .orange, stale: false, takenAt: taken)
+              resetText: resetText, color: .orange, stale: false, takenAt: taken)
     }
 
     func testFreshRingIsShownAsIs() {
@@ -42,9 +43,79 @@ final class LiveActivityFreshnessTests: XCTestCase {
         XCTAssertNil(r.usedPercent); XCTAssertNil(r.resetsAt); XCTAssertEqual(r.window, "Reset")
     }
 
+    func testDateOnlyRawResetTextLastsUntilTheOperationalBoundary() {
+        let dayStart = Date(timeIntervalSince1970: 1_796_774_400)      // 2026-12-09 00:00 UTC
+        let boundary = dayStart.addingTimeInterval(86_400)
+        let rawText = "Resets Wed Dec 9"
+        let r = ring(taken: dayStart, reset: boundary, resetText: rawText)
+
+        let lateThatDay = r.asOf(boundary.addingTimeInterval(-1))
+        XCTAssertEqual(lateThatDay.resetText, rawText)
+        XCTAssertEqual(lateThatDay.resetsAt, boundary)
+        XCTAssertEqual(lateThatDay.usedPercent, 62)
+
+        let passed = r.asOf(boundary)
+        XCTAssertNil(passed.resetText)
+        XCTAssertNil(passed.resetsAt)
+        XCTAssertNil(passed.usedPercent)
+        XCTAssertEqual(passed.window, "Reset")
+    }
+
+    func testDateOnlyBoundaryStillDrivesTheNextLiveActivityRedraw() {
+        let dayStart = Date(timeIntervalSince1970: 1_796_774_400)
+        let boundary = dayStart.addingTimeInterval(86_400)
+        let state = RoomActivityAttributes.ContentState(rings: [
+            ring(taken: dayStart, reset: boundary, resetText: "Resets Wed Dec 9")
+        ])
+        XCTAssertEqual(state.nextChange(after: boundary.addingTimeInterval(-60)), boundary)
+    }
+
+    func testTimedResetHasNoDateOnlyTextAndExpiresAtItsOwnMoment() {
+        let reset = t0.addingTimeInterval(600)
+        let r = ring(taken: t0, reset: reset)
+        XCTAssertNil(r.resetText)
+        XCTAssertEqual(r.asOf(reset.addingTimeInterval(-1)).resetsAt, reset)
+        XCTAssertNil(r.asOf(reset).resetsAt)
+    }
+
+    @MainActor
+    func testTrackedDateOnlyRingPairsRawDisplayDayWithEndOfDayBoundary() {
+        let dayStart = Calendar.current.startOfDay(for: t0)
+        let boundary = dayStart.addingTimeInterval(86_400)
+        let w = QuotaWindow(id: "week", label: "Week", shortLabel: "w", period: .week,
+                            usedPercent: 20, resetsAt: dayStart, resetIsDateOnly: true)
+        let q = ProviderQuota(id: .muse, name: "Muse", kind: .web, status: .ok,
+                              windows: [w], measuredAt: dayStart)
+        let reading = ProviderReading(quota: q, source: SourceDevice(id: "mac", name: "Mac"),
+                                      generatedAt: dayStart, origin: .collector)
+        let activityRing = RoomTracking.activityRing(id: "muse", reading: reading,
+                                                     now: dayStart.addingTimeInterval(12 * 3600), ringColor: .blue)
+
+        let f = DateFormatter()
+        f.calendar = Calendar.current; f.locale = .current; f.timeZone = Calendar.current.timeZone
+        f.setLocalizedDateFormatFromTemplate("EEE MMM d")
+        XCTAssertEqual(activityRing.resetText, "Resets \(f.string(from: dayStart))")
+        XCTAssertEqual(activityRing.resetsAt, boundary)
+    }
+
+    @MainActor
+    func testTrackedTimedRingLeavesTheCountdownAsTheOnlyResetDisplay() {
+        let reset = t0.addingTimeInterval(3600)
+        let w = QuotaWindow(id: "5-hour", label: "5-hour", shortLabel: "5h", period: .fiveHour,
+                            usedPercent: 20, resetsAt: reset)
+        let q = ProviderQuota(id: .claude, name: "Claude", kind: .cli, status: .ok,
+                              windows: [w], measuredAt: t0)
+        let reading = ProviderReading(quota: q, source: SourceDevice(id: "mac", name: "Mac"),
+                                      generatedAt: t0, origin: .collector)
+        let activityRing = RoomTracking.activityRing(id: "claude", reading: reading, now: t0, ringColor: .orange)
+        XCTAssertNil(activityRing.resetText)
+        XCTAssertEqual(activityRing.resetsAt, reset)
+    }
+
     func testOldReadingOrSystemStaleIsDimmed() {
         XCTAssertTrue(ring(taken: t0, reset: nil).asOf(t0.addingTimeInterval(36 * 60)).stale)
         XCTAssertFalse(ring(taken: t0, reset: nil).asOf(t0.addingTimeInterval(34 * 60)).stale)
+        XCTAssertTrue(ring(taken: t0.addingTimeInterval(3600), reset: nil).asOf(t0).stale)
         XCTAssertTrue(ring(taken: nil, reset: nil).asOf(t0, systemStale: true).stale)
     }
 

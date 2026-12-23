@@ -38,7 +38,10 @@ struct RoomActivityAttributes: ActivityAttributes {
         var name: String
         var window: String          // "5-hour", "Week", …
         var usedPercent: Double?
+        /// Operational expiry boundary. For a date-only reset this is the end of the raw provider day.
         var resetsAt: Date?
+        /// Ready-formatted raw provider day for a date-only reset; nil for timed resets and older payloads.
+        var resetText: String? = nil
         var color: RingColor
         var stale: Bool
         /// When the provider was last read (nil in activities started by older builds).
@@ -52,10 +55,12 @@ struct RoomActivityAttributes: ActivityAttributes {
             if let reset = resetsAt, reset <= now {
                 r.usedPercent = nil
                 r.resetsAt = nil
+                r.resetText = nil
                 r.window = "Reset"
             }
+            let skewed = takenAt.map { policy.isFutureSkewed($0, now: now) } ?? false
             let old = takenAt.map { now.timeIntervalSince($0) > policy.freshFor } ?? false
-            r.stale = stale || old || systemStale
+            r.stale = stale || old || skewed || systemStale
             return r
         }
     }
@@ -68,7 +73,12 @@ struct RoomActivityAttributes: ActivityAttributes {
                         policy: FreshnessPolicy = .standard) -> Date {
             var moments = [now.addingTimeInterval(fallback)]
             for r in rings {
-                if let t = r.takenAt, t.addingTimeInterval(policy.freshFor) > now { moments.append(t.addingTimeInterval(policy.freshFor)) }
+                if let t = r.takenAt {
+                    if policy.isFutureSkewed(t, now: now), t.addingTimeInterval(-policy.maxFutureSkew) > now {
+                        moments.append(t.addingTimeInterval(-policy.maxFutureSkew))
+                    }
+                    if t.addingTimeInterval(policy.freshFor) > now { moments.append(t.addingTimeInterval(policy.freshFor)) }
+                }
                 if let reset = r.resetsAt, reset > now { moments.append(reset) }
             }
             return max(now.addingTimeInterval(60), moments.min()!)

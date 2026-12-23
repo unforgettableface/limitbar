@@ -108,6 +108,12 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
             DispatchQueue.main.async { self.runFixtureResetVerification() }
             return
         }
+        if CommandLine.arguments.contains("--fixture-bench-pacing") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.runFixtureBenchPacing()
+            }
+            return
+        }
         if CommandLine.arguments.contains("--fixture-open") {
             if CommandLine.arguments.contains("--fixture-adding") { ui.addingReset = .claude }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -176,7 +182,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         let rawR = win.convertToScreen(button.convert(button.bounds, to: nil))
         guard let screen = (win.screen ?? NSScreen.main)?.visibleFrame else { return }   // no display attached
         #if DEBUG
-        let r = CommandLine.arguments.contains("--fixture-open")
+        let r = (CommandLine.arguments.contains("--fixture-open") || CommandLine.arguments.contains("--fixture-bench-pacing"))
             ? NSRect(x: screen.maxX - 360, y: screen.maxY, width: 120, height: 39)
             : rawR
         #else
@@ -334,6 +340,73 @@ private extension AppDelegate {
         }
         print("PASS: live-resets-and-outbox (parsed 2-reset + end-of-day, synced 2->1->0 via QuotaEnvelope v1)")
         exit(0)
+    }
+
+    /// Physical Mac benchmark for open-panel ProMotion frame pacing and closed-panel idle proof.
+    /// Compiled out of Release builds.
+    func runFixtureBenchPacing() {
+        func processCPUSeconds() -> Double {
+            var ru = rusage()
+            getrusage(RUSAGE_SELF, &ru)
+            let user = Double(ru.ru_utime.tv_sec) + Double(ru.ru_utime.tv_usec) / 1_000_000.0
+            let sys = Double(ru.ru_stime.tv_sec) + Double(ru.ru_stime.tv_usec) / 1_000_000.0
+            return user + sys
+        }
+
+        let probe = PanelPacingProbe.shared
+        probe.reset()
+        probe.recording = true
+        ui.look = .glass
+        ui.edgeGlow = true
+        pinned = true
+        show()
+
+        let openDuration: Double = 3.0
+        let openStartWall = CACurrentMediaTime()
+        let openStartCPU = processCPUSeconds()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + openDuration) { [weak self] in
+            guard let self else { return }
+            let openWall = CACurrentMediaTime() - openStartWall
+            let openCPU = max(0, processCPUSeconds() - openStartCPU)
+            let openCPUPct = (openCPU / max(0.001, openWall)) * 100.0
+            let stamps = probe.openTimestamps
+            let deltasMs: [Double] = stamps.count >= 2
+                ? zip(stamps, stamps.dropFirst()).map { ($1 - $0) * 1000.0 }
+                : []
+            let sorted = deltasMs.sorted()
+            let meanMs = deltasMs.isEmpty ? 0 : deltasMs.reduce(0, +) / Double(deltasMs.count)
+            let p95Ms = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * 0.95))]
+            let maxMs = sorted.last ?? 0
+            let span = (stamps.count >= 2) ? max(0.001, stamps.last! - stamps.first!) : openWall
+            let fps = stamps.count >= 2 ? Double(stamps.count - 1) / span : 0
+            let displayMaxFPS = self.panel.screen?.maximumFramesPerSecond ?? NSScreen.main?.maximumFramesPerSecond ?? 0
+
+            // Close the panel while keeping edgeGlow enabled to prove closed-panel work drops to zero.
+            self.pinned = false
+            self.hide()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                probe.closedFrames = 0
+                let closedDuration: Double = 4.0
+                let closedStartWall = CACurrentMediaTime()
+                let closedStartCPU = processCPUSeconds()
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + closedDuration) {
+                    probe.recording = false
+                    let closedWall = CACurrentMediaTime() - closedStartWall
+                    let closedCPU = max(0, processCPUSeconds() - closedStartCPU)
+                    let closedCPUPct = (closedCPU / max(0.001, closedWall)) * 100.0
+                    let summary = String(
+                        format: "{\"display_max_fps\":%d,\"open_frames\":%d,\"open_fps\":%.1f,\"mean_delta_ms\":%.2f,\"p95_delta_ms\":%.2f,\"max_delta_ms\":%.2f,\"open_cpu_pct\":%.2f,\"closed_frames\":%d,\"closed_cpu_pct\":%.2f}",
+                        displayMaxFPS, stamps.count, fps, meanMs, p95Ms, maxMs, openCPUPct, probe.closedFrames, closedCPUPct
+                    )
+                    print("PACING_BENCH=\(summary)")
+                    fflush(stdout)
+                    exit(0)
+                }
+            }
+        }
     }
     #endif
 }

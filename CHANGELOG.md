@@ -1,5 +1,18 @@
 # Changelog
 
+## Roomies V25
+
+- **iOS date-only reset parity:** Live Activities now show the provider's raw reset day for date-only windows instead of counting down to the internal end-of-day boundary. The `+24 hour` boundary remains only operational: reset-passed detection, expiry redraws, alert scheduling, ordering, freshness, and timed-reset countdowns are unchanged. Added regressions for raw date-only display, exact timed resets, expiration at the end of the raw day, timezone-aware formatting, and older Live Activity payload decoding.
+
+## Roomies V24 (Paid-Pilot Reliability Checkpoint — Isolated Branch)
+
+- **Freshness, clock-skew & Lock Screen widget hardening:** Added `maxFutureSkew` (`120 s`) to `FreshnessPolicy` so future-dated or clock-skewed readings are never presented as `Live` (`QuotaFormat.age` reports `"clock ahead +..."`, Live Activity rings dim via `RoomActivityAttributes.Ring.asOf`, and `QuotaMerge` + `SyncPublishPolicy` automatically heal after NTP steps the Mac clock back). Fixed Lock Screen `.accessoryInline`, `.accessoryRectangular`, and `.accessoryCircular` widgets to display `—` / empty gauge instead of obsolete percentages once `resetPassed(at:)` is true.
+- **Redacted sync diagnostics (`limitbar.diagnostic.v1`):** Added `SyncDiagnosticReceipt` and shared `SyncPublishPolicy` in `LimitBarKit`, wired to iOS `Settings -> Sync` (environment, diagnosis, and **"Copy diagnostic receipt"** button) and Mac `LimitBarSync --diagnose`. Classifies `healthy`, `inactiveCollector`, `unavailableProvider`, `staleRecord`, `uploadPending`, `environmentMismatch`, `schemaOrDecodeProblem`, `clockSkew`, and `sampleDataOnly` while hashing device IDs (`src#<8-hex>`) and scrubbing emails, paths, UUIDs, hostnames, and tokens. Surfaces `CloudKit` environment/schema errors from `ensureSubscription()` and `fetchChanges()` instead of discarding them.
+- **Accelerated & 7-day virtual-clock reliability suite:** Added `SyncSimulation` and `SevenDayReliabilityTests` covering timestamp advancement/heartbeat, provider-specific age/carry-over/expiry/unavailability, collector exit/restart, 8-hour sleep/wake backoff reset & stuck-call exit, offline `uploadPending`, CloudKit delay/duplicates/out-of-order/expired change token, `+2h`/`+5h` clock skew + NTP heal, `Development`/`Production` environment split & undeployed Production schema, v2/corrupt decode preservation, PII redaction, and a continuous 7-day (`10,080`-minute) soak test with `0` false-Live violations.
+- **Panel pacing policy & physical vs simulated proof:** Extracted `PanelAnimationPolicy` (`PanelFramePacingTests`) and added a DEBUG-only `--fixture-bench-pacing` probe (stripped from Release builds) confirming open-panel ProMotion frame pacing and `0` frames / idle CPU when closed.
+- **Local StoreKit scheme fix & expanded local tests:** Fixed XcodeGen off-by-one `storeKitConfiguration` path in `Companion/project.yml` (`../Roomies.storekit` -> `../../../Roomies.storekit` in generated `.xcscheme`) and expanded `ProStoreTests` to verify local `loadProducts()`, purchase, active restore, refund revocation, and post-refund restore via `Roomies.storekit` with zero App Store Connect changes.
+- **Paid-pilot readiness checklist:** Added `docs/pilot-readiness-checklist.md` reconciling the physical iPhone build receipt (`15` vs `23`), auditing `Development` vs `Production` entitlements and CloudKit `QuotaEnvelope` schema (read-only), distinguishing physical vs simulated proof, and documenting one minimal 7-step live iCloud / TestFlight acceptance sequence.
+
 ## Roomies V23
 
 - **Mac & iOS: 120 FPS ProMotion animations.** Removed the 8 FPS frame cap on the optional Rainbow edge rim

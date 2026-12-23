@@ -135,6 +135,10 @@ struct ReadingView: View {
         if h.resetPassed(at: now) { return "—" }
         return String(QuotaFormat.percentNumber(h.usedPercent ?? 0))
     }
+    private var headlinePercentText: String {
+        guard let h = headline, !h.resetPassed(at: now) else { return "—" }
+        return QuotaFormat.percent(h.usedPercent)
+    }
     private var accessibilityText: String {
         guard let h = headline else { return "\(quota.name): \(QuotaFormat.status(quota))" }
         return QuotaFormat.accessibility(quota, h, freshness: freshness, now: now)
@@ -151,14 +155,15 @@ struct ReadingView: View {
         switch family {
         case .accessoryCircular: circular
         case .accessoryRectangular: rectangular
-        case .accessoryInline: Text("\(quota.name) \(QuotaFormat.percent(headline?.usedPercent))")
+        case .accessoryInline: Text("\(quota.name) \(headlinePercentText)")
         case .systemMedium: medium
         default: small
         }
     }
 
     private var circular: some View {
-        let value: Double = min(100, headline?.usedPercent ?? 0)
+        let passed = headline?.resetPassed(at: now) ?? false
+        let value: Double = passed ? 0 : min(100, headline?.usedPercent ?? 0)
         return Gauge(value: value, in: 0...100) {
             Text(String(quota.name.prefix(1)))
         } currentValueLabel: {
@@ -169,7 +174,9 @@ struct ReadingView: View {
     }
 
     private var rectangular: some View {
-        let line: String = headline.map { "\($0.label) \(QuotaFormat.percent($0.usedPercent))" } ?? QuotaFormat.status(quota)
+        let line: String = headline.map { h in
+            h.resetPassed(at: now) ? "\(h.label) —" : "\(h.label) \(QuotaFormat.percent(h.usedPercent))"
+        } ?? QuotaFormat.status(quota)
         let foot: String = freshness == .fresh ? (resetText ?? "") : freshness.label
         return VStack(alignment: .leading, spacing: 1) {
             Text(quota.name).font(.headline).widgetAccentable()

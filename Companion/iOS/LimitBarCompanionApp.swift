@@ -33,14 +33,23 @@ struct LimitBarCompanionApp: App {
     @StateObject private var store = CompanionStore.shared
     @Environment(\.scenePhase) private var phase
 
+    private var isUnitTesting: Bool {
+        #if DEBUG
+        return NSClassFromString("XCTestCase") != nil
+        #else
+        return false
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             DashboardView()
                 .environmentObject(store)
-                .task { await store.sync(reason: "launch") }
-                .task { await ProStore.shared.start() }
+                .task { if !isUnitTesting { await store.sync(reason: "launch") } }
+                .task { if !isUnitTesting { await ProStore.shared.start() } }
         }
         .onChange(of: phase) { _, p in
+            guard !isUnitTesting else { return }
             if p == .active {
                 Task { await store.sync(reason: "foreground") }
                 Task { await ProStore.shared.refreshEntitlement() }

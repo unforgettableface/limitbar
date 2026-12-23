@@ -1,5 +1,30 @@
 import AppKit
+import LimitBarKit
+import QuartzCore
 import SwiftUI
+
+#if DEBUG
+final class PanelPacingProbe {
+    static let shared = PanelPacingProbe()
+    var recording = false
+    var openTimestamps: [Double] = []
+    var closedFrames = 0
+
+    func recordFrame(visible: Bool) {
+        guard recording else { return }
+        if visible {
+            openTimestamps.append(CACurrentMediaTime())
+        } else {
+            closedFrames += 1
+        }
+    }
+
+    func reset() {
+        openTimestamps.removeAll(keepingCapacity: true)
+        closedFrames = 0
+    }
+}
+#endif
 
 /// Concentric geometry and surface styling for the Mac menu-bar panel.
 /// Outer radius (20) minus outer padding (10) equals inner card radius (10);
@@ -105,14 +130,17 @@ struct OptionalEdgeGlow: View {
     }
 
     var body: some View {
-        if ui.edgeGlow && ui.visible {
-            if reduceMotion {
-                EdgeGlowRim(angle: 18, dark: scheme == .dark)
-            } else {
-                TimelineView(.animation) { ctx in
-                    let angle = (ctx.date.timeIntervalSinceReferenceDate * 22.0).truncatingRemainder(dividingBy: 360)
-                    EdgeGlowRim(angle: angle, dark: scheme == .dark)
-                }
+        switch PanelAnimationPolicy.edgeRimMode(panelVisible: ui.visible, edgeGlow: ui.edgeGlow, reduceMotion: reduceMotion) {
+        case .hidden:
+            EmptyView()
+        case .staticRim:
+            EdgeGlowRim(angle: 18, dark: scheme == .dark)
+        case .animatedProMotion:
+            TimelineView(.animation) { ctx in
+                #if DEBUG
+                let _ = PanelPacingProbe.shared.recordFrame(visible: ui.visible)
+                #endif
+                EdgeGlowRim(angle: PanelAnimationPolicy.rimAngle(at: ctx.date), dark: scheme == .dark)
             }
         }
     }

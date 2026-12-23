@@ -24,136 +24,215 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Your Mac") { SyncStatusHeader() }
-
-                Section {
-                    if pro.isPro {
-                        LabeledContent("Roomies Pro", value: pro.activeProductName ?? "Active")
-                        Button("Manage subscription") { showManage = true }
-                    } else {
-                        Button { showPaywall = true } label: {
-                            Label("Get More Roomies", systemImage: "sparkles")
-                        }
-                        .accessibilityIdentifier("settings-get-pro")
-                    }
-                    Button(restoring ? "Restoring…" : "Restore purchases") {
-                        restoring = true
-                        Task {
-                            restoreMessage = await pro.restore()
-                            restoring = false
-                        }
-                    }
-                    .disabled(restoring)
-                    if let m = restoreMessage { Text(m).font(.footnote).foregroundStyle(.secondary) }
-                } header: {
-                    Text("Roomies Pro")
-                } footer: {
-                    Text("Pro tracks every provider on this iPhone and in its widgets. The Mac app stays free. Subscriptions renew automatically until cancelled in your Apple Account settings.")
-                }
-
-                Section {
-                    ForEach(store.readings) { r in
-                        let on = store.tracked.contains(r.id)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Button {
-                                if store.toggleTracked(r.id) == .limitReached { limitAlert = true }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    PhoneVendorMark(id: r.id, size: 18)
-                                    Text(r.quota.name).foregroundStyle(.primary)
-                                    Spacer()
-                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(on ? Color.accentColor : .secondary)
-                                }
-                            }
-                            .accessibilityValue(on ? "Tracked" : "Not tracked")
-                            if on {
-                                Toggle("Gives resets?", isOn: Binding(
-                                    get: { appearance.givesResets(r.id) },
-                                    set: { appearance.setGivesResets(r.id, $0) }
-                                ))
-                                .toggleStyle(PhoneCircularCheckboxStyle(size: 16))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .padding(.leading, 28)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Tracked providers")
-                } footer: {
-                    if let limit = store.tier.providerLimit {
-                        Text("The free version tracks up to \(limit) providers on this iPhone and its widgets. Roomies Pro removes the limit.")
-                    } else {
-                        Text("Pro: every provider can be tracked.")
-                    }
-                }
-
                 Section {
                     Button { showBanked = true } label: {
                         LabeledContent("Banked resets", value: "\(upcomingResets) upcoming")
                     }
                     .accessibilityIdentifier("settings-banked-resets")
-                } header: { Text("Banked resets") } footer: {
-                    Text("Codex resets come from your Mac on their own. Other providers don't share theirs, so add those here and the app counts down to them. Passed resets move to Expired and are deleted after a week.")
-                }
-
-                Section("Liquid Glass & Home Screen Overlay") {
-                    HomeScreenOverlayControls()
-                        .padding(.vertical, 4)
+                    if !store.readings.isEmpty {
+                        NavigationLink {
+                            trackedProviders
+                        } label: {
+                            LabeledContent("Tracked providers", value: "\(store.trackedReadings.count)")
+                        }
+                        .accessibilityIdentifier("settings-providers")
+                    }
+                    NavigationLink("Appearance") {
+                        Form { HomeScreenOverlayControls().padding(.vertical, 4) }
+                            .navigationTitle("Appearance")
+                    }
                 }
 
                 Section("Sync") {
-                    LabeledContent("Last successful sync",
-                                   value: store.snapshot.lastSyncSuccess.map { QuotaFormat.age($0, now: store.now) } ?? "never")
-                    if let e = store.snapshot.lastSyncError { Text(e).font(.footnote).foregroundStyle(.secondary) }
-                    ForEach(store.snapshot.sources, id: \.id) { s in
-                        LabeledContent(s.name, value: s.appVersion.map { "Roomies \($0)" } ?? "")
+                    NavigationLink {
+                        SyncDetailsView()
+                    } label: {
+                        let age = store.snapshot.lastSyncSuccess.map { QuotaFormat.age($0, now: store.now) } ?? "Never"
+                        let receipt = store.diagnosticReceipt
+                        let clean = receipt.verdict == .healthy && store.snapshot.lastSyncError == nil
+                        let health = receipt.verdict == .healthy && !clean ? "Sync issue" : receipt.headline
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                Circle().fill(clean ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                Text(age)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Last successful sync")
+                                if !clean { Text(health).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Last successful sync")
+                        .accessibilityValue("\(age), \(health)")
                     }
-                    Button("Sync now") { Task { await store.sync() } }
+                    .accessibilityIdentifier("settings-sync-status")
+                    Button(store.syncing ? "Syncing…" : "Sync now") { Task { await store.sync() } }
+                        .disabled(store.syncing)
                 }
 
                 Section {
-                    Toggle("Show sample data", isOn: Binding(get: { store.settings.showSampleData },
-                                                             set: { store.setShowSampleData($0) }))
-                } footer: {
-                    Text("Demo numbers, always labelled \"Sample data\". They are replaced as soon as a Mac syncs.")
-                }
-
-                #if DEBUG
-                Section("Development") {
-                    Picker("Tier", selection: Binding(get: { store.settings.debugTier ?? .free },
-                                                      set: { store.setDebugTier($0) })) {
-                        Text("Free").tag(CompanionTier.free)
-                        Text("Pro").tag(CompanionTier.pro)
+                    NavigationLink {
+                        subscription
+                    } label: {
+                        if pro.isPro {
+                            LabeledContent("Roomies Pro", value: pro.activeProductName ?? "Active")
+                        } else {
+                            Text("Roomies Pro")
+                        }
                     }
-                    Button("Forget synced data", role: .destructive) { store.resetLocalData() }
                 }
-                #endif
 
                 Section("About") {
                     if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                         LabeledContent("Roomies", value: "V\(build)")
                     }
+                    #if DEBUG
+                    NavigationLink("Development") {
+                        Form {
+                            Picker("Tier", selection: Binding(get: { store.settings.debugTier ?? .free },
+                                                              set: { store.setDebugTier($0) })) {
+                                Text("Free").tag(CompanionTier.free)
+                                Text("Pro").tag(CompanionTier.pro)
+                            }
+                            Button("Forget synced data", role: .destructive) { store.resetLocalData() }
+                        }.navigationTitle("Development")
+                    }
+                    #endif
                     NavigationLink("Acknowledgements") { AcknowledgementsView() }
-                }
-
-                Section {
-                    Text("Your Mac reads the limits; this iPhone only shows what your Mac publishes to your private iCloud. Nothing here contacts an AI provider, and no account credentials leave the Mac.")
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, reported: store.reportedResets, now: .now) }
-            .sheet(isPresented: $showPaywall) { PaywallView() }
-            .manageSubscriptionsSheet(isPresented: $showManage)
-            .alert("Free limit reached", isPresented: $limitAlert) {
-                Button("Get More Roomies") { showPaywall = true }
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Untrack a provider first, or tap Get More Roomies to track them all.")
+        }
+        .sheet(isPresented: $showPaywall) { PaywallView() }
+    }
+
+    private var subscription: some View {
+        Form {
+            Section {
+                if pro.isPro {
+                    LabeledContent("Roomies Pro", value: pro.activeProductName ?? "Active")
+                    Button("Manage subscription") { showManage = true }
+                } else {
+                    Button { showPaywall = true } label: {
+                        Label("Get More Roomies", systemImage: "sparkles")
+                    }
+                    .accessibilityIdentifier("settings-get-pro")
+                }
+                Button(restoring ? "Restoring…" : "Restore purchases") {
+                    restoring = true
+                    Task {
+                        restoreMessage = await pro.restore()
+                        restoring = false
+                    }
+                }
+                .disabled(restoring)
+                if let m = restoreMessage { Text(m).font(.footnote).foregroundStyle(.secondary) }
+            } header: {
+                Text("Roomies Pro")
+            } footer: {
+                Text("Pro tracks every provider on this iPhone and in its widgets. The Mac app stays free. Subscriptions renew automatically until cancelled in your Apple Account settings.")
             }
         }
+        .navigationTitle("Subscription")
+        .manageSubscriptionsSheet(isPresented: $showManage)
+    }
+
+    private var trackedProviders: some View {
+        Form {
+            Section {
+                ForEach(store.readings) { r in
+                    let on = store.tracked.contains(r.id)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Button {
+                            if store.toggleTracked(r.id) == .limitReached { limitAlert = true }
+                        } label: {
+                            HStack(spacing: 10) {
+                                PhoneVendorMark(id: r.id, size: 18)
+                                Text(r.quota.name).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("settings-provider-" + r.id.rawValue)
+                        .accessibilityValue(on ? "Tracked" : "Not tracked")
+                        if on {
+                            Toggle("Gives resets?", isOn: Binding(
+                                get: { appearance.givesResets(r.id) },
+                                set: { appearance.setGivesResets(r.id, $0) }
+                            ))
+                            .toggleStyle(PhoneCircularCheckboxStyle(size: 16))
+                            .accessibilityLabel("\(r.quota.name) gives resets")
+                            .accessibilityIdentifier("settings-resets-" + r.id.rawValue)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 28)
+                        }
+                    }
+                }
+            } footer: {
+                if let limit = store.tier.providerLimit {
+                    Text("The free plan tracks up to \(limit) providers.")
+                }
+            }
+        }
+        .navigationTitle("Tracked providers")
+        .alert("Free limit reached", isPresented: $limitAlert) {
+            Button("Get More Roomies") { showPaywall = true }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Untrack a provider first, or tap Get More Roomies to track them all.")
+        }
+    }
+}
+
+private struct SyncDetailsView: View {
+    @EnvironmentObject private var store: CompanionStore
+    @State private var copiedReceipt = false
+
+    var body: some View {
+        let receipt = store.diagnosticReceipt
+        Form {
+            Section {
+                if let error = store.snapshot.lastSyncError, receipt.verdict == .healthy {
+                    Text(error)
+                } else {
+                    Text(receipt.detail)
+                    if let error = store.snapshot.lastSyncError, error != receipt.detail {
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("Cloud environment", value: receipt.cloudEnvironment.rawValue)
+            }
+            if !store.snapshot.sources.isEmpty {
+                Section("Sources") {
+                    ForEach(store.snapshot.envelopes, id: \.envelope.source.id) { item in
+                        LabeledContent {
+                            Text(QuotaFormat.age(item.envelope.generatedAt, now: store.now))
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(item.envelope.source.name)
+                                if let version = item.envelope.source.appVersion {
+                                    Text("Roomies \(version)").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Section {
+                Button(copiedReceipt ? "Diagnostic receipt copied" : "Copy diagnostic receipt") {
+                    UIPasteboard.general.string = receipt.redactedJSON()
+                    copiedReceipt = true
+                }
+                .accessibilityIdentifier("settings-copy-diagnostic-receipt")
+            }
+        }
+        .navigationTitle("Sync details")
     }
 }

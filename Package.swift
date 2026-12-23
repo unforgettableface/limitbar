@@ -32,6 +32,7 @@ let package = Package(
             path: "Sources/LimitBar",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .testTarget(name: "LimitBarCloudTests", dependencies: ["LimitBarCloud"], path: "tests/LimitBarCloudTests"),
         .testTarget(
             name: "LimitBarKitTests",
             dependencies: ["LimitBarKit"],

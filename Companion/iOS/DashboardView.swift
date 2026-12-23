@@ -205,7 +205,7 @@ struct DashboardView: View {
             }
 
             if let limit = store.tier.providerLimit {
-                Text("Free tracks \(limit) providers. Change which ones in Providers, or tap Get More Roomies in Settings to track them all.")
+                Text("The free plan tracks \(limit) providers. Choose them in Providers.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -299,7 +299,7 @@ struct DashboardView: View {
                     .padding(.bottom, 8)
 
                     if store.readings.isEmpty {
-                        Text("No providers synced yet. Turn on sample data in Settings or run Roomies Sync on your Mac.")
+                        Text("No providers synced yet. Run Roomies Sync on your Mac to see them here.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 16)
@@ -456,6 +456,12 @@ struct SyncStatusHeader: View {
             if let origin = store.snapshot.nonRealOrigin {
                 SampleDataBadge(origin: origin)
                 Text("These numbers are demo data, not from your Mac.").font(.footnote).foregroundStyle(.secondary)
+                if origin == .sample {
+                    Button("Exit sample data") { store.setShowSampleData(false) }
+                        .font(.footnote)
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("dashboard-exit-sample")
+                }
             }
             ForEach(problemsOnly ? [] : store.snapshot.envelopes, id: \.envelope.source.id) { s in
                 HStack {
@@ -470,6 +476,15 @@ struct SyncStatusHeader: View {
             if store.macIsSilent, store.snapshot.hasRealData {
                 Label("Your Mac hasn't published recently. Numbers may be out of date — is Roomies Sync running and the Mac awake?",
                       systemImage: "exclamationmark.triangle")
+                    .font(.footnote).foregroundStyle(.orange)
+            }
+            let receipt = store.diagnosticReceipt
+            if receipt.verdict == .clockSkew {
+                Label("\(receipt.headline): \(receipt.detail)", systemImage: "clock.badge.exclamationmark")
+                    .font(.footnote).foregroundStyle(.orange)
+            } else if (receipt.verdict == .environmentMismatch || receipt.verdict == .schemaOrDecodeProblem),
+                      store.cloudIssue == nil {
+                Label("\(receipt.headline): \(receipt.detail)", systemImage: "exclamationmark.icloud")
                     .font(.footnote).foregroundStyle(.orange)
             }
             if let issue = store.cloudIssue {
