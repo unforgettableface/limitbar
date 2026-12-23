@@ -55,6 +55,7 @@ private struct CompactRings: View {
                     .frame(width: rings.count > 1 ? 17 : 22, height: rings.count > 1 ? 17 : 22)
             }
         }
+        .padding(.horizontal, 1.5)   // half the stroke lies outside the frame, and the island clips it
     }
 }
 
