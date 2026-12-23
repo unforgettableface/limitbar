@@ -55,6 +55,14 @@ final class DashboardUITests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)))
         sleep(3)
         keep(XCUIScreen.main.screenshot(), "lock-screen-card")
+        let card = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'Claude'")).firstMatch
+        let shown = card.waitForExistence(timeout: 5)
+        if !shown {
+            let tree = XCTAttachment(string: springboard.debugDescription)
+            tree.name = "lock-screen-tree"; tree.lifetime = .keepAlways; add(tree)
+        }
+        XCTAssertTrue(shown, "the rings are on the Lock Screen")
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
             .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
         sleep(1)

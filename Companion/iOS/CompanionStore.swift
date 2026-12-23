@@ -38,6 +38,7 @@ final class CompanionStore: ObservableObject {
             snapshot = ScreenshotData.snapshot()
             settings.debugTier = .pro
             settings.selection = ProviderSelection()
+            RoomTracking.shared.refresh(snapshot.readings)   // or "Live" has no rings to show
             return
         }
         #endif
