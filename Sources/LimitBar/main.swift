@@ -25,7 +25,9 @@ if args.contains("--probe") {
         case .gemini: all[v.rawValue] = Fetch.gemini()
         case .codex: all[v.rawValue] = Fetch.codexFromServer()
         case .grok: all[v.rawValue] = Fetch.grok()
-        case .muse, .devin, .geminiApp:
+        case .copilot: all[v.rawValue] = Fetch.copilot()
+        case .kiro: all[v.rawValue] = Fetch.kiro()
+        case .cursor, .muse, .devin, .geminiApp:
             // Web providers only with `--probe --web` (the plain probe stays the four CLIs, as upstream):
             // only when turned on and signed in here; one hidden fetch each, ≤ 30 s.
             guard args.contains("--web") else { continue }
@@ -95,7 +97,22 @@ if args.contains("--publish-outbox") {
     exit(0)
 }
 
-// `LimitBar --parse <muse|devin|duet> <file.json> [--prev <snapshot.json>] [--promo <duet-promo.json>] [--now <unix>]`: the pure part of a web
+// `LimitBar --parse-cli <copilot|kiro> <file>`: pure CLI parser check on a fixture file (zero subprocesses).
+if let i = args.firstIndex(of: "--parse-cli"), i + 2 < args.count,
+   let v = Vendor(rawValue: args[i + 1]), (v == .copilot || v == .kiro) {
+    let now = args.firstIndex(of: "--now").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil }
+        .map { Date(timeIntervalSince1970: $0) } ?? Date()
+    let raw = (try? Data(contentsOf: URL(fileURLWithPath: args[i + 2]))) ?? Data()
+    let parsed: ParsedProviderReading = v == .copilot
+        ? CopilotUsageParser.parse(raw, now: now)
+        : KiroUsageParser.parse(String(decoding: raw, as: UTF8.self), now: now, timeZone: TimeZone(identifier: "UTC")!)
+    let snap = Fetch.snapshot(v, from: parsed)
+    let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
+    print(String(decoding: (try? enc.encode(snap)) ?? Data(), as: UTF8.self))
+    exit(0)
+}
+
+// `LimitBar --parse <cursor|muse|devin|duet> <file.json> [--prev <snapshot.json>] [--promo <duet-promo.json>] [--now <unix>]`: the pure part of a web
 // provider read, for tests/web.sh. <file.json> is what the in-page script returns (for duet: a Claude snapshot).
 // Prints the snapshot limitbar would keep and the wait before the next try. Reads only the given files.
 if let i = args.firstIndex(of: "--parse"), i + 2 < args.count, let v = Vendor(rawValue: args[i + 1]), v.kind != .cli {

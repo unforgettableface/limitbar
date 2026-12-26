@@ -129,9 +129,11 @@ final class Store: ObservableObject {
 
     /// Slow safety net per source even when nothing moved (another machine may spend the same quota).
     private let idleInterval: [Vendor: TimeInterval] = [.claude: 20 * 60, .gemini: 30 * 60, .codex: 30 * 60, .grok: 30 * 60,
-                                                        .muse: 30 * 60, .devin: 30 * 60, .geminiApp: 30 * 60]
+                                                        .copilot: 30 * 60, .kiro: 30 * 60,
+                                                        .cursor: 30 * 60, .muse: 30 * 60, .devin: 30 * 60, .geminiApp: 30 * 60]
     /// Minimum gap between polls when activity moved.
-    private let busyInterval: [Vendor: TimeInterval] = [.claude: 60, .gemini: 5 * 60, .codex: 60, .grok: 5 * 60]
+    private let busyInterval: [Vendor: TimeInterval] = [.claude: 60, .gemini: 5 * 60, .codex: 60, .grok: 5 * 60,
+                                                        .copilot: 5 * 60, .kiro: 5 * 60]
     /// Web providers are never asked more often than this, even on hover or Refresh.
     private let webMinGap: TimeInterval = 2 * 60
     /// A missing CLI is looked for again this often (it may have just been installed).
@@ -281,7 +283,9 @@ final class Store: ObservableObject {
             candidates = [root, String(format: "%@/%04d/%02d/%02d", root, c.component(.year, from: d),
                                        c.component(.month, from: d), c.component(.day, from: d))]
         case .grok: candidates = ["\(home)/.grok/sessions"]
-        case .muse, .devin, .duet, .geminiApp: candidates = []
+        case .copilot: candidates = ["\(home)/.config/gh/hosts.yml"]
+        case .kiro: candidates = ["\(home)/.kiro"]
+        case .cursor, .muse, .devin, .duet, .geminiApp: candidates = []
         }
         if v == .grok, let root = candidates.last, let subs = try? fm.contentsOfDirectory(atPath: root) {
             candidates += subs.map { "\(root)/\($0)" }       // one level down: per-project session folders
@@ -366,7 +370,11 @@ final class Store: ObservableObject {
             return s
         case .grok:
             return Fetch.grok()
-        case .muse, .devin, .duet, .geminiApp:
+        case .copilot:
+            return Fetch.copilot()
+        case .kiro:
+            return Fetch.kiro()
+        case .cursor, .muse, .devin, .duet, .geminiApp:
             return prev ?? .status(v, .failed)       // not reached: these are fetched in schedule / derived
         }
     }

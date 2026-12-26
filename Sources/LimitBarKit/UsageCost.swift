@@ -166,9 +166,31 @@ public enum UsageCost {
     public static func planValuation(vendorRaw: String, plan: String, hasDailyWindow: Bool = true) -> PlanValuation? {
         let v = vendorRaw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let p = plan.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        // Free quotas: infer out-of-pocket paid base tier ($20/mo) so weekly usage reflects real value if paying out of pocket.
+        // Free quotas: infer out-of-pocket paid base tier ($20/mo, or $10/mo for Copilot) so weekly usage reflects real value if paying out of pocket.
         if p.contains("free") {
-            return PlanValuation(monthly: 20, inferred: true, isFreeQuota: true, inferredTierName: nil)
+            let base: Double = v == "copilot" ? 10 : 20
+            return PlanValuation(monthly: base, inferred: true, isFreeQuota: true, inferredTierName: nil)
+        }
+        // GitHub Copilot plans
+        if v == "copilot" {
+            if p.contains("pro+") || p.contains("pro plus") || p.contains("enterprise") {
+                return PlanValuation(monthly: 39, inferred: false)
+            }
+            if p.contains("business") { return PlanValuation(monthly: 19, inferred: false) }
+            if p.contains("pro") || p.contains("individual") { return PlanValuation(monthly: 10, inferred: false) }
+        }
+        // Kiro plans
+        if v == "kiro" {
+            if p.contains("power") { return PlanValuation(monthly: 200, inferred: false) }
+            if p.contains("pro+") || p.contains("pro plus") { return PlanValuation(monthly: 40, inferred: false) }
+            if p.contains("pro") { return PlanValuation(monthly: 20, inferred: false) }
+        }
+        // Cursor plans
+        if v == "cursor" {
+            if p.contains("ultra") { return PlanValuation(monthly: 200, inferred: false) }
+            if p.contains("pro+") || p.contains("pro plus") { return PlanValuation(monthly: 60, inferred: false) }
+            if p.contains("team") || p.contains("business") { return PlanValuation(monthly: 40, inferred: false) }
+            if p.contains("pro") { return PlanValuation(monthly: 20, inferred: false) }
         }
         if p.contains("ultra") { return PlanValuation(monthly: 250, inferred: false) }
         if p.contains("chatgpt pro") || (v == "codex" && p == "pro") { return PlanValuation(monthly: 200, inferred: false) }

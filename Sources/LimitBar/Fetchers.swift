@@ -242,6 +242,65 @@ enum Fetch {
         }
     }
 
+    // MARK: GitHub Copilot — official `gh` CLI inside Seatbelt sandbox (zero credential reading by Roomies).
+
+    static func copilot() -> Snapshot {
+        let (b, why) = binary(.copilot)
+        guard let bin = b else { return why! }
+        guard let box = Sandbox.wrap(.copilot, bin, ["api", "/copilot_internal/user"]) else {
+            return .status(.copilot, .failed, "sandbox unavailable — gh not run")
+        }
+        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 25, extraEnv: box.env, envFor: box.binary)
+        else { return .status(.copilot, .failed, "gh timed out") }
+        let parsed = CopilotUsageParser.parse(out.data, now: Date())
+        if parsed.status == .failed && out.code != 0 {
+            let raw = String(decoding: out.data.prefix(2000), as: UTF8.self)
+            if signedOutText(raw) { return .status(.copilot, .signedOut) }
+        }
+        return snapshot(.copilot, from: parsed)
+    }
+
+    // MARK: Kiro — `kiro-cli chat --no-interactive "/usage"` inside Seatbelt sandbox.
+
+    static func kiro() -> Snapshot {
+        let (b, why) = binary(.kiro)
+        guard let bin = b else { return why! }
+        guard let box = Sandbox.wrap(.kiro, bin, ["chat", "--no-interactive", "/usage"]) else {
+            return .status(.kiro, .failed, "sandbox unavailable — kiro-cli not run")
+        }
+        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 30, extraEnv: box.env, envFor: box.binary)
+        else { return .status(.kiro, .failed, "kiro-cli timed out") }
+        let text = String(decoding: out.data, as: UTF8.self)
+        let parsed = KiroUsageParser.parse(text, now: Date())
+        return snapshot(.kiro, from: parsed)
+    }
+
+    static func snapshot(_ v: Vendor, from parsed: ParsedProviderReading) -> Snapshot {
+        let state = VendorState(rawValue: parsed.status.rawValue) ?? .failed
+        let windows = parsed.windows.map {
+            Window(label: $0.label, short: $0.shortLabel, used: $0.usedPercent,
+                   resetsAt: $0.resetsAt, resetDateOnly: $0.resetIsDateOnly ? true : nil)
+        }
+        let bar: Window? = {
+            if let i = parsed.headlineIndex, windows.indices.contains(i) { return windows[i] }
+            return windows.first
+        }()
+        let extras = parsed.balances.map { Extra(label: $0.label, value: $0.value, used: $0.usedPercent, footnote: $0.footnote) }
+        return Snapshot(
+            vendor: v,
+            state: state,
+            plan: parsed.plan,
+            bar: bar,
+            windows: windows,
+            notes: parsed.notes,
+            measuredAt: parsed.measuredAt,
+            error: parsed.issue,
+            extras: extras.isEmpty ? nil : extras,
+            subscriptionRenewalAt: parsed.subscriptionRenewalAt,
+            promoExpiresAt: parsed.promoExpiresAt
+        )
+    }
+
     static func relativeDay(_ d: Date) -> String {
         let f = DateFormatter(); f.dateFormat = "h:mm a"
         let cal = Calendar.current
@@ -311,19 +370,21 @@ enum Sandbox {
             let parent = (pkg as NSString).deletingLastPathComponent
             execDir = (parent as NSString).lastPathComponent.hasPrefix("@") ? parent : pkg
         case .gemini: state = "\(home)/.gemini"; execDir = "\(home)/.gemini/antigravity-cli/bin"
-        case .claude, .muse, .devin, .duet, .geminiApp: return nil
+        case .copilot: state = "\(home)/.config/gh"; execDir = dir
+        case .kiro: state = "\(home)/.kiro"; execDir = dir
+        case .claude, .cursor, .muse, .devin, .duet, .geminiApp: return nil
         }
         // A script CLI (npm's `#!/usr/bin/env node`) is started through its checked interpreter, explicitly.
         guard let start = CLI.launch(bin), let interp = start.first else { return nil }
-        // agy signs in through /usr/bin/security and the keychain and talks to its helper over /tmp; every
-        // other CLI gets none of that.
+        // agy and gh sign in through /usr/bin/security and the macOS keychain; every other CLI gets none of that.
         let none = "/nonexistent-limitbar"
-        let agy = v == .gemini
+        let needsKeychain = v == .gemini || v == .copilot
+        let needsSharedTmp = v == .gemini
         let argv = ["/usr/bin/sandbox-exec", "-f", profile, "-D", "HOME=\(home)", "-D", "EXEC=\(bin)",
                     "-D", "INTERP=\(interp)", "-D", "EXECDIR=\(execDir)", "-D", "STATE=\(state)", "-D", "PTMP=\(tmp)",
-                    "-D", "HELPER=\(agy ? "/usr/bin/security" : none)",
-                    "-D", "KEYCHAINS=\(agy ? "\(home)/Library/Keychains" : none)",
-                    "-D", "SHAREDTMP=\(agy ? "/private/tmp" : none)",
+                    "-D", "HELPER=\(needsKeychain ? "/usr/bin/security" : none)",
+                    "-D", "KEYCHAINS=\(needsKeychain ? "\(home)/Library/Keychains" : none)",
+                    "-D", "SHAREDTMP=\(needsSharedTmp ? "/private/tmp" : none)",
                     ] + start + args
         return Box(argv: argv, binary: bin, env: ["TMPDIR": tmp + "/"])
     }

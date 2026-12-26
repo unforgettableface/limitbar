@@ -28,10 +28,13 @@ public struct ProviderID: RawRepresentable, Codable, Hashable, Sendable, Compara
     public var description: String { rawValue }
 
     public static let claude = ProviderID("claude"), codex = ProviderID("codex"), gemini = ProviderID("gemini"),
-                      grok = ProviderID("grok"), muse = ProviderID("muse"), devin = ProviderID("devin"),
+                      grok = ProviderID("grok"), copilot = ProviderID("copilot"), kiro = ProviderID("kiro"),
+                      cursor = ProviderID("cursor"), muse = ProviderID("muse"), devin = ProviderID("devin"),
                       geminiApp = ProviderID("geminiapp"), duet = ProviderID("duet")
     /// Display order when nothing else decides it (matches the Mac's own order).
-    public static let knownOrder: [ProviderID] = [.claude, .gemini, .codex, .grok, .muse, .devin, .geminiApp, .duet]
+    public static let knownOrder: [ProviderID] = [
+        .claude, .gemini, .codex, .grok, .copilot, .kiro, .cursor, .muse, .devin, .geminiApp, .duet
+    ]
 }
 
 /// Why a provider shows (or does not show) numbers on the Mac. Mirrors the Mac's VendorState.
@@ -180,20 +183,28 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
     /// When each banked free reset this provider reports expires, one entry per reset. Nil = it doesn't report them
     /// (or a Mac older than V14); empty = it reports none left.
     public var bankedResets: [Date]?
+    /// Billing-cycle / subscription renewal timestamp when explicitly reported by the provider.
+    /// Kept distinct from quota window resets (`QuotaWindow.resetsAt`) and promotional credit expiration.
+    public var subscriptionRenewalAt: Date?
+    /// Promotional / temporary bonus credit expiration timestamp when explicitly reported by the provider.
+    /// Kept distinct from recurring quota window resets and subscription renewal dates.
+    public var promoExpiresAt: Date?
 
     public init(id: ProviderID, name: String, product: String? = nil, kind: ProviderKind, status: ProviderStatus,
                 plan: String? = nil, headlineWindowID: String? = nil, windows: [QuotaWindow] = [],
                 balances: [QuotaBalance] = [], notes: [String] = [], measuredAt: Date? = nil, issue: String? = nil,
-                isCarriedOver: Bool = false, sharedWith: ProviderID? = nil, bankedResets: [Date]? = nil) {
+                isCarriedOver: Bool = false, sharedWith: ProviderID? = nil, bankedResets: [Date]? = nil,
+                subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil) {
         self.id = id; self.name = name; self.product = product; self.kind = kind; self.status = status
         self.plan = plan; self.headlineWindowID = headlineWindowID; self.windows = windows; self.balances = balances
         self.notes = notes; self.measuredAt = measuredAt; self.issue = issue; self.isCarriedOver = isCarriedOver
         self.sharedWith = sharedWith; self.bankedResets = bankedResets
+        self.subscriptionRenewalAt = subscriptionRenewalAt; self.promoExpiresAt = promoExpiresAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, product, kind, status, plan, headlineWindowID, windows, balances, notes, measuredAt, issue,
-             isCarriedOver, sharedWith, bankedResets
+             isCarriedOver, sharedWith, bankedResets, subscriptionRenewalAt, promoExpiresAt
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -212,6 +223,8 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
         isCarriedOver = try c.decodeIfPresent(Bool.self, forKey: .isCarriedOver) ?? false
         sharedWith = try c.decodeIfPresent(ProviderID.self, forKey: .sharedWith)
         bankedResets = try c.decodeIfPresent([Date].self, forKey: .bankedResets)
+        subscriptionRenewalAt = try c.decodeIfPresent(Date.self, forKey: .subscriptionRenewalAt)
+        promoExpiresAt = try c.decodeIfPresent(Date.self, forKey: .promoExpiresAt)
     }
 
     /// The headline window: the Mac's bar window, else the most-used window.

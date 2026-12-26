@@ -1,4 +1,5 @@
 import AppKit
+import LimitBarKit
 import WebKit
 
 // Web providers (this fork): muse.ai and Devin have no CLI or public usage API, so their limits are read from
@@ -125,6 +126,7 @@ enum ProviderSettings {
 enum Site {
     static func origin(_ v: Vendor) -> URL? {
         switch v {
+        case .cursor: return URL(string: "https://cursor.com")
         case .muse: return URL(string: "https://muse.ai")
         case .devin: return URL(string: "https://app.devin.ai")
         case .duet: return URL(string: "https://claude.ai")      // Duet's promotional credit (claude.ai session)
@@ -135,6 +137,7 @@ enum Site {
     /// Where the sign-in window starts.
     static func signIn(_ v: Vendor) -> URL? {
         switch v {
+        case .cursor: return URL(string: "https://cursor.com/dashboard?tab=usage")
         case .muse: return URL(string: "https://muse.ai/?settings_tab=general")
         case .devin: return URL(string: "https://app.devin.ai/")
         case .duet: return URL(string: "https://claude.ai/")
@@ -178,10 +181,13 @@ struct Envelope {
 enum WebParse {
     /// One fetch outcome as a Snapshot, plus how long to wait before asking again after a failure.
     static func snapshot(_ v: Vendor, _ e: Envelope, now: Date = Date()) -> (Snapshot, retryAfter: TimeInterval?) {
-        let site = v == .muse ? "muse.ai" : v == .geminiApp ? "Gemini" : "Devin"
+        let site = v == .cursor ? "Cursor" : v == .muse ? "muse.ai" : v == .geminiApp ? "Gemini" : "Devin"
         switch e.outcome {
         case "ok":
-            let s = v == .muse ? muse(e.data, now: now) : v == .geminiApp ? geminiApp(e.data, now: now) : devin(e.data, now: now)
+            let s = v == .cursor ? cursor(e.data, now: now)
+                : v == .muse ? muse(e.data, now: now)
+                : v == .geminiApp ? geminiApp(e.data, now: now)
+                : devin(e.data, now: now)
             return (s, nil)
         case "signedOut": return (.status(v, .signedOut), nil)
         case "rateLimited":
@@ -316,6 +322,11 @@ enum WebParse {
         }
         s.extras = extras.isEmpty ? nil : extras
         return s
+    }
+
+    // Cursor: included monthly plan quota, separate on-demand spend, and explicit billing-cycle renewal date.
+    static func cursor(_ d: [String: Any], now: Date) -> Snapshot {
+        Fetch.snapshot(.cursor, from: CursorUsageParser.parse(d, now: now))
     }
 
     // Devin: weekly (headline) and daily quota, either may be absent; a dollar overage balance without a total.
@@ -507,7 +518,9 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard completion != nil, Site.isFirstParty(webView.url, vendor) else { finish(.failure("signedOut")); return }
-        guard let script = self.script ?? (vendor == .muse ? WebScripts.muse : vendor == .devin ? WebScripts.devin
+        guard let script = self.script ?? (vendor == .cursor ? WebScripts.cursor
+                                            : vendor == .muse ? WebScripts.muse
+                                            : vendor == .devin ? WebScripts.devin
                                             : vendor == .geminiApp ? WebScripts.geminiApp : nil) else {
             finish(.failure("changed", "no reader")); return
         }
@@ -1006,6 +1019,56 @@ enum WebScripts {
         return {outcome: 'ok', data: kept};
       }
       return {outcome: 'changed', detail: 'quota endpoint not found'};
+    } catch (e) { return {outcome: 'network'}; }
+    """#
+
+    /// Cursor: first-party same-origin usage summary inside Cursor's isolated WKWebsiteDataStore.
+    /// Returns only whitelisted numeric plan/on-demand usage and billing cycle dates — never emails, tokens, or cookies.
+    static let cursor = #"""
+    try {
+      if (location.origin !== 'https://cursor.com') return {outcome: 'changed', detail: 'origin'};
+      const r = await fetch('/api/usage-summary', {
+        credentials: 'include',
+        redirect: 'manual',
+        cache: 'no-store',
+        headers: {'Accept': 'application/json'}
+      });
+      if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) return {outcome: 'signedOut', status: r.status || null};
+      if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+      if (!r.ok) return {outcome: 'http', status: r.status};
+      const b = await r.json();
+      if (!b || typeof b !== 'object') return {outcome: 'changed', detail: 'json'};
+      const N = v => typeof v === 'number' && isFinite(v) ? v : null;
+      const S = v => typeof v === 'string' && v.length <= 64 ? v : null;
+      const B = v => typeof v === 'boolean' ? v : null;
+      const ind = b.individualUsage || {};
+      const plan = ind.plan || {};
+      const od = ind.onDemand || {};
+      return {
+        outcome: 'ok',
+        data: {
+          membershipType: S(b.membershipType),
+          billingCycleStart: S(b.billingCycleStart),
+          billingCycleEnd: S(b.billingCycleEnd),
+          isUnlimited: B(b.isUnlimited),
+          individualUsage: {
+            plan: {
+              used: N(plan.used),
+              limit: N(plan.limit),
+              remaining: N(plan.remaining),
+              totalPercentUsed: N(plan.totalPercentUsed),
+              autoPercentUsed: N(plan.autoPercentUsed),
+              apiPercentUsed: N(plan.apiPercentUsed)
+            },
+            onDemand: {
+              enabled: B(od.enabled),
+              used: N(od.used),
+              limit: N(od.limit)
+            }
+          },
+          teamUsage: b.teamUsage ? {pooled: true} : null
+        }
+      };
     } catch (e) { return {outcome: 'network'}; }
     """#
 }

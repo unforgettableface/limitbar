@@ -2,8 +2,10 @@ import Foundation
 
 enum Vendor: String, CaseIterable, Codable {
     case claude, gemini, codex, grok
+    // Prioritized CLI providers: GitHub Copilot (`gh`) and Kiro (`kiro-cli`).
+    case copilot, kiro
     // Web providers (this fork): read from the vendor's own site in an isolated web session, see Web.swift.
-    case muse, devin
+    case cursor, muse, devin
     // The consumer Gemini app's own quota (gemini.google.com → Settings → Usage limits). Independent of `gemini`,
     // which is the Antigravity CLI quota: the two are never combined.
     case geminiApp = "geminiapp"
@@ -13,8 +15,8 @@ enum Vendor: String, CaseIterable, Codable {
     enum Kind { case cli, web, shared }
     var kind: Kind {
         switch self {
-        case .claude, .gemini, .codex, .grok: return .cli
-        case .muse, .devin, .geminiApp: return .web
+        case .claude, .gemini, .codex, .grok, .copilot, .kiro: return .cli
+        case .cursor, .muse, .devin, .geminiApp: return .web
         case .duet: return .shared
         }
     }
@@ -22,24 +24,32 @@ enum Vendor: String, CaseIterable, Codable {
 
     var name: String {
         ["claude": "Claude", "gemini": "Antigravity", "codex": "Codex", "grok": "Grok",
+         "copilot": "Copilot", "kiro": "Kiro", "cursor": "Cursor",
          "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini"][rawValue]!
     }
     /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out. Web providers have none.
-    var cli: String { ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok"][rawValue] ?? "" }
+    var cli: String {
+        ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok",
+         "copilot": "gh", "kiro": "kiro-cli"][rawValue] ?? ""
+    }
     var product: String {
         ["claude": "Claude Code", "gemini": "Google Antigravity CLI", "codex": "Codex CLI", "grok": "Grok Build",
+         "copilot": "GitHub Copilot", "kiro": "Kiro CLI", "cursor": "Cursor",
          "muse": "muse.ai", "devin": "Devin", "duet": "Claude plan (shared)",
          "geminiapp": "Gemini app subscription"][rawValue]!
     }
     var loginHint: String {
         ["claude": "run `claude`, then /login", "gemini": "run `agy` once and sign in",
          "codex": "run `codex login`", "grok": "run `grok login`",
+         "copilot": "run `gh auth login`", "kiro": "run `kiro-cli login`",
+         "cursor": "Sign in under Providers",
          "muse": "Sign in under Providers", "devin": "Sign in under Providers",
          "duet": "sign in to Claude Code", "geminiapp": "Sign in under Providers"][rawValue]!
     }
     /// An SVG in Resources/marks, or an SF Symbol (prefixed "sf:").
     var mark: String {
         ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai",
+         "copilot": "copilot", "kiro": "kiro", "cursor": "cursor",
          "muse": "muse", "devin": "devin", "duet": "claude",
          "geminiapp": "gemini-app"][rawValue]!
     }
@@ -96,6 +106,8 @@ struct Snapshot: Codable, Equatable {
     var extras: [Extra]? = nil    // balances outside the quota windows (web providers)
     var resetCredits: [Date]? = nil // expiry of each banked free reset; nil = not reported
     var sharedWith: Vendor? = nil // this entry is another vendor's pool (Claude Duet → Claude), not its own
+    var subscriptionRenewalAt: Date? = nil // billing-cycle renewal date when explicitly reported
+    var promoExpiresAt: Date? = nil        // promotional / bonus credit expiration when explicitly reported
 
     /// Any window of this vendor at ≥ 90 % other than the one in the bar → "!" next to the digit.
     var otherHot: Bool {
