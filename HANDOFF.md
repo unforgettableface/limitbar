@@ -2,14 +2,11 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 22, 2026, late evening)
+## State (December 26, 2026)
 
-- **Version on `main`:** Roomies V25. It adds V24 (sync reliability and diagnostics), V25 (iOS reset dates), CloudKit publish diagnostics and simpler settings to V23. Merge `39b5687`, test fixes in `757403f`, `f615f37`, `d9ce50d`, `b4ce459` and `70b62b7`, the Dynamic Island ring fix in `695c46d`, and a stricter Live Activity test in `e554bd1`. No V25 tag yet, because this merged build is not installed on a device.
-- **Mac tests:** 93 unit tests, 7 state checks, 8 sandbox checks, 40 usage checks and 13 companion envelope checks pass. The Mac app builds.
-- **iOS tests (simulator, iOS app):** 17 unit tests pass, including the simulated purchase, restore and refund. All 6 screen tests pass on `695c46d`. The Live Activity test, stricter since `e554bd1` and rerun there, now fails unless the ring shows in both the Dynamic Island and on the Lock Screen; before, demo mode never gave it one. The picture from that run shows the whole ring, no longer cut off at the edge. The iPhone app and `LimitBarSync` build in Release without signing.
-- **CloudKit production:** the "code 12" publish errors stopped on December 18. The signed Mac helper has published to production since then, and reading the record back works. The iPhone's own display of that record is not checked.
-- **Known failure:** `scripts/leakcheck.sh` fails on author hostnames in old commits. Fixing it means rewriting public history, so it was left alone.
-- **Separate:** `dot/roomies-production-preflight-20261217` (`b6183b8`) passes its 6 tests and is not merged.
+- Internal owner-test build V29 (29), based on the installed V27 source at `3d0777a`: explicitly compiled with `ROOMIES_INTERNAL_TEST` for a locally signed device build. Unlimited provider selection is independent of the short-lived StoreKit sandbox transaction; the normal StoreKit purchase, restoration, grant, expiry and refund paths remain unchanged. Settings identifies Developer testing.
+- Verification: signed iPhone Release-configuration internal build succeeded; source-level Swift smoke assertions for five entitlement/serialization cycles in both regular and internal configurations passed. The new XCTest regression is added but not yet run in the simulator. No App Store release or genuine subscription purchase.
+- AGY's separate V28 ambient provider/widgets branch is preserved unmodified. This narrow fix targets the V27 daily-driver source, not the V28 candidate.
 
 ## Decisions
 
@@ -23,9 +20,8 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Next
 
-1. Find the source of Roomies 26. A phone build with that number was reported on December 19, but no branch here is above V25. Don't install over it until its source is found or the owner says it can go.
-2. Then install V25 or higher on the iPhone, check that it shows the Mac's production record, and tag that build `test/roomies-V<n>`.
-3. TestFlight `1.0 (25)` uses a different CloudKit container, so it can't show this Mac's data. It needs a new upload.
+1. Verify V29 install and relaunch on the owner test iPhone; check real provider data and settings.
+2. Reconcile this narrow patch into the ambient branch when promoting that candidate. Normal App Store builds omit `ROOMIES_INTERNAL_TEST`; continue StoreKit sandbox purchase/restore/refund checks separately.
 
 **Build tip:** build outside folders that iCloud syncs, such as `~/Library/Caches`. Inside them, code signing fails on the extra file attributes iCloud adds.
 

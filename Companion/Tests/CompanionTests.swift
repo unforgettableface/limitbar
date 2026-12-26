@@ -4,6 +4,19 @@ import XCTest
 
 /// App-side checks that need the iOS target (Info.plist wiring, sample data labelling).
 final class CompanionTests: XCTestCase {
+    func testInternalTierIsIndependentOfStoreEntitlement() {
+        var settings = CompanionSettings()
+        settings.storeEntitled = false
+        XCTAssertEqual(LocalEntitlements(settings: settings).tier,
+                       LocalEntitlements.isInternalTestBuild ? .pro : .free)
+        settings.storeEntitled = true
+        XCTAssertEqual(LocalEntitlements(settings: settings).tier, .pro)
+        settings.storeEntitled = false
+        let restored = LocalEntitlements(settings: settings)
+        XCTAssertEqual(restored.tier, LocalEntitlements.isInternalTestBuild ? .pro : .free)
+        XCTAssertEqual(settings.storeEntitled, false)
+    }
+
     func testConfigComesFromInfoPlist() {
         XCTAssertTrue(CompanionConfig.appGroup.hasPrefix("group."))
         XCTAssertTrue(CompanionConfig.cloudContainer.hasPrefix("iCloud."))

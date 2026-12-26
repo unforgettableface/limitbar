@@ -176,11 +176,24 @@ enum BankedResetMirror {
 /// settings file so widgets see it too). DEBUG builds may still force a tier in Settings.
 struct LocalEntitlements: EntitlementSource {
     var settings: CompanionSettings
+    // Explicit opt-in for locally signed, owner-operated development builds only.
+    // This is separate from the StoreKit entitlement and never sets storeEntitled.
+    static var isInternalTestBuild: Bool {
+        #if ROOMIES_INTERNAL_TEST
+        return true
+        #else
+        return false
+        #endif
+    }
     var tier: CompanionTier {
+        #if ROOMIES_INTERNAL_TEST
+        return .pro
+        #else
         #if DEBUG
         if let forced = settings.debugTier { return forced }
         #endif
         return settings.storeEntitled == true ? .pro : .free
+        #endif
     }
 }
 

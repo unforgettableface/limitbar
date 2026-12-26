@@ -76,7 +76,9 @@ struct SettingsView: View {
                     NavigationLink {
                         subscription
                     } label: {
-                        if pro.isPro {
+                        if LocalEntitlements.isInternalTestBuild {
+                            LabeledContent("Roomies Pro", value: "Developer testing")
+                        } else if pro.isPro {
                             LabeledContent("Roomies Pro", value: pro.activeProductName ?? "Active")
                         } else {
                             Text("Roomies Pro")
@@ -113,7 +115,11 @@ struct SettingsView: View {
     private var subscription: some View {
         Form {
             Section {
-                if pro.isPro {
+                if LocalEntitlements.isInternalTestBuild {
+                    LabeledContent("Roomies Pro", value: "Developer testing")
+                    Text("All providers are available in this internal test build. StoreKit purchases remain separate.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else if pro.isPro {
                     LabeledContent("Roomies Pro", value: pro.activeProductName ?? "Active")
                     Button("Manage subscription") { showManage = true }
                 } else {
