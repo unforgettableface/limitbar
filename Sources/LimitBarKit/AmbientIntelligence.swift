@@ -597,9 +597,11 @@ public enum AmbientIntelligence {
                 ))
             }
 
-            // 2. Explicit promotional credit expiration (e.g., Duet promo end date, Kiro bonus expiry)
+            // 2. Explicit promotional credit expiration (e.g., Duet promo end date, Kiro bonus expiry).
+            // Uses the exact same dedup key namespace as `.promoCreditExpiry` windows so identical timestamps never duplicate.
             if let promoExp = q.promoExpiresAt, promoExp > now {
-                let key = "promo|\(q.id.rawValue)|\(Int(promoExp.timeIntervalSince1970 / 60))"
+                let minuteBucket = Int(promoExp.timeIntervalSince1970 / 60)
+                let key = "\(LifecycleEventKind.promoCreditExpiry.rawValue)|\(q.id.rawValue)|\(minuteBucket)"
                 if seen.insert(key).inserted {
                     events.append(LifecycleEvent(
                         id: key,
@@ -943,24 +945,48 @@ public enum AmbientIntelligence {
             let q = pool.reading.quota
             let hasDaily = q.windows.contains { $0.period == .day }
             let val = UsageCost.planValuation(vendorRaw: q.id.rawValue, plan: q.plan ?? "", hasDailyWindow: hasDaily)
-            let weekWin = q.windows.first { $0.period == .week } ?? q.windows.first { $0.period == .month } ?? q.headline
-            let weekUsed = (weekWin?.resetPassed(at: now) == true) ? nil : weekWin?.usedPercent
+            let primaryCycleWindow = q.windows.first { $0.period == .week }
+                ?? q.windows.first { $0.period == .month }
+                ?? q.headline
+            let cycleUsed = (primaryCycleWindow?.resetPassed(at: now) == true) ? nil : primaryCycleWindow?.usedPercent
+            let isMonthlyWindow = primaryCycleWindow?.period == .month
+
+            // Project full-cycle utilization by normalizing against elapsed cycle time when reset is known,
+            // so early-in-the-month usage isn't falsely flagged as "Underused".
+            let elapsedFraction: Double? = {
+                guard let w = primaryCycleWindow, let r = w.effectiveReset, r > now, let len = w.period.length, len > 0 else { return nil }
+                let left = min(r.timeIntervalSince(now), len)
+                return max(0, min(1, (len - left) / len))
+            }()
+            let projectedCycleUsed: Double? = {
+                guard let used = cycleUsed else { return nil }
+                if let ef = elapsedFraction, ef >= 0.15 { return min(100, used / ef) }
+                return used
+            }()
 
             let synced = SyncedUsageSummary.from(balances: q.balances)
             let weeklyValueUSD: Double?
-            if let synced, synced.weekUSD > 0 {
+            if pool.confidence == .stale || pool.confidence == .unavailable {
+                weeklyValueUSD = nil
+            } else if let synced, synced.weekUSD > 0 {
                 weeklyValueUSD = synced.weekUSD
-            } else if let share = UsageCost.quotaWeeklyShareUSD(
-                vendorRaw: q.id.rawValue, plan: q.plan ?? "", weeklyUsedPercent: weekUsed, hasDailyWindow: hasDaily
-            ) {
-                weeklyValueUSD = share.usd
+            } else if let val, let pct = cycleUsed {
+                let clamped = min(max(pct, 0), 100) / 100.0
+                if isMonthlyWindow {
+                    // Convert month-to-date quota usage into weekly run-rate using elapsed days (min 7d to avoid early-cycle spikes)
+                    let elapsedDays = max(7.0, (elapsedFraction ?? 1.0) * 30.4375)
+                    weeklyValueUSD = (val.monthly * clamped) * (7.0 / elapsedDays)
+                } else {
+                    weeklyValueUSD = (val.monthly * 12.0 / 52.0) * clamped
+                }
             } else {
                 weeklyValueUSD = nil
             }
             let monthlyValueUSD = weeklyValueUSD.map { $0 * (52.0 / 12.0) }
 
             let paidMonthly: Double? = (val != nil && !val!.isFreeQuota) ? val!.monthly : nil
-            if let pm = paidMonthly { knownSpend += pm }
+            // Only count explicitly discovered (non-inferred) plans toward known monthly spend.
+            if let pm = paidMonthly, val?.inferred == false { knownSpend += pm }
             if let mv = monthlyValueUSD { totalMonthlyVal += mv }
 
             let tier: SubscriptionAuditItem.UtilizationTier
@@ -970,12 +996,14 @@ public enum AmbientIntelligence {
                 note = "Free tier · no recurring spend"
             } else if let pm = paidMonthly, pm > 0 {
                 let ratio = (monthlyValueUSD ?? 0) / pm
-                if ratio >= 1.1 || (weekUsed ?? 0) >= 65 {
+                let effectivePct = projectedCycleUsed ?? cycleUsed ?? 0
+                let earlyInCycle = (elapsedFraction ?? 1.0) < 0.35
+                if ratio >= 1.1 || effectivePct >= 65 {
                     tier = .highValue
                     note = monthlyValueUSD.map { "Est. \(UsageCost.formatWholeUSD($0))/mo value vs $\(Int(pm))/mo" } ?? "Heavy quota utilization"
-                } else if ratio >= 0.35 || (weekUsed ?? 0) >= 20 {
+                } else if ratio >= 0.35 || effectivePct >= 25 || earlyInCycle {
                     tier = .balanced
-                    note = "Steady usage against $\(Int(pm))/mo plan"
+                    note = earlyInCycle ? "Early in cycle · pacing on track" : "Steady usage against $\(Int(pm))/mo plan"
                 } else if pool.confidence == .verified {
                     tier = .underused
                     underusedPaid.append(q.name)
@@ -989,16 +1017,22 @@ public enum AmbientIntelligence {
                 note = q.plan?.isEmpty == false ? "\(q.plan!) · price not inferred" : "Plan not reported"
             }
 
+            let displayPlan: String = {
+                if let p = q.plan, !p.isEmpty { return p }
+                if let inferred = val?.inferredTierName { return "\(inferred) (est.)" }
+                return "Plan unknown"
+            }()
+
             items.append(SubscriptionAuditItem(
                 id: q.id,
                 providerName: q.name,
-                planName: q.plan ?? val?.inferredTierName ?? "Plan unknown",
+                planName: displayPlan,
                 monthlyPlanUSD: paidMonthly,
                 isPlanInferred: val?.inferred ?? true,
                 isFreeTier: val?.isFreeQuota ?? false,
                 estimatedWeeklyValueUSD: weeklyValueUSD,
                 estimatedMonthlyValueUSD: monthlyValueUSD,
-                weeklyUsedPercent: weekUsed,
+                weeklyUsedPercent: cycleUsed,
                 renewalAt: q.subscriptionRenewalAt,
                 tier: tier,
                 confidence: weeklyValueUSD != nil ? .estimated : pool.confidence,
@@ -1013,8 +1047,16 @@ public enum AmbientIntelligence {
             ? "\(underusedPaid.count) paid tools underused (\(underusedPaid.prefix(2).joined(separator: ", "))) — possible overlap."
             : nil
 
+        // Surface underused subscriptions first so any underused badge immediately explains which providers triggered it.
+        let sortedItems = items.sorted { a, b in
+            let au = a.tier == .underused ? 0 : 1
+            let bu = b.tier == .underused ? 0 : 1
+            if au != bu { return au < bu }
+            return (a.monthlyPlanUSD ?? -1) > (b.monthlyPlanUSD ?? -1)
+        }
+
         return SubscriptionIntelligenceReport(
-            items: items.sorted { ($0.monthlyPlanUSD ?? -1) > ($1.monthlyPlanUSD ?? -1) },
+            items: sortedItems,
             knownMonthlySpendUSD: knownSpend,
             estimatedMonthlyValueUSD: totalMonthlyVal,
             estimatedAvoidedSpendUSD: avoided,
@@ -1043,6 +1085,23 @@ public enum AmbientIntelligence {
             let q = pool.reading.quota
             let synced = SyncedUsageSummary.from(balances: q.balances)
             let headlineUsed = (q.headline?.resetPassed(at: now) == true) ? nil : q.headline?.usedPercent
+
+            // Hard invariant #4: Never fold stale/carried-over/unavailable provider readings into live totals.
+            if pool.confidence == .stale || pool.confidence == .unavailable {
+                items.append(UsageHistoryItem(
+                    id: q.id,
+                    providerName: q.name,
+                    todayUSD: nil,
+                    weekUSD: nil,
+                    todayTokens: nil,
+                    weekTokens: nil,
+                    weekCalls: nil,
+                    headlineUsedPercent: nil,
+                    confidence: pool.confidence
+                ))
+                continue
+            }
+
             if let synced {
                 hasTokens = true
                 totalToday += synced.todayUSD
@@ -1060,14 +1119,22 @@ public enum AmbientIntelligence {
                     confidence: .estimated
                 ))
             } else {
-                let weekWin = q.windows.first { $0.period == .week } ?? q.headline
+                let weekWin = q.windows.first { $0.period == .week }
+                let monthWin = q.windows.first { $0.period == .month }
                 let hasDaily = q.windows.contains { $0.period == .day }
-                let share = UsageCost.quotaWeeklyShareUSD(
-                    vendorRaw: q.id.rawValue, plan: q.plan ?? "",
-                    weeklyUsedPercent: (weekWin?.resetPassed(at: now) == true) ? nil : weekWin?.usedPercent,
-                    hasDailyWindow: hasDaily
-                )
-                let wUSD = share?.usd
+                let wUSD: Double?
+                if let weekWin, !weekWin.resetPassed(at: now), let pct = weekWin.usedPercent {
+                    wUSD = UsageCost.quotaWeeklyShareUSD(
+                        vendorRaw: q.id.rawValue, plan: q.plan ?? "",
+                        weeklyUsedPercent: pct, hasDailyWindow: hasDaily
+                    )?.usd
+                } else if let monthWin, !monthWin.resetPassed(at: now), let pct = monthWin.usedPercent,
+                          let val = UsageCost.planValuation(vendorRaw: q.id.rawValue, plan: q.plan ?? "", hasDailyWindow: hasDaily) {
+                    // Convert month-to-date % into a conservative 7-day share rather than treating monthly % as weekly
+                    wUSD = (val.monthly * min(max(pct, 0), 100) / 100.0) * (7.0 / 30.4375)
+                } else {
+                    wUSD = nil
+                }
                 let tUSD = wUSD.map { $0 / 7.0 }
                 if let wUSD { totalWeek += wUSD }
                 if let tUSD { totalToday += tUSD }
@@ -1107,6 +1174,9 @@ public enum AmbientIntelligence {
 
         for pool in pools {
             let q = pool.reading.quota
+            let labelCounts = q.windows.reduce(into: [String: Int]()) { acc, win in
+                acc[win.label.lowercased(), default: 0] += 1
+            }
             for w in q.windows where w.period != .credit {
                 let labelLower = w.label.lowercased()
                 let isModelSpecific: Bool = {
@@ -1121,11 +1191,22 @@ public enum AmbientIntelligence {
                 let passed = w.resetPassed(at: now)
                 let used = passed ? nil : w.usedPercent
                 let conf: TelemetryConfidence = (passed || used == nil) ? .unavailable : pool.confidence
+                let displayModelLabel: String = {
+                    guard (labelCounts[labelLower] ?? 0) > 1 else { return w.label }
+                    let tag: String = switch w.period {
+                    case .fiveHour: "5h"
+                    case .day: "24h"
+                    case .week: "wk"
+                    case .month: "mo"
+                    default: w.shortLabel.isEmpty ? "pool" : w.shortLabel
+                    }
+                    return "\(w.label) (\(tag))"
+                }()
                 out.append(ModelAllowanceItem(
                     id: "\(q.id.rawValue)|\(w.id)",
                     providerID: q.id,
                     providerName: q.name,
-                    modelLabel: w.label,
+                    modelLabel: displayModelLabel,
                     usedPercent: used,
                     remainingPercent: used.map { max(0, 100 - $0) },
                     resetsAt: w.resetsAt,

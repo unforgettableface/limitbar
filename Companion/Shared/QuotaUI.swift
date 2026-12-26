@@ -253,6 +253,8 @@ enum BankedResetMirror {
         #endif
         try? data.write(to: url, options: opts)
         WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.resetsWidgetKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.nextResetWidgetKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.quotaGuardianWidgetKind)
     }
 }
 

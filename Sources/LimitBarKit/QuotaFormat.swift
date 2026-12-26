@@ -12,17 +12,22 @@ public enum QuotaFormat {
         return Int(r >= 100 && v < 100 ? 99 : r)
     }
 
-    /// "in 3h 12m", "in 2d 4h", "Tue 9:38 PM" style, or "reset since last reading".
+    /// "Resets in 3h 12m", "Expires in 2d 4h" (for expiring promo/bonus credits), or "Reset since last reading".
     public static func reset(_ w: QuotaWindow, now: Date, calendar: Calendar = .current,
                              locale: Locale = .current) -> String? {
         guard let r = w.resetsAt else { return nil }
-        if w.resetPassed(at: now) { return "Reset since last reading" }
+        let isExpiringCredit = w.period == .credit && (w.label.localizedCaseInsensitiveContains("bonus")
+            || w.label.localizedCaseInsensitiveContains("promo")
+            || w.label.localizedCaseInsensitiveContains("expir"))
+        let verb = isExpiringCredit ? "Expires" : "Resets"
+        let passedText = isExpiringCredit ? "Expired since last reading" : "Reset since last reading"
+        if w.resetPassed(at: now) { return passedText }
         if w.resetIsDateOnly {
             let f = DateFormatter(); f.calendar = calendar; f.locale = locale; f.timeZone = calendar.timeZone
             f.setLocalizedDateFormatFromTemplate("EEE MMM d")
-            return "Resets \(f.string(from: r))"
+            return "\(verb) \(f.string(from: r))"
         }
-        return "Resets in \(duration(r.timeIntervalSince(now)))"
+        return "\(verb) in \(duration(r.timeIntervalSince(now)))"
     }
 
     /// Compact countdown: "45m", "3h 12m", "2d 4h".

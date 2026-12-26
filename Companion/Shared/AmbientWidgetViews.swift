@@ -115,6 +115,11 @@ struct AvailableNowSurface: View {
         }
     }
 
+    private var isFixtureOrSample: Bool {
+        if let o = report.origin, !o.isReal { return true }
+        return false
+    }
+
     private var smallBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -122,7 +127,9 @@ struct AvailableNowSurface: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 2)
-                if let rec = report.recommended {
+                if isFixtureOrSample, let origin = report.origin {
+                    SampleDataBadge(origin: origin)
+                } else if let rec = report.recommended {
                     WidgetConfidenceChip(confidence: rec.confidence, compact: true)
                 } else if !report.staleUnverified.isEmpty {
                     WidgetConfidenceChip(confidence: .stale, compact: true)
@@ -192,7 +199,11 @@ struct AvailableNowSurface: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    WidgetConfidenceChip(confidence: .verified, compact: true)
+                    if isFixtureOrSample, let origin = report.origin {
+                        SampleDataBadge(origin: origin)
+                    } else {
+                        WidgetConfidenceChip(confidence: .verified, compact: true)
+                    }
                 } else {
                     Spacer(minLength: 0)
                     Text(report.staleUnverified.isEmpty ? "Unavailable" : "Stale data")
@@ -257,8 +268,8 @@ struct AvailableNowSurface: View {
                             .font(.headline.weight(.bold))
                     }
                     Spacer()
-                    if let r = rec.nextQuotaReset {
-                        Text("Resets \(QuotaFormat.duration(r.timeIntervalSince(now)))")
+                    if let win = rec.bindingWindow, let r = QuotaFormat.reset(win, now: now) {
+                        Text(r)
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -410,9 +421,20 @@ struct NextResetSurface: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
             } else {
-                // Visual Capacity Clock strip (next 72h chronological markers)
+                // Visual Capacity Clock strip (next 7d chronological markers)
                 CapacityClockStrip(events: Array(events.prefix(6)), now: now)
-                ForEach(Array(events.prefix(3))) { ev in
+                let shown: [LifecycleEvent] = {
+                    var rows = Array(events.prefix(3))
+                    // If a promo expiry or renewal sits on the clock strip but fell past the first 3 quota resets,
+                    // replace row 3 with the soonest non-reset event so plotted orange/purple dots are always explained.
+                    if !rows.contains(where: { $0.kind != .quotaReset }),
+                       let special = events.first(where: { $0.kind != .quotaReset }),
+                       rows.count == 3 {
+                        rows[2] = special
+                    }
+                    return rows
+                }()
+                ForEach(shown) { ev in
                     eventRow(ev)
                 }
             }
@@ -456,42 +478,58 @@ struct NextResetSurface: View {
     }
 }
 
-/// Chronological 7-day Capacity Clock strip plotting upcoming resets, promo expiries, and renewals.
+/// Chronological 7-day Capacity Clock strip plotting upcoming resets, promo expiries, and renewals
+/// on a piecewise 3-zone scale (0–24h | 1–3d | 3–7d) so tick marks and labels align accurately.
 struct CapacityClockStrip: View {
     var events: [LifecycleEvent]
     var now: Date
 
-    private let span: TimeInterval = 7 * 86_400
+    private func normalizedPosition(for date: Date) -> Double {
+        let dt = max(0, date.timeIntervalSince(now))
+        let day: TimeInterval = 86_400
+        if dt <= day {
+            return (dt / day) * (1.0 / 3.0)
+        } else if dt <= 3 * day {
+            return (1.0 / 3.0) + ((dt - day) / (2 * day)) * (1.0 / 3.0)
+        } else {
+            return min(0.98, (2.0 / 3.0) + ((dt - 3 * day) / (4 * day)) * (1.0 / 3.0))
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.09)).frame(height: 6)
-                    // 24h tick
+                    // Exact 24h (33.3%) and 3d (66.7%) ticks
                     Rectangle()
-                        .fill(Color.primary.opacity(0.22))
+                        .fill(Color.primary.opacity(0.24))
                         .frame(width: 1, height: 10)
-                        .offset(x: g.size.width * (1.0 / 7.0))
+                        .offset(x: g.size.width * (1.0 / 3.0))
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.24))
+                        .frame(width: 1, height: 10)
+                        .offset(x: g.size.width * (2.0 / 3.0))
                     ForEach(events) { ev in
-                        let dt = max(0, ev.date.timeIntervalSince(now))
-                        let pos = min(0.98, max(0.02, dt / span))
+                        let pos = max(0.02, normalizedPosition(for: ev.date))
                         Circle()
                             .fill(ev.kind.tint)
                             .frame(width: 8, height: 8)
-                            .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+                            .overlay(Circle().stroke(Color.white.opacity(0.85), lineWidth: 1))
                             .offset(x: g.size.width * pos - 4)
                     }
                 }
             }
             .frame(height: 12)
-            HStack {
-                Text("Now")
-                Spacer()
-                Text("24h")
-                Spacer()
-                Text("7d")
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Text("Now")
+                    Text("24h").position(x: g.size.width * (1.0 / 3.0), y: 5)
+                    Text("3d").position(x: g.size.width * (2.0 / 3.0), y: 5)
+                    HStack { Spacer(); Text("7d") }
+                }
             }
+            .frame(height: 11)
             .font(.system(size: 8.5).monospacedDigit())
             .foregroundStyle(.tertiary)
         }
@@ -545,6 +583,18 @@ struct AIFleetSurface: View {
                     }
                 }
                 Spacer(minLength: 0)
+                let hiddenCount = max(0, fleet.pools.count - 6)
+                if hiddenCount > 0 || fleet.staleCount + fleet.unavailableCount > 0 {
+                    let parts = [
+                        hiddenCount > 0 ? "+\(hiddenCount) more" : nil,
+                        fleet.staleCount > 0 ? "\(fleet.staleCount) stale" : nil,
+                        fleet.unavailableCount > 0 ? "\(fleet.unavailableCount) unavailable" : nil,
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    Text("\(parts) · unknowns excluded from avg")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
             }
         default:
             VStack(alignment: .leading, spacing: 9) {
@@ -606,9 +656,17 @@ struct AIFleetSurface: View {
                         .foregroundStyle(pool.confidence == .stale ? Color.orange : Color.secondary)
                 }
             }
+            let barTint: Color = {
+                if !verified { return pool.confidence == .stale ? .orange : .secondary }
+                switch pool.capacityState {
+                case .verifiedExhausted: return .red
+                case .verifiedLow: return .orange
+                default: return ProviderPalette.color(for: pool.id)
+                }
+            }()
             WidgetMiniBar(
                 fraction: (verified || pool.confidence == .stale) ? (rem ?? 0) / 100.0 : 0,
-                tint: verified ? ProviderPalette.color(for: pool.id) : (pool.confidence == .stale ? .orange : .secondary),
+                tint: barTint,
                 dimmed: !verified,
                 height: compact ? 3.5 : 4.5
             )
@@ -666,7 +724,7 @@ struct QuotaGuardianSurface: View {
                     Label("Quota Guardian", systemImage: "shield.lefthalf.filled")
                         .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
-                    WidgetConfidenceChip(confidence: .estimated, compact: true)
+                    WidgetConfidenceChip(confidence: alerts.first?.confidence ?? .verified, compact: true)
                 }
                 if alerts.isEmpty {
                     Spacer()
@@ -858,20 +916,22 @@ struct UsageHistorySurface: View {
             let maxUSD = max(1, report.items.compactMap(\.weekUSD).max() ?? 1)
             let cap = family == .systemSmall ? 2 : 4
             ForEach(Array(report.items.prefix(cap))) { item in
+                let isStaleOrUnavailable = item.confidence == .stale || item.confidence == .unavailable
                 HStack(spacing: 6) {
                     Text(item.providerName)
                         .font(.caption2.weight(.semibold))
                         .frame(width: family == .systemSmall ? 54 : 68, alignment: .leading)
                         .lineLimit(1)
                     WidgetMiniBar(
-                        fraction: (item.weekUSD ?? 0) / maxUSD,
-                        tint: ProviderPalette.color(for: item.id),
-                        dimmed: item.weekUSD == nil,
+                        fraction: isStaleOrUnavailable ? 0 : (item.weekUSD ?? 0) / maxUSD,
+                        tint: isStaleOrUnavailable ? .orange : ProviderPalette.color(for: item.id),
+                        dimmed: isStaleOrUnavailable || item.weekUSD == nil,
                         height: 5
                     )
-                    Text(item.weekUSD.map(UsageCost.formatWholeUSD) ?? "—")
+                    Text(isStaleOrUnavailable ? item.confidence.label : (item.weekUSD.map(UsageCost.formatWholeUSD) ?? "—"))
                         .font(.caption2.monospacedDigit().weight(.semibold))
-                        .frame(width: 34, alignment: .trailing)
+                        .foregroundStyle(isStaleOrUnavailable ? Color.orange : Color.primary)
+                        .frame(width: 40, alignment: .trailing)
                 }
             }
             Spacer(minLength: 0)
@@ -893,9 +953,11 @@ struct ModelAvailabilitySurface: View {
                 Label("Model Availability", systemImage: "cpu")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Text("Verified model pools")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
+                let headerConfidence: TelemetryConfidence = items.isEmpty
+                    ? .unavailable
+                    : (items.allSatisfy { $0.confidence == .verified } ? .verified
+                       : (items.contains { $0.confidence == .stale } ? .stale : .unavailable))
+                WidgetConfidenceChip(confidence: headerConfidence, compact: true)
             }
             if items.isEmpty {
                 Spacer()

@@ -254,6 +254,31 @@ struct AmbientIntelligenceTests {
         #expect(expiring.allSatisfy { $0.kind == .promoCreditExpiry })
     }
 
+    @Test func kiroMatchingBonusWindowAndPromoExpiryDeduplicateAndStaleExcludedFromUsageTotals() {
+        let bonusExp = now.addingTimeInterval(34 * 3600)
+        let kiro = reading(
+            id: .kiro, name: "Kiro", plan: "Kiro Pro",
+            windows: [
+                QuotaWindow(id: "m", label: "Monthly credits", shortLabel: "m", period: .month, usedPercent: 10, resetsAt: now.addingTimeInterval(9 * 86_400)),
+                QuotaWindow(id: "b", label: "Bonus credits", shortLabel: "c", period: .credit, usedPercent: 35, resetsAt: bonusExp),
+            ],
+            promoExpiresIn: 34 * 3600
+        )
+        let staleMuse = reading(
+            id: .muse, name: "Muse", plan: "Muse Free",
+            windows: [QuotaWindow(id: "w", label: "Week", shortLabel: "w", period: .week, usedPercent: 42, resetsAt: now.addingTimeInterval(5 * 86_400))],
+            measuredAgo: 4 * 3600, carriedOver: true
+        )
+        // Kiro bonus window + promoExpiresAt at same timestamp must emit ONLY ONE promoCreditExpiry event
+        let events = AmbientIntelligence.lifecycleEvents(readings: [kiro], banked: [], now: now)
+        #expect(events.filter { $0.kind == .promoCreditExpiry }.count == 1)
+
+        // Stale Muse must NOT be folded into Usage History USD totals
+        let history = AmbientIntelligence.usageHistory(readings: [staleMuse], now: now)
+        #expect(history.totalWeekUSD == 0)
+        #expect(history.items.first?.confidence == .stale)
+    }
+
     @Test func historyCalibratesBurnRateAndResetsOnRedeemedDrop() {
         var history = QuotaHistoryStore()
         let resetAt = now.addingTimeInterval(4 * 3600)

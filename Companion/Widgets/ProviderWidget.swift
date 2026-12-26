@@ -384,7 +384,7 @@ struct ResetsWidget: Widget {
 @main
 struct LimitBarWidgets: WidgetBundle {
     var body: some Widget {
-        CoreWidgetsBundle()
-        IntelligenceWidgetsBundle()
+        CoreWidgetsBundle().body
+        IntelligenceWidgetsBundle().body
     }
 }

@@ -93,7 +93,7 @@ struct DashboardView: View {
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
                 if barVisible || voiceOver || store.snapshot.isEmpty || page != .limits {
-                    ControlPill(sort: $sort, showSettings: $showSettings, touched: revealBar)
+                    ControlPill(sort: $sort, showSettings: $showSettings, showSort: page == .limits, touched: revealBar)
                         .padding(.trailing, 16).padding(.bottom, 8)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -387,35 +387,38 @@ private struct QuickAddTarget: Identifiable {
     var id: String { name }
 }
 
-/// Sort and settings in one Liquid Glass pill at the bottom right, shown while the list moves.
+/// Sort and settings in one Liquid Glass pill at the bottom right (Settings-only on tabs where Sort doesn't apply).
 private struct ControlPill: View {
     @Binding var sort: ProviderSort
     @Binding var showSettings: Bool
+    var showSort: Bool = true
     var touched: () -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let dark = scheme == .dark
-        HStack(spacing: 10) {
-            Menu {
-                Picker("Sort", selection: $sort) {
-                    ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+        HStack(spacing: showSort ? 10 : 0) {
+            if showSort {
+                Menu {
+                    Picker("Sort", selection: $sort) {
+                        ForEach(ProviderSort.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    Image(systemName: "arrow.up.arrow.down").frame(width: 46, height: 44)
                 }
-            } label: {
-                Image(systemName: "arrow.up.arrow.down").frame(width: 46, height: 44)
+                .simultaneousGesture(TapGesture().onEnded { touched() })
+                .accessibilityLabel("Sort")
+                .accessibilityValue(sort.title)
+                Divider().frame(height: 22)
             }
-            .simultaneousGesture(TapGesture().onEnded { touched() })
-            .accessibilityLabel("Sort")
-            .accessibilityValue(sort.title)
-            Divider().frame(height: 22)
             Button { showSettings = true } label: {
-                Image(systemName: "gearshape").frame(width: 46, height: 44)
+                Image(systemName: "gearshape").frame(width: 44, height: 44)
             }
             .accessibilityLabel("Settings")
         }
         .font(.body.weight(.medium))
         .foregroundStyle(.primary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, showSort ? 8 : 2)
         .background(Capsule().fill(.ultraThinMaterial))
         .overlay(
             Capsule().strokeBorder(
