@@ -10,6 +10,11 @@ enum ProConfig {
     /// it in the same group and add its ID here and in Roomies.storekit.
     static let monthlyID = "roomies.pro.monthly"
     static let productIDs = [monthlyID]
+    /// Independent 12-month non-renewing Founder's Pass SKU (StoreKit-only, no auto-charge,
+    /// no shared unlock flag or external billing backend; subject to App Store Connect setup).
+    static let foundersPassID = "roomies.pro.founders.1yr"
+    static let foundersPassDuration: TimeInterval = 365 * 86_400
+    static let allEntitledProductIDs = [monthlyID, foundersPassID]
 
     /// Apple's standard license agreement (used unless you add a custom EULA in App Store Connect).
     static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
@@ -56,14 +61,22 @@ final class ProStore: ObservableObject {
         }
     }
 
-    /// Pro is on while any verified, unrevoked, unexpired Pro transaction is a current entitlement.
+    /// Pro is on while any verified, unrevoked, unexpired Pro subscription or independent non-renewing
+    /// Founder's Pass transaction is a current StoreKit entitlement.
     func refreshEntitlement() async {
         var active: String?
+        let now = Date()
         for await result in Transaction.currentEntitlements {
             guard case .verified(let t) = result,
-                  ProConfig.productIDs.contains(t.productID),
+                  ProConfig.allEntitledProductIDs.contains(t.productID),
                   t.revocationDate == nil else { continue }
-            if let end = t.expirationDate, end < Date() { continue }
+            if t.productID == ProConfig.foundersPassID {
+                let expiry = t.expirationDate ?? t.purchaseDate.addingTimeInterval(ProConfig.foundersPassDuration)
+                if expiry < now { continue }
+                active = t.productID
+                continue
+            }
+            if let end = t.expirationDate, end < now { continue }
             // The renewal state is the live answer: an expired or revoked subscription can linger in
             // currentEntitlements for a while after the App Store has ended it.
             if let status = await t.subscriptionStatus, status.state == .expired || status.state == .revoked { continue }
@@ -87,6 +100,7 @@ final class ProStore: ObservableObject {
 
     var activeProductName: String? {
         guard let id = activeProductID else { return nil }
+        if id == ProConfig.foundersPassID { return "Founder's Pass (1 yr)" }
         return products.first { $0.id == id }?.displayName ?? "Active"
     }
 }

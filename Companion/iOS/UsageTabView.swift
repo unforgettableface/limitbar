@@ -14,7 +14,10 @@ struct UsageTabView: View {
     private var readings: [ProviderReading] { store.trackedReadings }
 
     private var cliReadings: [ProviderReading] {
-        readings.filter { $0.quota.kind == .cli || $0.id == .claude || $0.id == .codex || $0.id == .gemini || $0.id == .grok }
+        readings.filter {
+            $0.quota.kind == .cli || $0.id == .claude || $0.id == .codex || $0.id == .gemini
+                || $0.id == .grok || $0.id == .copilot || $0.id == .kiro
+        }
     }
 
     private var webReadings: [ProviderReading] {

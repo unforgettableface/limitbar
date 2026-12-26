@@ -150,6 +150,90 @@ enum CompanionConfig {
     static var files: CompanionFiles { CompanionFiles(directory: sharedDirectory) }
     static let widgetKind = "LimitBarProviderWidget"
     static let resetsWidgetKind = "LimitBarResetsWidget"
+    static let availableNowWidgetKind = "LimitBarAvailableNowWidget"
+    static let nextResetWidgetKind = "LimitBarNextResetWidget"
+    static let aiFleetWidgetKind = "LimitBarAIFleetWidget"
+    static let quotaGuardianWidgetKind = "LimitBarQuotaGuardianWidget"
+    static let usageForecastWidgetKind = "LimitBarUsageForecastWidget"
+    static let subscriptionPulseWidgetKind = "LimitBarSubscriptionPulseWidget"
+    static let usageHistoryWidgetKind = "LimitBarUsageHistoryWidget"
+    static let customStackWidgetKind = "LimitBarCustomStackWidget"
+    static let modelAvailabilityWidgetKind = "LimitBarModelAvailabilityWidget"
+}
+
+/// Rolling quota observation history shared between the iPhone app and widgets via App Group.
+enum QuotaHistoryMirror {
+    static var url: URL { CompanionConfig.sharedDirectory.appendingPathComponent("quota-history.v1.json") }
+
+    static func load() -> QuotaHistoryStore {
+        guard let d = try? Data(contentsOf: url) else { return QuotaHistoryStore() }
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode(QuotaHistoryStore.self, from: d)) ?? QuotaHistoryStore()
+    }
+
+    static func save(_ store: QuotaHistoryStore) {
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601; enc.outputFormatting = [.sortedKeys]
+        guard let data = try? enc.encode(store) else { return }
+        guard (try? Data(contentsOf: url)) != data else { return }
+        var opts: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+        opts.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        try? data.write(to: url, options: opts)
+    }
+}
+
+extension TelemetryConfidence {
+    var tint: Color {
+        switch self {
+        case .verified: return .green
+        case .estimated: return .indigo
+        case .stale: return .orange
+        case .unavailable: return .secondary
+        }
+    }
+}
+
+extension LifecycleEventKind {
+    var tint: Color {
+        switch self {
+        case .quotaReset: return .blue
+        case .promoCreditExpiry: return .orange
+        case .subscriptionRenewal: return .purple
+        }
+    }
+}
+
+enum ProviderPalette {
+    static func color(for id: ProviderID) -> Color {
+        switch id {
+        case .claude, .duet: return Color(red: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255)
+        case .codex: return Color(red: 0x2F / 255, green: 0xA3 / 255, blue: 0x7C / 255)
+        case .gemini, .geminiApp: return Color(red: 0x4A / 255, green: 0x67 / 255, blue: 0xE8 / 255)
+        case .grok: return Color(red: 0x5C / 255, green: 0x6B / 255, blue: 0x7E / 255)
+        case .copilot: return Color(red: 0x2F / 255, green: 0x6F / 255, blue: 0xEB / 255)
+        case .kiro: return Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255)
+        case .cursor: return Color(red: 0x0D / 255, green: 0x94 / 255, blue: 0x88 / 255)
+        case .muse: return Color(red: 0x0E / 255, green: 0x67 / 255, blue: 0xDE / 255)
+        case .devin: return Color(red: 0x0A / 255, green: 0x7A / 255, blue: 0x89 / 255)
+        default: return .accentColor
+        }
+    }
+
+    static func symbol(for id: ProviderID) -> String {
+        switch id {
+        case .claude, .duet: return "sparkle"
+        case .codex: return "terminal.fill"
+        case .gemini, .geminiApp: return "sparkles"
+        case .grok: return "bolt.fill"
+        case .copilot: return "chevron.left.forwardslash.chevron.right"
+        case .kiro: return "wand.and.stars"
+        case .cursor: return "cube.fill"
+        case .muse: return "waveform"
+        case .devin: return "cpu.fill"
+        default: return "circle.grid.2x2.fill"
+        }
+    }
 }
 
 /// Banked resets live in the app's own defaults; this copy in the App Group lets the widgets read them.

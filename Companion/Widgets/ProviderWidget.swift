@@ -284,13 +284,13 @@ struct ProviderWidget: Widget {
                                provider: ProviderTimelineProvider()) { entry in
             ProviderWidgetView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("Provider quota")
+        .configurationDisplayName("Provider Glance")
         .description("One AI provider's limit as a ring, synced from Roomies on your Mac.")
         .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
 
-// MARK: - Reset deadlines (banked resets, independent of any provider)
+// MARK: - Expiring Soon (banked free resets + promotional credits approaching expiration)
 
 struct ResetsEntry: TimelineEntry {
     var date: Date
@@ -299,7 +299,19 @@ struct ResetsEntry: TimelineEntry {
 
 struct ResetsTimelineProvider: TimelineProvider {
     private static func deadlines(at now: Date) -> [ResetDeadline] {
-        ResetDeadline.upcoming(readings: [], banked: BankedResetMirror.load(), now: now)
+        let state = CompanionConfig.files.loadState()
+        let banked = BankedResetMirror.load()
+        var out = ResetDeadline.upcoming(readings: [], banked: banked, now: now)
+        // Include temporary promotional credit expirations (e.g., Duet promo, Kiro bonus credits),
+        // strictly separated from normal recurring quota resets.
+        let expiringPromos = AmbientIntelligence.expiringSoon(readings: state.readings, banked: [], now: now)
+        for ev in expiringPromos {
+            let left = ev.date.timeIntervalSince(now)
+            let tint: Color = left <= 86_400 ? .red : left <= 3 * 86_400 ? .orange : .yellow
+            out.append(ResetDeadline(id: ev.id, title: ev.title, detail: "promo expiry",
+                                     date: ev.date, horizon: ev.horizon, tint: tint))
+        }
+        return out.sorted { $0.date < $1.date }
     }
 
     func placeholder(in _: Context) -> ResetsEntry {
@@ -363,8 +375,8 @@ struct ResetsWidget: Widget {
         StaticConfiguration(kind: CompanionConfig.resetsWidgetKind, provider: ResetsTimelineProvider()) { entry in
             ResetsWidgetView(entry: entry).containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("Reset deadlines")
-        .description("Your banked resets as thin bars, soonest first, whatever the provider.")
+        .configurationDisplayName("Expiring Soon")
+        .description("Banked free resets and promotional credits approaching expiration, distinct from normal resets.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline])
     }
 }
@@ -372,8 +384,7 @@ struct ResetsWidget: Widget {
 @main
 struct LimitBarWidgets: WidgetBundle {
     var body: some Widget {
-        ProviderWidget()
-        ResetsWidget()
-        RoomLiveActivity()
+        CoreWidgetsBundle()
+        IntelligenceWidgetsBundle()
     }
 }

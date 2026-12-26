@@ -8,6 +8,9 @@ import UIKit
 extension Color {
     static let roomClaude = Color(red: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255)
     static let roomCodex = Color(red: 0x45 / 255, green: 0xA8 / 255, blue: 0x82 / 255)
+    static let roomCopilot = Color(red: 0x2F / 255, green: 0x6F / 255, blue: 0xEB / 255)
+    static let roomKiro = Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255)
+    static let roomCursor = Color(red: 0x0D / 255, green: 0x94 / 255, blue: 0x88 / 255)
     static let roomHot = Color(uiColor: .systemRed)
     static let roomGeminiGradient = LinearGradient(
         colors: [
@@ -797,6 +800,24 @@ struct PhoneVendorMark: View {
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(Color.primary)
+            case .copilot:
+                Image("mark-copilot")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.roomCopilot)
+            case .kiro:
+                Image("mark-kiro")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.roomKiro)
+            case .cursor:
+                Image("mark-cursor")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.roomCursor)
             case .muse:
                 Image("mark-muse")
                     .renderingMode(.template)
@@ -868,6 +889,9 @@ struct PhoneQuotaTrack: View {
             case .claude, .duet: Capsule().fill(Color.roomClaude)
             case .gemini, .geminiApp: Capsule().fill(Color.roomGeminiGradient)
             case .codex: Capsule().fill(Color.roomCodex)
+            case .copilot: Capsule().fill(Color.roomCopilot)
+            case .kiro: Capsule().fill(Color.roomKiro)
+            case .cursor: Capsule().fill(Color.roomCursor)
             default: Capsule().fill(Color.accentColor)
             }
         }

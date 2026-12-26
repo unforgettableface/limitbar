@@ -23,6 +23,35 @@ final class CompanionTests: XCTestCase {
         let e = SampleData.envelope()
         XCTAssertEqual(try QuotaCodec.decode(try QuotaCodec.encode(e)).providers.count, e.providers.count)
     }
+
+    func testSampleDataExercisesExpandedProvidersAndAmbientInvariants() {
+        let now = Date()
+        let snap = SampleData.snapshot(now: now)
+        let ids = Set(snap.readings.map(\.id))
+        XCTAssertTrue(ids.contains(.copilot))
+        XCTAssertTrue(ids.contains(.kiro))
+        XCTAssertTrue(ids.contains(.cursor))
+
+        let available = AmbientIntelligence.availableNow(readings: snap.readings, now: now)
+        // Stale Muse and signed-out Grok must never appear in verifiedReady or recommended
+        XCTAssertFalse(available.verifiedReady.contains { $0.id == .muse || $0.id == .grok })
+        XCTAssertNotEqual(available.recommended?.id, .muse)
+        XCTAssertNotEqual(available.recommended?.id, .grok)
+        XCTAssertTrue(available.staleUnverified.contains { $0.id == .muse })
+        XCTAssertTrue(available.unavailable.contains { $0.id == .grok })
+
+        let events = AmbientIntelligence.lifecycleEvents(readings: snap.readings, banked: [], now: now)
+        XCTAssertTrue(events.contains { $0.kind == .quotaReset })
+        XCTAssertTrue(events.contains { $0.kind == .promoCreditExpiry })
+        XCTAssertTrue(events.contains { $0.kind == .subscriptionRenewal })
+    }
+
+    func testFoundersPassIdentifierRemainsIndependentFromAutoRenewableGroup() {
+        XCTAssertEqual(ProConfig.foundersPassID, "roomies.pro.founders.1yr")
+        XCTAssertFalse(ProConfig.productIDs.contains(ProConfig.foundersPassID))
+        XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.foundersPassID))
+        XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.monthlyID))
+    }
 }
 
 /// The Live Activity is redrawn by iOS without the app: its rings must age and reset on their own.

@@ -2,7 +2,7 @@ import LimitBarKit
 import SwiftUI
 
 struct DashboardView: View {
-    enum Page: String, CaseIterable, Hashable { case limits, usage, providers }
+    enum Page: String, CaseIterable, Hashable { case limits, pulse, usage, providers }
 
     @EnvironmentObject private var store: CompanionStore
     @StateObject private var tracking = RoomTracking.shared
@@ -52,12 +52,13 @@ struct DashboardView: View {
                     PhoneSegmented(
                         items: [
                             (Page.limits, "Limits", "gauge.medium"),
+                            (Page.pulse, "Pulse", "sparkles"),
                             (Page.usage, "Usage", "chart.bar.fill"),
                             (Page.providers, "Providers", "switch.2"),
                         ],
                         selection: $page,
                         height: 34,
-                        font: 13
+                        font: 12.5
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -78,6 +79,8 @@ struct DashboardView: View {
                             } else {
                                 limitsList
                             }
+                        case .pulse:
+                            AmbientPulseView(bankedResets: allResets)
                         case .usage:
                             UsageTabView()
                         case .providers:
@@ -721,6 +724,12 @@ struct ProviderDetailView: View {
                             Text("Details").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             if let p = q.product { LabeledContent("Product", value: p) }
                             if let plan = q.plan { LabeledContent("Plan", value: plan) }
+                            if let renewal = q.subscriptionRenewalAt {
+                                LabeledContent("Subscription renewal", value: renewal.formatted(date: .abbreviated, time: .omitted))
+                            }
+                            if let promoExp = q.promoExpiresAt {
+                                LabeledContent("Promo credit expires", value: promoExp.formatted(date: .abbreviated, time: .shortened))
+                            }
                             if let shared = q.sharedWith { LabeledContent("Shares limits with", value: shared.rawValue.capitalized) }
                             if let m = q.measuredAt { LabeledContent("Measured", value: m.formatted(date: .abbreviated, time: .shortened)) }
                             LabeledContent("From", value: r.source.name)

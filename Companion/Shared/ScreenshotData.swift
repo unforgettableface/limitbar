@@ -2,8 +2,8 @@
 import Foundation
 import LimitBarKit
 
-/// App Store screenshots only (DEBUG, `-RoomiesScreenshots`): a believable, fresh-looking set of providers held in
-/// memory. Never saved, synced or shown in a release build.
+/// App Store & simulator verification fixtures (DEBUG, `-RoomiesScreenshots`): held in memory only.
+/// Never saved, synced, or represented as live-account verification.
 enum ScreenshotData {
     static var isOn: Bool { ProcessInfo.processInfo.arguments.contains("-RoomiesScreenshots") }
 
@@ -31,7 +31,7 @@ enum ScreenshotData {
                           measuredAt: fresh),
             ProviderQuota(id: .codex, name: "Codex", product: "Codex CLI", kind: .cli, status: .ok, plan: "ChatGPT Pro",
                           headlineWindowID: "5-hour",
-                          windows: [w("5-hour", "5h", 71, 52 * 60), w("Week", "w", 44, 4 * 86_400 + 2 * 3600)],
+                          windows: [w("5-hour", "5h", 86, 52 * 60), w("Week", "w", 44, 4 * 86_400 + 2 * 3600)],
                           balances: [
                             SyncedUsageSummary(weekTokens: 128_400_000, weekCalls: 240, weekUSD: 64.80,
                                                todayTokens: 16_500_000, todayCalls: 31, todayUSD: 8.10).toBalance(),
@@ -50,12 +50,43 @@ enum ScreenshotData {
                                                todayTokens: 210_000, todayCalls: 3, todayUSD: 0.16).toBalance(),
                           ],
                           measuredAt: fresh),
+            ProviderQuota(id: .copilot, name: "Copilot", product: "GitHub Copilot", kind: .cli, status: .ok, plan: "Copilot Pro",
+                          headlineWindowID: "premium-requests",
+                          windows: [
+                            QuotaWindow(id: "premium-requests", label: "Premium requests", shortLabel: "m", period: .month,
+                                        usedPercent: 14, resetsAt: now.addingTimeInterval(6 * 86_400)),
+                            QuotaWindow(id: "copilot-chat", label: "Copilot Chat", shortLabel: "m", period: .month,
+                                        usedPercent: 6, resetsAt: now.addingTimeInterval(6 * 86_400)),
+                          ],
+                          measuredAt: fresh),
+            ProviderQuota(id: .cursor, name: "Cursor", product: "Cursor", kind: .web, status: .ok, plan: "Cursor Pro",
+                          headlineWindowID: "included-plan",
+                          windows: [
+                            QuotaWindow(id: "included-plan", label: "Included plan", shortLabel: "m", period: .month,
+                                        usedPercent: 31, resetsAt: now.addingTimeInterval(11 * 86_400)),
+                            QuotaWindow(id: "auto-pool", label: "Auto pool", shortLabel: "m", period: .month,
+                                        usedPercent: 18, resetsAt: now.addingTimeInterval(11 * 86_400)),
+                            QuotaWindow(id: "named-models", label: "Named models", shortLabel: "m", period: .month,
+                                        usedPercent: 46, resetsAt: now.addingTimeInterval(11 * 86_400)),
+                          ],
+                          measuredAt: fresh,
+                          subscriptionRenewalAt: now.addingTimeInterval(11 * 86_400)),
+            ProviderQuota(id: .kiro, name: "Kiro", product: "Kiro CLI", kind: .cli, status: .ok, plan: "Kiro Pro",
+                          headlineWindowID: "monthly-credits",
+                          windows: [
+                            QuotaWindow(id: "monthly-credits", label: "Monthly credits", shortLabel: "m", period: .month,
+                                        usedPercent: 9, resetsAt: now.addingTimeInterval(9 * 86_400)),
+                            QuotaWindow(id: "bonus-credits", label: "Bonus credits", shortLabel: "c", period: .credit,
+                                        usedPercent: 35, resetsAt: now.addingTimeInterval(34 * 3600)),
+                          ],
+                          measuredAt: fresh,
+                          promoExpiresAt: now.addingTimeInterval(34 * 3600)),
             ProviderQuota(id: .devin, name: "Devin", product: "Devin", kind: .web, status: .ok, plan: nil,
                           headlineWindowID: "week", windows: [w("Week", "w", 63, 2 * 86_400 + 9 * 3600)],
                           measuredAt: fresh),
             ProviderQuota(id: .muse, name: "Muse", product: "muse.ai", kind: .web, status: .ok, plan: "Muse Free",
                           headlineWindowID: "week", windows: [w("Week", "w", 42, 6 * 86_400)],
-                          measuredAt: fresh),
+                          measuredAt: now.addingTimeInterval(-4 * 3600), isCarriedOver: true),
         ]
         var s = CompanionSnapshot()
         QuotaMerge.ingest(QuotaEnvelope(origin: .collector, generatedAt: fresh,

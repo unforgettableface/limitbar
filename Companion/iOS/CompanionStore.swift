@@ -22,6 +22,7 @@ final class CompanionStore: ObservableObject {
     @Published private(set) var lastZoneNotFound = false
     @Published var now = Date()
     @Published private(set) var resetPacing = ResetPacing()
+    @Published private(set) var quotaHistory = QuotaHistoryStore()
 
     private let files = CompanionConfig.files
     private lazy var cloud = CloudQuotaSync(containerID: CompanionConfig.cloudContainer)
@@ -44,7 +45,9 @@ final class CompanionStore: ObservableObject {
         #endif
         if let data = UserDefaults.standard.data(forKey: pacingKey),
            let prior = try? JSONDecoder().decode(ResetPacing.self, from: data) { resetPacing = prior }
+        quotaHistory = QuotaHistoryMirror.load()
         recordResetPacing(in: snapshot.readings)
+        recordQuotaHistory(in: snapshot.readings)
         RoomTracking.shared.refresh(snapshot.readings)
         #if DEBUG
         importDebugEnvelope()
@@ -148,6 +151,7 @@ final class CompanionStore: ObservableObject {
             for e in result.envelopes.sorted(by: { $0.generatedAt < $1.generatedAt })
                 where QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot) == .accepted {
                 recordResetPacing(in: snapshot.readings)
+                recordQuotaHistory(in: snapshot.readings)
                 changed = true
             }
             if let t = result.newToken { UserDefaults.standard.set(t, forKey: tokenKey) }
@@ -217,6 +221,8 @@ final class CompanionStore: ObservableObject {
         UserDefaults.standard.removeObject(forKey: tokenKey)
         UserDefaults.standard.removeObject(forKey: pacingKey)
         resetPacing = ResetPacing()
+        quotaHistory = QuotaHistoryStore()
+        QuotaHistoryMirror.save(quotaHistory)
         persist(reloadWidgets: true)
     }
 
@@ -231,6 +237,13 @@ final class CompanionStore: ObservableObject {
         guard updated.record(reading, now: Date()), let data = try? JSONEncoder().encode(updated) else { return }
         resetPacing = updated
         UserDefaults.standard.set(data, forKey: pacingKey)
+    }
+
+    private func recordQuotaHistory(in readings: [ProviderReading]) {
+        var updated = quotaHistory
+        guard updated.record(readings: readings, now: Date()) else { return }
+        quotaHistory = updated
+        QuotaHistoryMirror.save(updated)
     }
 
     private func saveSettings() {
