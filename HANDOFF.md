@@ -4,25 +4,28 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## State (December 26, 2026)
 
-- **Branch & checkpoint:** `agy/roomies-ambient-20261226` (isolated Seagate worktree, branched from `origin/main` `3d0777ae5a84f8fcde4ecabe7ef02f831ae49a67`; not pushed to `main` — private checkpoint ready for review/promotion). Full live-vs-fixture receipt in `docs/ambient-release-receipt-20261226.md`.
+- **Branch & version:** `main` reconciliation build **V30 (30)**, merging `agy/roomies-ambient-20261226` (provider expansion + Ambient Intelligence/WidgetKit) and `dot/roomies-pro-access-20261226` (internal owner-test entitlement separation from StoreKit sandbox). Full ambient live-vs-fixture receipt in `docs/ambient-release-receipt-20261226.md`.
 - **Provider expansion (Mac + LimitBarKit, v1 backward-compatible):**
-  - Added **GitHub Copilot** (`copilot`, sandboxed `gh api /copilot_internal/user` via `Resources/cli.sb` — live-verified on this Mac), **Kiro** (`kiro`, sandboxed `kiro-cli chat --no-interactive "/usage"` — fixture-verified; `kiro-cli` not installed locally so live probe reports `.missing`), and **Cursor** (`cursor`, isolated first-party `WKWebsiteDataStore` on `https://cursor.com/api/usage-summary` — fixture-verified; requires user sign-in under Providers for live check).
+  - Added **GitHub Copilot** (`copilot`, sandboxed `gh api /copilot_internal/user` via `Resources/cli.sb` — live-verified on Mac), **Kiro** (`kiro`, sandboxed `kiro-cli chat --no-interactive "/usage"` — fixture-verified; `kiro-cli` not installed locally so live probe reports `.missing`), and **Cursor** (`cursor`, isolated first-party `WKWebsiteDataStore` on `https://cursor.com/api/usage-summary` — fixture-verified; requires user sign-in under Providers for live check).
   - Preserved all 8 existing providers (`claude`, `gemini`, `codex`, `grok`, `muse`, `devin`, `geminiApp`, `duet`) and existing CloudKit v1 contract (`subscriptionRenewalAt` and `promoExpiresAt` added as optional v1 fields).
 - **Ambient Intelligence & Apple Widgets (`LimitBarKit` + `LimitBarWidgets` + `Pulse` tab):**
   - Core widgets: **Available Now**, **Next Reset** (with 3-zone Capacity Clock), **AI Fleet** (with Fleet Health), **Provider Glance** (preserved `LimitBarProviderWidget` kind).
   - Secondary & creative widgets: **Quota Guardian**, **Usage Forecast**, **Subscription Intelligence**, **Usage History**, **Custom Stack** (`AppIntentConfiguration`), **Expiring Soon** (upgraded `LimitBarResetsWidget` kind), **Model Availability**, plus preserved **RoomLiveActivity**.
   - Enforced hard invariants: unknown capacity never zero/unlimited/available; shared pools deduplicated; quota resets vs promo expiries vs renewals distinguished; stale telemetry never implied available or folded into live totals; failed providers isolated; simulator fixtures labeled `Test data` and never represented as live verification.
   - Preserved independent StoreKit non-renewing Founder's Pass SKU (`roomies.pro.founders.1yr`) alongside `roomies.pro.monthly` with zero shared unlock flags or billing backend changes.
-- **Verification passed:**
-  - Mac SwiftPM: **104/104** tests across 18 suites (`LimitBarKitTests` + `LimitBarCloudTests`).
-  - Mac shell suites: `companion.sh` (13/13), `web.sh` (all good), `states.sh` (8/8 including Copilot/Kiro + fault isolation), `sandbox.sh` (8/8), `usage.sh` (40/40).
-  - Live Mac `--probe`: `claude` (`ok`), `codex` (`ok`), `copilot` (`ok`), `gemini` (`ok`), `grok` (`missing`), `kiro` (`missing`).
-  - `LimitBarSync` macOS Release build: succeeded (unsigned).
-  - iOS simulator (`iPhone 18 Pro`, Seagate DerivedData): **19/19** unit tests (`CompanionTests`, `LiveActivityFreshnessTests`, `ProStoreTests` purchase/restore/refund), **5/5** UI test suites (`AmbientWidgetsUITests`, `MinimalSettingsUITests`, `BankedResetUITests`, `DashboardUITests/testControlPillShowsOnScrollThenHides`), plus fresh-review critique and V3 screenshot re-verification.
+- **Internal owner-test entitlement separation:**
+  - Local owner-test builds explicitly compiled with `ROOMIES_INTERNAL_TEST` unlock unlimited provider selection independently of short-lived StoreKit sandbox transactions; Settings identifies Developer testing.
+  - Normal App Store builds omit `ROOMIES_INTERNAL_TEST`; standard StoreKit purchase, restoration, grant, expiry, and refund paths remain unchanged.
+- **Verification passed in this reconciliation (V30):**
+  - Mac SwiftPM (`swift test`): **104/104** tests across 18 suites passed.
+  - Mac app build (`scripts/build-app.sh`) + shell suites: `states.sh` (8/8), `sandbox.sh` (`cli.sb`, 8/8), `usage.sh` (40/40), `companion.sh` (13/13) all passed.
+  - iOS simulator (`LimitBarCompanionTests`): **20/20 passed, 0 failures** (`CompanionTests` 7/7 including `testInternalTierIsIndependentOfStoreEntitlement`, `LiveActivityFreshnessTests` 10/10, `ProStoreTests` 3/3 purchase/restore/refund).
+  - Signed iOS Release owner-test build (`ROOMIES_INTERNAL_TEST`, `30 (30)` on app and widget extension): `codesign --verify --deep --strict` passed with Production CloudKit entitlements.
 - **Untested / remaining gaps:**
-  - Live `kiro-cli` account read (CLI not installed on this Mac).
+  - Live `kiro-cli` account read (CLI not installed locally).
   - Live `cursor.com` WebKit session read (requires interactive sign-in under Providers).
-  - Physical iPhone device install, production CloudKit background push receipt, and real Home Screen / Lock Screen WidgetKit rendering on hardware (left untouched to preserve installed V27 and production apps).
+  - StoreKit sandbox purchase/restore/refund live verification and genuine App Store billing remain separate manual checks.
+  - Production CloudKit background push receipt and real Home Screen / Lock Screen WidgetKit rendering on hardware require manual observation.
   - `scripts/leakcheck.sh` still fails on historical commits (pre-existing).
 
 ## Decisions
@@ -37,6 +40,8 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Next
 
-1. Review `agy/roomies-ambient-20261226` and visual evidence, sign in to Cursor (or install `kiro-cli`) if live verification of those two providers is desired, then merge to `main` and run a physical iPhone install / production CloudKit sync verification before tagging `test/roomies-V<n>`.
+1. Verify V30 launch, real provider data, widget rendering, and Developer testing Settings on the owner test iPhone.
+2. Sign in to Cursor under Providers (or install `kiro-cli`) if live verification of those two providers is desired.
+3. Normal App Store builds must omit `ROOMIES_INTERNAL_TEST`; run StoreKit sandbox purchase/restore/refund checks separately before any public release.
 
 **Build tip:** build outside folders that iCloud syncs and keep DerivedData on external storage (`/Volumes/Seagate/...`) while internal disk free space is tight.
