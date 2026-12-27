@@ -71,10 +71,10 @@ enum ProviderSettings {
     private static func resetKeyVendor(_ v: Vendor) -> Vendor { v == .duet ? .claude : v }
 
     /// Shows an inline `+` button next to this provider on Limits to log a banked reset manually.
-    /// Claude and Codex default on; any provider can be toggled under Providers.
+    /// Claude, Codex, and Grok Bot default on; any provider can be toggled under Providers.
     static func givesResets(_ v: Vendor) -> Bool {
         let k = resetKeyVendor(v)
-        return flag("provider.\(k.rawValue).givesResets", default: k == .claude || k == .codex)
+        return flag("provider.\(k.rawValue).givesResets", default: k == .claude || k == .codex || k == .grokBot)
     }
     static func setGivesResets(_ v: Vendor, _ on: Bool) {
         let k = resetKeyVendor(v)
@@ -126,7 +126,9 @@ enum ProviderSettings {
 enum Site {
     static func origin(_ v: Vendor) -> URL? {
         switch v {
+        case .grokBot: return URL(string: "https://grok.com")
         case .cursor: return URL(string: "https://cursor.com")
+        case .openRouter: return URL(string: "https://openrouter.ai")
         case .muse: return URL(string: "https://muse.ai")
         case .devin: return URL(string: "https://app.devin.ai")
         case .duet: return URL(string: "https://claude.ai")      // Duet's promotional credit (claude.ai session)
@@ -137,7 +139,9 @@ enum Site {
     /// Where the sign-in window starts.
     static func signIn(_ v: Vendor) -> URL? {
         switch v {
+        case .grokBot: return URL(string: "https://grok.com/dashboard/billing")
         case .cursor: return URL(string: "https://cursor.com/dashboard?tab=usage")
+        case .openRouter: return URL(string: "https://openrouter.ai/settings/credits")
         case .muse: return URL(string: "https://muse.ai/?settings_tab=general")
         case .devin: return URL(string: "https://app.devin.ai/")
         case .duet: return URL(string: "https://claude.ai/")
@@ -181,10 +185,13 @@ struct Envelope {
 enum WebParse {
     /// One fetch outcome as a Snapshot, plus how long to wait before asking again after a failure.
     static func snapshot(_ v: Vendor, _ e: Envelope, now: Date = Date()) -> (Snapshot, retryAfter: TimeInterval?) {
-        let site = v == .cursor ? "Cursor" : v == .muse ? "muse.ai" : v == .geminiApp ? "Gemini" : "Devin"
+        let site = v == .grokBot ? "Grok Bot" : v == .cursor ? "Cursor" : v == .openRouter ? "OpenRouter"
+            : v == .muse ? "muse.ai" : v == .geminiApp ? "Gemini" : "Devin"
         switch e.outcome {
         case "ok":
-            let s = v == .cursor ? cursor(e.data, now: now)
+            let s = v == .grokBot ? grokBot(e.data, now: now)
+                : v == .cursor ? cursor(e.data, now: now)
+                : v == .openRouter ? openRouter(e.data, now: now)
                 : v == .muse ? muse(e.data, now: now)
                 : v == .geminiApp ? geminiApp(e.data, now: now)
                 : devin(e.data, now: now)
@@ -322,6 +329,16 @@ enum WebParse {
         }
         s.extras = extras.isEmpty ? nil : extras
         return s
+    }
+
+    // Grok Bot: weekly usage %, trial credit expiry, additional spend limit, renewal date & banked resets.
+    static func grokBot(_ d: [String: Any], now: Date) -> Snapshot {
+        Fetch.snapshot(.grokBot, from: GrokBotUsageParser.parse(d, now: now))
+    }
+
+    // OpenRouter: multi-model prepaid credit balance & utilization.
+    static func openRouter(_ d: [String: Any], now: Date) -> Snapshot {
+        Fetch.snapshot(.openRouter, from: OpenRouterUsageParser.parse(d, now: now))
     }
 
     // Cursor: included monthly plan quota, separate on-demand spend, and explicit billing-cycle renewal date.
@@ -518,7 +535,9 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard completion != nil, Site.isFirstParty(webView.url, vendor) else { finish(.failure("signedOut")); return }
-        guard let script = self.script ?? (vendor == .cursor ? WebScripts.cursor
+        guard let script = self.script ?? (vendor == .grokBot ? WebScripts.grokBot
+                                            : vendor == .cursor ? WebScripts.cursor
+                                            : vendor == .openRouter ? WebScripts.openRouter
                                             : vendor == .muse ? WebScripts.muse
                                             : vendor == .devin ? WebScripts.devin
                                             : vendor == .geminiApp ? WebScripts.geminiApp : nil) else {
@@ -1067,6 +1086,97 @@ enum WebScripts {
             }
           },
           teamUsage: b.teamUsage ? {pooled: true} : null
+        }
+      };
+    } catch (e) { return {outcome: 'network'}; }
+    """#
+
+    /// Grok Bot: first-party usage/billing read inside Grok Bot's isolated WKWebsiteDataStore on `https://grok.com`.
+    /// Whitelists only numeric usage %, reset/renewal timestamps, trial credits, and plan label — never cookies or emails.
+    static let grokBot = #"""
+    try {
+      if (location.origin !== 'https://grok.com') return {outcome: 'changed', detail: 'origin'};
+      const paths = ['/rest/billing/usage-summary', '/rest/sand/usage-status', '/api/billing/usage'];
+      let body = null, lastStatus = 0;
+      for (const p of paths) {
+        const r = await fetch(p, {
+          credentials: 'include',
+          redirect: 'manual',
+          cache: 'no-store',
+          headers: {'Accept': 'application/json'}
+        });
+        if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) return {outcome: 'signedOut', status: r.status || null};
+        if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+        lastStatus = r.status;
+        if (r.ok) {
+          try { body = await r.json(); break; } catch (_) {}
+        }
+      }
+      if (!body || typeof body !== 'object') {
+        return lastStatus >= 400 ? {outcome: 'http', status: lastStatus} : {outcome: 'changed', detail: 'no usage payload'};
+      }
+      const N = v => typeof v === 'number' && isFinite(v) ? v : null;
+      const S = v => typeof v === 'string' && v.length <= 64 ? v : null;
+      const B = v => typeof v === 'boolean' ? v : null;
+      const trial = body.sandTrialCredits || null;
+      const spend = body.spendLimitUsage || body.onDemandUsage || null;
+      return {
+        outcome: 'ok',
+        data: {
+          grokPlanLabel: S(body.grokPlanLabel || body.includedUsageSuperGrokPlan),
+          planName: S(body.planName || body.plan),
+          usagePercent: N(body.usagePercent ?? body.percentUsed),
+          nextResetTimestampUtc: S(body.nextResetTimestampUtc || body.resetsAt),
+          nextResetMs: N(body.nextResetMs),
+          billingCycleEndMs: N(body.billingCycleEndMs),
+          billingCycleEnd: S(body.billingCycleEnd),
+          hasNonZeroIncludedLimit: B(body.hasNonZeroIncludedLimit),
+          usesPooledEnterpriseAllowance: B(body.usesPooledEnterpriseAllowance),
+          isUnified: B(body.isUnified),
+          sandTrialCredits: trial ? {
+            totalCents: N(trial.totalCents),
+            remainingCents: N(trial.remainingCents),
+            expiresMs: N(trial.expiresMs),
+            expiresAt: S(trial.expiresAt)
+          } : null,
+          spendLimitUsage: spend ? {
+            usedCents: N(spend.usedCents),
+            limitCents: N(spend.limitCents),
+            resetTimestampMs: N(spend.resetTimestampMs),
+            billingCycleEndMs: N(spend.billingCycleEndMs)
+          } : null,
+          bankedResets: Array.isArray(body.bankedResets) ? body.bankedResets.slice(0, 16).map(x => {
+            if (typeof x === 'number' && isFinite(x)) return x;
+            if (typeof x === 'string' && x.length <= 40) return x;
+            if (x && typeof x === 'object') return {expiresAt: S(x.expiresAt), expiresMs: N(x.expiresMs)};
+            return null;
+          }).filter(x => x !== null) : null
+        }
+      };
+    } catch (e) { return {outcome: 'network'}; }
+    """#
+
+    /// OpenRouter: first-party credits read inside OpenRouter's isolated WKWebsiteDataStore on `https://openrouter.ai`.
+    static let openRouter = #"""
+    try {
+      if (location.origin !== 'https://openrouter.ai') return {outcome: 'changed', detail: 'origin'};
+      const r = await fetch('/api/v1/credits', {
+        credentials: 'include',
+        redirect: 'manual',
+        cache: 'no-store',
+        headers: {'Accept': 'application/json'}
+      });
+      if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) return {outcome: 'signedOut', status: r.status || null};
+      if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+      if (!r.ok) return {outcome: 'http', status: r.status};
+      const b = await r.json();
+      const d = (b && b.data) || b || {};
+      const N = v => typeof v === 'number' && isFinite(v) ? v : null;
+      return {
+        outcome: 'ok',
+        data: {
+          total_credits: N(d.total_credits),
+          total_usage: N(d.total_usage)
         }
       };
     } catch (e) { return {outcome: 'network'}; }

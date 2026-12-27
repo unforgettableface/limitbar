@@ -211,9 +211,20 @@ enum Fetch {
     // ({kind: planUsage, plan, period, usedPercent 0–100, resetsAtMs}) and no longer knows `_x.ai/billing` («unknown ACP
     // extension method»), which is why the bar showed nothing for Grok since then. The old method stays as the fallback.
 
+    // MARK: Grok — Grok Build 2.x native `grok usage --json` first, falling back to ACP `_x.ai/account/usage` & `_x.ai/billing`.
+
     static func grok() -> Snapshot {
         let (b, why) = binary(.grok)
         guard let link = b else { return why! }
+        // Fast path: Grok Build 2.x native `grok usage --json` inside Seatbelt sandbox (also detects signed-out via stderr).
+        if let usageBox = Sandbox.wrap(.grok, link, ["usage", "--json"]),
+           let out = CLI.run(usageBox.argv[0], Array(usageBox.argv.dropFirst()), timeout: 20,
+                             extraEnv: usageBox.env, envFor: usageBox.binary, mergeStderr: true) {
+            let parsed = GrokUsageParser.parse(out.data, now: Date())
+            if parsed.status == .ok || parsed.status == .signedOut {
+                return snapshot(.grok, from: parsed)
+            }
+        }
         guard let box = Sandbox.wrap(.grok, link, ["agent", "stdio"]) else {
             return .status(.grok, .failed, "sandbox unavailable — grok not run")
         }
@@ -250,7 +261,8 @@ enum Fetch {
         guard let box = Sandbox.wrap(.copilot, bin, ["api", "/copilot_internal/user"]) else {
             return .status(.copilot, .failed, "sandbox unavailable — gh not run")
         }
-        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 25, extraEnv: box.env, envFor: box.binary)
+        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 25,
+                                extraEnv: box.env, envFor: box.binary, mergeStderr: true)
         else { return .status(.copilot, .failed, "gh timed out") }
         let parsed = CopilotUsageParser.parse(out.data, now: Date())
         if parsed.status == .failed && out.code != 0 {
@@ -260,19 +272,41 @@ enum Fetch {
         return snapshot(.copilot, from: parsed)
     }
 
-    // MARK: Kiro — `kiro-cli chat --no-interactive "/usage"` inside Seatbelt sandbox.
+    // MARK: Kiro — `kiro-cli whoami` + `kiro-cli chat --no-interactive "/usage"` inside Seatbelt sandbox.
 
     static func kiro() -> Snapshot {
         let (b, why) = binary(.kiro)
         guard let bin = b else { return why! }
+        if let whoBox = Sandbox.wrap(.kiro, bin, ["whoami"]),
+           let whoOut = CLI.run(whoBox.argv[0], Array(whoBox.argv.dropFirst()), timeout: 10,
+                                extraEnv: whoBox.env, envFor: whoBox.binary, mergeStderr: true) {
+            let whoText = String(decoding: whoOut.data.prefix(1000), as: UTF8.self)
+            if signedOutText(whoText) { return .status(.kiro, .signedOut) }
+        }
         guard let box = Sandbox.wrap(.kiro, bin, ["chat", "--no-interactive", "/usage"]) else {
             return .status(.kiro, .failed, "sandbox unavailable — kiro-cli not run")
         }
-        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 30, extraEnv: box.env, envFor: box.binary)
+        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 30,
+                                extraEnv: box.env, envFor: box.binary, mergeStderr: true)
         else { return .status(.kiro, .failed, "kiro-cli timed out") }
         let text = String(decoding: out.data, as: UTF8.self)
         let parsed = KiroUsageParser.parse(text, now: Date())
         return snapshot(.kiro, from: parsed)
+    }
+
+    // MARK: Amp — Sourcegraph Amp CLI (`amp usage`) inside Seatbelt sandbox (no external tools on PATH).
+
+    static func amp() -> Snapshot {
+        let (b, why) = binary(.amp)
+        guard let bin = b else { return why! }
+        guard let box = Sandbox.wrap(.amp, bin, ["usage"]) else {
+            return .status(.amp, .failed, "sandbox unavailable — amp not run")
+        }
+        guard let out = CLI.run(box.argv[0], Array(box.argv.dropFirst()), timeout: 20,
+                                extraEnv: box.env, envFor: box.binary, mergeStderr: true)
+        else { return .status(.amp, .failed, "amp timed out") }
+        let text = String(decoding: out.data, as: UTF8.self)
+        return snapshot(.amp, from: AmpUsageParser.parse(text, now: Date()))
     }
 
     static func snapshot(_ v: Vendor, from parsed: ParsedProviderReading) -> Snapshot {
@@ -296,6 +330,7 @@ enum Fetch {
             measuredAt: parsed.measuredAt,
             error: parsed.issue,
             extras: extras.isEmpty ? nil : extras,
+            resetCredits: parsed.bankedResets,
             subscriptionRenewalAt: parsed.subscriptionRenewalAt,
             promoExpiresAt: parsed.promoExpiresAt
         )
@@ -371,21 +406,34 @@ enum Sandbox {
             execDir = (parent as NSString).lastPathComponent.hasPrefix("@") ? parent : pkg
         case .gemini: state = "\(home)/.gemini"; execDir = "\(home)/.gemini/antigravity-cli/bin"
         case .copilot: state = "\(home)/.config/gh"; execDir = dir
-        case .kiro: state = "\(home)/.kiro"; execDir = dir
-        case .claude, .cursor, .muse, .devin, .duet, .geminiApp: return nil
+        case .kiro:
+            // macOS kiro-cli stores its auth SQLite DB in ~/Library/Application Support/kiro-cli and settings in ~/.kiro.
+            state = "\(home)/Library/Application Support/kiro-cli"
+            execDir = dir
+        case .amp:
+            state = "\(home)/.local/share/amp"
+            execDir = (dir as NSString).deletingLastPathComponent
+        case .claude, .grokBot, .cursor, .openRouter, .muse, .devin, .duet, .geminiApp: return nil
         }
         // A script CLI (npm's `#!/usr/bin/env node`) is started through its checked interpreter, explicitly.
         guard let start = CLI.launch(bin), let interp = start.first else { return nil }
-        // agy and gh sign in through /usr/bin/security and the macOS keychain; every other CLI gets none of that.
+        // agy, gh, grok, and kiro-cli may use macOS Keychain via /usr/bin/security; kiro-cli also reads ~/.kiro.
         let none = "/nonexistent-limitbar"
-        let needsKeychain = v == .gemini || v == .copilot
-        let needsSharedTmp = v == .gemini
+        let needsKeychain = v == .gemini || v == .copilot || v == .grok || v == .kiro
+        let sharedTmp: String = v == .gemini ? "/private/tmp" : (v == .kiro ? "\(home)/.kiro" : none)
         let argv = ["/usr/bin/sandbox-exec", "-f", profile, "-D", "HOME=\(home)", "-D", "EXEC=\(bin)",
                     "-D", "INTERP=\(interp)", "-D", "EXECDIR=\(execDir)", "-D", "STATE=\(state)", "-D", "PTMP=\(tmp)",
                     "-D", "HELPER=\(needsKeychain ? "/usr/bin/security" : none)",
                     "-D", "KEYCHAINS=\(needsKeychain ? "\(home)/Library/Keychains" : none)",
-                    "-D", "SHAREDTMP=\(needsSharedTmp ? "/private/tmp" : none)",
+                    "-D", "SHAREDTMP=\(sharedTmp)",
                     ] + start + args
-        return Box(argv: argv, binary: bin, env: ["TMPDIR": tmp + "/"])
+        var env: [String: String] = ["TMPDIR": tmp + "/"]
+        if v == .amp {
+            // Keep Amp's cache/config inside LimitBar's private temp and strip PATH so it never spawns git.
+            env["XDG_CACHE_HOME"] = tmp
+            env["XDG_CONFIG_HOME"] = tmp
+            env["PATH"] = "/nonexistent"
+        }
+        return Box(argv: argv, binary: bin, env: env)
     }
 }

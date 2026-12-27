@@ -54,33 +54,37 @@ cat > "$T/gh-ok" <<'S'
 #!/bin/bash
 echo '{"access_type_sku":"free_limited_copilot","copilot_plan":"individual","quota_reset_date_utc":"2030-01-01T00:00:00Z","quota_snapshots":{"chat":{"has_quota":true,"unlimited":false,"entitlement":200,"remaining":150,"percent_remaining":75.0},"premium_interactions":{"has_quota":false,"unlimited":false,"entitlement":0,"remaining":0}}}'
 S
-chmod 755 "$T/claude" "$T/agy" "$T/codex" "$T/grok" "$T/gh" "$T/kiro-cli" "$T/kiro-broken" "$T/gh-ok"
+cat > "$T/amp" <<'S'
+#!/bin/bash
+echo "Error: Invalid or missing API key. Run 'amp login' to authenticate."; exit 1
+S
+chmod 755 "$T/claude" "$T/agy" "$T/codex" "$T/grok" "$T/gh" "$T/kiro-cli" "$T/kiro-broken" "$T/gh-ok" "$T/amp"
 cp "$T/codex" "$T/codex-unsafe"; chmod 775 "$T/codex-unsafe"     # group-writable file: must never run
 mkdir "$T/shared"; chmod 777 "$T/shared"; cp "$T/codex" "$T/shared/codex"   # safe file, unsafe folder
 
 probe() { "$BIN" --probe "$@" | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); print(" ".join("%s=%s" % (k, d[k]["state"]) for k in sorted(d)))'; }
 expect() { local got; got="$(probe "${@:2}")"; [[ "$got" == "$1" ]] && echo "ok   $got" || { echo "FAIL got: $got"; echo "     want: $1"; exit 1; }; }
 
-expect "claude=missing codex=missing copilot=missing gemini=missing grok=missing kiro=missing" \
-  -claudePath /nonexistent/claude -codexPath /nonexistent/codex -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
+expect "amp=missing claude=missing codex=missing copilot=missing gemini=missing grok=missing kiro=missing" \
+  -ampPath /nonexistent/amp -claudePath /nonexistent/claude -codexPath /nonexistent/codex -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
   -ghPath /nonexistent/gh -kiro-cliPath /nonexistent/kiro-cli
-expect "claude=signedOut codex=signedOut copilot=signedOut gemini=signedOut grok=signedOut kiro=signedOut" \
-  -claudePath "$T/claude" -codexPath "$T/codex" -agyPath "$T/agy" -grokPath "$T/grok" \
+expect "amp=signedOut claude=signedOut codex=signedOut copilot=signedOut gemini=signedOut grok=signedOut kiro=signedOut" \
+  -ampPath "$T/amp" -claudePath "$T/claude" -codexPath "$T/codex" -agyPath "$T/agy" -grokPath "$T/grok" \
   -ghPath "$T/gh" -kiro-cliPath "$T/kiro-cli"
-expect "claude=missing codex=untrusted copilot=missing gemini=missing grok=missing kiro=missing" \
-  -claudePath /nonexistent/claude -codexPath "$T/codex-unsafe" -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
+expect "amp=missing claude=missing codex=untrusted copilot=missing gemini=missing grok=missing kiro=missing" \
+  -ampPath /nonexistent/amp -claudePath /nonexistent/claude -codexPath "$T/codex-unsafe" -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
   -ghPath /nonexistent/gh -kiro-cliPath /nonexistent/kiro-cli
-expect "claude=missing codex=untrusted copilot=missing gemini=missing grok=missing kiro=missing" \
-  -claudePath /nonexistent/claude -codexPath "$T/shared/codex" -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
+expect "amp=missing claude=missing codex=untrusted copilot=missing gemini=missing grok=missing kiro=missing" \
+  -ampPath /nonexistent/amp -claudePath /nonexistent/claude -codexPath "$T/shared/codex" -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
   -ghPath /nonexistent/gh -kiro-cliPath /nonexistent/kiro-cli
 mkdir "$T/badinterp"; chmod 777 "$T/badinterp"; cp /bin/bash "$T/badinterp/bash"
 printf '#!%s/badinterp/bash\necho Not logged in\n' "$T" > "$T/codex-badinterp"; chmod 755 "$T/codex-badinterp"
-expect "claude=missing codex=untrusted copilot=missing gemini=missing grok=missing kiro=missing" \
-  -claudePath /nonexistent/claude -codexPath "$T/codex-badinterp" -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
+expect "amp=missing claude=missing codex=untrusted copilot=missing gemini=missing grok=missing kiro=missing" \
+  -ampPath /nonexistent/amp -claudePath /nonexistent/claude -codexPath "$T/codex-badinterp" -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
   -ghPath /nonexistent/gh -kiro-cliPath /nonexistent/kiro-cli
 # Fault isolation: a broken kiro-cli never compromises copilot or other providers.
-expect "claude=missing codex=missing copilot=ok gemini=missing grok=missing kiro=failed" \
-  -claudePath /nonexistent/claude -codexPath /nonexistent/codex -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
+expect "amp=missing claude=missing codex=missing copilot=ok gemini=missing grok=missing kiro=failed" \
+  -ampPath /nonexistent/amp -claudePath /nonexistent/claude -codexPath /nonexistent/codex -agyPath /nonexistent/agy -grokPath /nonexistent/grok \
   -ghPath "$T/gh-ok" -kiro-cliPath "$T/kiro-broken"
 
 # Gemini quota: the most-used Gemini group is the bar and always listed; Gemini groups at 0 % are left

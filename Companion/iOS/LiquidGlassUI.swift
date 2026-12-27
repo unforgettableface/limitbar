@@ -10,7 +10,10 @@ extension Color {
     static let roomCodex = Color(red: 0x45 / 255, green: 0xA8 / 255, blue: 0x82 / 255)
     static let roomCopilot = Color(red: 0x2F / 255, green: 0x6F / 255, blue: 0xEB / 255)
     static let roomKiro = Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255)
+    static let roomGrokBot = Color(red: 0x6D / 255, green: 0x28 / 255, blue: 0xD9 / 255)
+    static let roomAmp = Color(red: 0xE1 / 255, green: 0x1D / 255, blue: 0x48 / 255)
     static let roomCursor = Color(red: 0x0D / 255, green: 0x94 / 255, blue: 0x88 / 255)
+    static let roomOpenRouter = Color(red: 0x4F / 255, green: 0x46 / 255, blue: 0xE5 / 255)
     static let roomHot = Color(uiColor: .systemRed)
     static let roomGeminiGradient = LinearGradient(
         colors: [
@@ -800,6 +803,12 @@ struct PhoneVendorMark: View {
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(Color.primary)
+            case .grokBot:
+                Image("mark-grokbot")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.roomGrokBot)
             case .copilot:
                 Image("mark-copilot")
                     .renderingMode(.template)
@@ -812,12 +821,24 @@ struct PhoneVendorMark: View {
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(Color.roomKiro)
+            case .amp:
+                Image("mark-amp")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.roomAmp)
             case .cursor:
                 Image("mark-cursor")
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(Color.roomCursor)
+            case .openRouter:
+                Image("mark-openrouter")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.roomOpenRouter)
             case .muse:
                 Image("mark-muse")
                     .renderingMode(.template)
@@ -891,7 +912,10 @@ struct PhoneQuotaTrack: View {
             case .codex: Capsule().fill(Color.roomCodex)
             case .copilot: Capsule().fill(Color.roomCopilot)
             case .kiro: Capsule().fill(Color.roomKiro)
+            case .grokBot: Capsule().fill(Color.roomGrokBot)
+            case .amp: Capsule().fill(Color.roomAmp)
             case .cursor: Capsule().fill(Color.roomCursor)
+            case .openRouter: Capsule().fill(Color.roomOpenRouter)
             default: Capsule().fill(Color.accentColor)
             }
         }

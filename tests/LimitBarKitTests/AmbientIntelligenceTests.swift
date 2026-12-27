@@ -136,6 +136,85 @@ struct ProviderParserTests {
         #expect(parsed.status == .failed)
         #expect(parsed.windows.isEmpty)
     }
+
+    @Test func grokV2UsageJSONParsesPlanUsageAndRefusesNoBillingData() {
+        let json = """
+        {"kind":"planUsage","plan":"SuperGrok","period":"weekly","usedPercent":37.5,"resetsAtMs":1798800000000,"isUnifiedBillingUser":true}
+        """
+        let parsed = GrokUsageParser.parse(Data(json.utf8), now: now)
+        #expect(parsed.status == .ok)
+        #expect(parsed.plan == "SuperGrok")
+        #expect(parsed.windows.count == 1)
+        #expect(parsed.windows[0].usedPercent == 37.5)
+        #expect(parsed.notes.contains { $0.contains("Unified xAI billing") })
+
+        let signedOut = GrokUsageParser.parse(Data("Error: Not signed in. Run `grok login` to authenticate.".utf8), now: now)
+        #expect(signedOut.status == .signedOut)
+
+        let noData = GrokUsageParser.parse(Data(#"{"kind":"noBillingData"}"#.utf8), now: now)
+        #expect(noData.status == .failed)
+    }
+
+    @Test func grokBotSeparatesWeeklyUsageTrialExpiryRenewalAndBankedResets() {
+        let payload: [String: Any] = [
+            "grokPlanLabel": "SuperGrok",
+            "usagePercent": 42.0,
+            "nextResetTimestampUtc": "2027-01-01T00:00:00Z",
+            "billingCycleEnd": "2027-01-15T00:00:00Z",
+            "hasNonZeroIncludedLimit": true,
+            "isUnified": true,
+            "sandTrialCredits": [
+                "totalCents": 2500,
+                "remainingCents": 1500,
+                "expiresAt": "2027-01-05T00:00:00Z",
+            ],
+            "spendLimitUsage": [
+                "usedCents": 450,
+                "limitCents": 5000,
+            ],
+            "bankedResets": [
+                ["expiresAt": "2027-01-03T12:00:00Z"]
+            ],
+        ]
+        let parsed = GrokBotUsageParser.parse(payload, now: now)
+        #expect(parsed.status == .ok)
+        #expect(parsed.plan == "SuperGrok")
+        #expect(parsed.windows.count == 2)
+        #expect(parsed.windows[0].usedPercent == 42.0)
+        #expect(parsed.windows[1].period == .credit)
+        #expect(parsed.promoExpiresAt != nil)
+        #expect(parsed.subscriptionRenewalAt != nil)
+        #expect(parsed.bankedResets?.count == 1)
+
+        let pooled = GrokBotUsageParser.parse(["usesPooledEnterpriseAllowance": true, "usagePercent": 10.0], now: now)
+        #expect(pooled.status == .failed)
+    }
+
+    @Test func ampAndOpenRouterEnforceVerifiedDenominatorAndSignedOut() {
+        let ampOut = AmpUsageParser.parse("Amp Free\nDaily grant: $6.50 / $10.00 remaining\nPaid credits balance: $12.00", now: now)
+        #expect(ampOut.status == .ok)
+        #expect(ampOut.plan == "Amp Free")
+        #expect(ampOut.windows.first?.usedPercent == 35.0)
+        #expect(ampOut.balances.count == 2)
+
+        let ampSignedOut = AmpUsageParser.parse("Error: Invalid or missing API key. Run 'amp login' to authenticate.", now: now)
+        #expect(ampSignedOut.status == .signedOut)
+
+        let orOk = OpenRouterUsageParser.parse(["data": ["total_credits": 50.0, "total_usage": 12.5]], now: now)
+        #expect(orOk.status == .ok)
+        #expect(orOk.windows.first?.usedPercent == 25.0)
+        #expect(orOk.balances.first?.value == "$37.50 left of $50.00")
+
+        let orEmpty = OpenRouterUsageParser.parse(["data": ["total_credits": 0.0, "total_usage": 0.0]], now: now)
+        #expect(orEmpty.status == .failed)
+    }
+
+    @Test func popular2026ModelsHaveExplicitRates() {
+        #expect(UsageCost.rates(vendorRaw: "openrouter", model: "deepseek-r1").output == 2.19)
+        #expect(UsageCost.rates(vendorRaw: "openrouter", model: "qwen-3-coder").input == 0.40)
+        #expect(UsageCost.rates(vendorRaw: "openrouter", model: "kimi-k2").output == 2.50)
+        #expect(UsageCost.rates(vendorRaw: "grokbot", model: "grok-4-heavy").output == 30.00)
+    }
 }
 
 @Suite("Ambient Intelligence & Hard Invariants")

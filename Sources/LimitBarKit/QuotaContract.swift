@@ -28,12 +28,16 @@ public struct ProviderID: RawRepresentable, Codable, Hashable, Sendable, Compara
     public var description: String { rawValue }
 
     public static let claude = ProviderID("claude"), codex = ProviderID("codex"), gemini = ProviderID("gemini"),
-                      grok = ProviderID("grok"), copilot = ProviderID("copilot"), kiro = ProviderID("kiro"),
-                      cursor = ProviderID("cursor"), muse = ProviderID("muse"), devin = ProviderID("devin"),
+                      grok = ProviderID("grok"), grokBot = ProviderID("grokbot"),
+                      copilot = ProviderID("copilot"), kiro = ProviderID("kiro"),
+                      amp = ProviderID("amp"), cursor = ProviderID("cursor"),
+                      openRouter = ProviderID("openrouter"),
+                      muse = ProviderID("muse"), devin = ProviderID("devin"),
                       geminiApp = ProviderID("geminiapp"), duet = ProviderID("duet")
     /// Display order when nothing else decides it (matches the Mac's own order).
     public static let knownOrder: [ProviderID] = [
-        .claude, .gemini, .codex, .grok, .copilot, .kiro, .cursor, .muse, .devin, .geminiApp, .duet
+        .claude, .gemini, .codex, .grok, .grokBot, .copilot, .kiro, .amp, .cursor, .openRouter,
+        .muse, .devin, .geminiApp, .duet
     ]
 }
 
