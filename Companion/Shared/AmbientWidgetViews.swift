@@ -1,3 +1,4 @@
+#if canImport(WidgetKit)
 import LimitBarKit
 import SwiftUI
 import WidgetKit
@@ -84,6 +85,24 @@ struct AvailableNowSurface: View {
 
     var body: some View {
         switch family {
+        #if os(watchOS)
+        case .accessoryCorner:
+            if let rec = report.recommended, let rem = rec.bindingRemainingPercent {
+                Text("\(QuotaFormat.percent(rem))")
+                    .font(.headline.monospacedDigit())
+                    .widgetCurvesContent()
+                    .widgetLabel {
+                        Text(rec.reading.quota.name)
+                    }
+            } else {
+                Text(report.staleUnverified.isEmpty ? "—" : "Stale")
+                    .widgetCurvesContent()
+                    .widgetLabel {
+                        Text("Roomies")
+                    }
+            }
+        #endif
+        #if !os(visionOS)
         case .accessoryInline:
             if let rec = report.recommended, let rem = rec.bindingRemainingPercent {
                 Text("Use \(rec.reading.quota.name) · \(QuotaFormat.percent(rem)) left")
@@ -92,6 +111,7 @@ struct AvailableNowSurface: View {
             } else {
                 Text("Roomies · no verified AI")
             }
+        #endif
         case .accessoryRectangular:
             VStack(alignment: .leading, spacing: 2) {
                 Text("AVAILABLE NOW").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
@@ -110,6 +130,10 @@ struct AvailableNowSurface: View {
             smallBody
         case .systemMedium:
             mediumBody
+        #if os(iOS)
+        case .systemExtraLarge:
+            extraLargeBody
+        #endif
         default:
             largeBody
         }
@@ -292,6 +316,68 @@ struct AvailableNowSurface: View {
         }
     }
 
+    #if os(iOS)
+    private var extraLargeBody: some View {
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Available Now", systemImage: "bolt.circle.fill")
+                        .font(.headline)
+                    Spacer()
+                    if let origin = report.origin, !origin.isReal {
+                        SampleDataBadge(origin: origin)
+                    } else {
+                        WidgetConfidenceChip(confidence: report.recommended != nil ? .verified : (report.staleUnverified.isEmpty ? .unavailable : .stale))
+                    }
+                }
+                if let rec = report.recommended, let rem = rec.bindingRemainingPercent {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 10) {
+                        WidgetProviderDot(id: rec.id, size: 34)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Best verified headroom")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(rec.reading.quota.name)
+                                .font(.title2.weight(.bold))
+                        }
+                    }
+                    Text("\(QuotaFormat.percent(rem)) left")
+                        .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(rec.capacityState == .verifiedLow ? Color.orange : Color.green)
+                    if let win = rec.bindingWindow {
+                        Text([win.label, QuotaFormat.reset(win, now: now)].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    WidgetMiniBar(fraction: rem / 100.0, tint: ProviderPalette.color(for: rec.id), height: 7)
+                    Spacer(minLength: 0)
+                } else {
+                    Spacer()
+                    Text(report.staleUnverified.isEmpty ? "No verified capacity" : "Telemetry stale")
+                        .font(.title3.weight(.bold))
+                    Text("Unknown and stale pools are never shown as available.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                }
+                Text("\(report.verifiedReady.count) ready · \(report.verifiedLow.count) low · \(report.staleUnverified.count) stale · \(report.unavailable.count) unavailable")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: 260, alignment: .leading)
+
+            Divider().opacity(0.35)
+
+            let allShown = Array((report.verifiedReady + report.verifiedLow + report.verifiedExhausted + report.staleUnverified + report.unavailable).prefix(8))
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 12) {
+                ForEach(allShown) { pool in
+                    poolCompactRow(pool)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+    #endif
+
     private func poolCompactRow(_ pool: EvaluatedPool) -> some View {
         let isVerified = pool.confidence == .verified
         let rem = pool.bindingRemainingPercent
@@ -335,12 +421,29 @@ struct NextResetSurface: View {
 
     var body: some View {
         switch family {
+        #if os(watchOS)
+        case .accessoryCorner:
+            if let first = events.first {
+                Text(first.countdown(at: now))
+                    .font(.headline.monospacedDigit())
+                    .widgetCurvesContent()
+                    .widgetLabel {
+                        Text("\(first.providerName) \(first.kind.shortTag)")
+                    }
+            } else {
+                Image(systemName: "clock")
+                    .widgetCurvesContent()
+                    .widgetLabel { Text("Resets") }
+            }
+        #endif
+        #if !os(visionOS)
         case .accessoryInline:
             if let first = events.first {
                 Text("\(first.providerName) \(first.kind.shortTag.lowercased()) \(first.countdown(at: now))")
             } else {
                 Text("No upcoming resets")
             }
+        #endif
         case .accessoryCircular:
             if let first = events.first {
                 Gauge(value: 1 - first.fractionRemaining(at: now), in: 0...1) {
@@ -369,6 +472,10 @@ struct NextResetSurface: View {
             smallBody
         case .systemMedium:
             mediumBody
+        #if os(iOS)
+        case .systemExtraLarge:
+            extraLargeBody
+        #endif
         default:
             largeBody
         }
@@ -462,6 +569,31 @@ struct NextResetSurface: View {
             .font(.system(size: 9.5, weight: .medium))
         }
     }
+
+    #if os(iOS)
+    private var extraLargeBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Capacity Clock & Deadlines", systemImage: "clock.arrow.2.circlepath")
+                    .font(.headline)
+                Spacer()
+                HStack(spacing: 14) {
+                    Label("Reset", systemImage: LifecycleEventKind.quotaReset.symbol).foregroundStyle(LifecycleEventKind.quotaReset.tint)
+                    Label("Promo expiry", systemImage: LifecycleEventKind.promoCreditExpiry.symbol).foregroundStyle(LifecycleEventKind.promoCreditExpiry.tint)
+                    Label("Renewal", systemImage: LifecycleEventKind.subscriptionRenewal.symbol).foregroundStyle(LifecycleEventKind.subscriptionRenewal.tint)
+                }
+                .font(.caption2.weight(.medium))
+            }
+            CapacityClockStrip(events: Array(events.prefix(12)), now: now)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible(), spacing: 18)], spacing: 9) {
+                ForEach(Array(events.prefix(10))) { ev in
+                    eventRow(ev)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+    #endif
 
     private func eventRow(_ ev: LifecycleEvent) -> some View {
         HStack(spacing: 6) {
@@ -596,6 +728,21 @@ struct AIFleetSurface: View {
                         .lineLimit(1)
                 }
             }
+        #if os(iOS)
+        case .systemExtraLarge:
+            VStack(alignment: .leading, spacing: 12) {
+                fleetHeader
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 12) {
+                    ForEach(Array(fleet.pools.prefix(12))) { pool in
+                        fleetRow(pool, compact: false)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text("Shared pools deduplicated · unknown and stale capacity excluded from fleet average")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        #endif
         default:
             VStack(alignment: .leading, spacing: 9) {
                 fleetHeader
@@ -718,7 +865,11 @@ struct QuotaGuardianSurface: View {
                 }
             }
         default:
+            #if os(watchOS)
+            let cap = 2
+            #else
             let cap = family == .systemLarge ? 5 : 3
+            #endif
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Label("Quota Guardian", systemImage: "shield.lefthalf.filled")
@@ -784,7 +935,11 @@ struct UsageForecastSurface: View {
     var now: Date
 
     var body: some View {
+        #if os(watchOS)
+        let cap = 2
+        #else
         let cap = family == .systemLarge ? 6 : family == .systemMedium ? 3 : 2
+        #endif
         VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Label("Usage Forecast", systemImage: "chart.line.uptrend.xyaxis")
@@ -862,7 +1017,11 @@ struct SubscriptionPulseSurface: View {
                 }
             }
 
+            #if os(watchOS)
+            let cap = 2
+            #else
             let cap = family == .systemLarge ? 5 : 2
+            #endif
             ForEach(Array(report.items.prefix(cap))) { item in
                 HStack(spacing: 6) {
                     WidgetProviderDot(id: item.id, size: 15)
@@ -914,13 +1073,19 @@ struct UsageHistorySurface: View {
                     .lineLimit(1)
             }
             let maxUSD = max(1, report.items.compactMap(\.weekUSD).max() ?? 1)
+            #if os(watchOS)
+            let cap = 2
+            let nameWidth: CGFloat = 54
+            #else
             let cap = family == .systemSmall ? 2 : 4
+            let nameWidth: CGFloat = family == .systemSmall ? 54 : 68
+            #endif
             ForEach(Array(report.items.prefix(cap))) { item in
                 let isStaleOrUnavailable = item.confidence == .stale || item.confidence == .unavailable
                 HStack(spacing: 6) {
                     Text(item.providerName)
                         .font(.caption2.weight(.semibold))
-                        .frame(width: family == .systemSmall ? 54 : 68, alignment: .leading)
+                        .frame(width: nameWidth, alignment: .leading)
                         .lineLimit(1)
                     WidgetMiniBar(
                         fraction: isStaleOrUnavailable ? 0 : (item.weekUSD ?? 0) / maxUSD,
@@ -947,7 +1112,11 @@ struct ModelAvailabilitySurface: View {
     var now: Date
 
     var body: some View {
+        #if os(watchOS)
+        let cap = 3
+        #else
         let cap = family == .systemLarge ? 7 : 3
+        #endif
         VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Label("Model Availability", systemImage: "cpu")
@@ -994,3 +1163,4 @@ struct ModelAvailabilitySurface: View {
         }
     }
 }
+#endif

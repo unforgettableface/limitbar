@@ -116,7 +116,7 @@ struct DashboardView: View {
                 tracking.syncBankedReminders(allResets)
             }
             .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
-            .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium]) }
+            .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium, .large]) }
             .alert("Roomies", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(tracking.message ?? "") }
@@ -751,64 +751,5 @@ struct ProviderDetailView: View {
         } else {
             ContentUnavailableView("Provider not found", systemImage: "questionmark")
         }
-    }
-}
-
-
-/// Keeps the banked list tidy: passed resets stay under Expired for a week, then are deleted.
-enum BankedResetUpkeep {
-    static let seedKey = "dashboard.bankedResets.seed.20261211"
-
-    static let storageKey = "dashboard.bankedResets.v1"
-
-    static func all(manual: [BankedReset], readings: [ProviderReading]) -> [BankedReset] {
-        let reported = BankedReset.reported(by: readings.map(\.quota))
-        return BankedReset.unreported(manual, reported: reported) + reported
-    }
-
-    /// Run when the app opens, after each sync and after each edit: drops old entries and hand-typed copies of resets
-    /// the Mac now reports (so one that gets used disappears instead of falling back to the copy), then hands the
-    /// widgets the full list.
-    @MainActor static func run(_ readings: [ProviderReading]) {
-        #if DEBUG
-        if ScreenshotData.isOn { return }          // demo entries must never reach the real list or the widgets
-        #endif
-        let d = UserDefaults.standard
-        let stored = d.data(forKey: storageKey) ?? Data()
-        var data = tidy(stored, now: .now)
-        let manual = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
-        let kept = BankedReset.unreported(manual, reported: BankedReset.reported(by: readings.map(\.quota)))
-        if kept != manual, let trimmed = try? JSONEncoder().encode(kept) { data = trimmed }
-        if data != stored { d.set(data, forKey: storageKey) }
-        let enc = JSONEncoder()
-        enc.outputFormatting = .sortedKeys         // same list, same bytes: the widgets redraw only on a real change
-        if let full = try? enc.encode(all(manual: kept, readings: readings)) { BankedResetMirror.save(full) }
-    }
-
-    private static func tidy(_ data: Data, now: Date) -> Data {
-        var list = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
-        let before = list
-        list.removeAll { $0.provider.hasPrefix("Test ") }                       // early test entries
-        list.removeAll { now.timeIntervalSince($0.expiryBoundary) > 7 * 86_400 }
-        if !UserDefaults.standard.bool(forKey: seedKey) {
-            UserDefaults.standard.set(true, forKey: seedKey)
-            list = BankedReset.merging(seed(), into: list)
-        }
-        guard list != before else { return data }
-        return (try? JSONEncoder().encode(list)) ?? data
-    }
-
-    /// The resets Jose had banked on Dec 11, 2026.
-    private static func seed() -> [BankedReset] {
-        let ny = TimeZone(identifier: "America/New_York") ?? .current
-        var cal = Calendar(identifier: .gregorian); cal.timeZone = ny
-        func at(_ m: Int, _ d: Int, _ h: Int, _ min: Int) -> Date {
-            cal.date(from: DateComponents(year: 2026, month: m, day: d, hour: h, minute: min)) ?? .now
-        }
-        return [
-            BankedReset(provider: "ChatGPT", date: at(12, 12, 13, 42), includesTime: true, timeZone: ny),
-            BankedReset(provider: "ChatGPT", date: at(12, 26, 0, 46), includesTime: true, timeZone: ny),
-            BankedReset(provider: "Claude", count: 2, date: at(12, 15, 23, 59), includesTime: true, timeZone: ny),
-        ]
     }
 }

@@ -227,7 +227,7 @@ struct QuickAddResetSheet: View {
             }
             .onAppear { focused = true }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     private var hint: String {

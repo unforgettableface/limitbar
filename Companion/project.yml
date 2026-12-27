@@ -1,10 +1,16 @@
 # Entitlements are declared here (XcodeGen rewrites the .entitlements files from these properties).
-# iPhone companion + widgets + the Mac's CloudKit sync agent. Generate with: xcodegen (in this folder).
+# Multiplatform Roomies companion suite:
+#   - LimitBarCompanion (universal iPhone / iPhone Duo / iPad) + LimitBarWidgets (iOS/iPadOS incl. systemExtraLarge)
+#   - LimitBarWatch (watchOS) + LimitBarWatchWidgets (Smart Stack & complications)
+#   - LimitBarVision (visionOS spatial deck + pin-beside-Mac HUD + 3D Quota Orb)
+#   - LimitBarTV (tvOS 10-foot wallboard)
+#   - LimitBarSync (Mac CloudKit sync agent)
+# Generate with: xcodegen (in this folder).
 # The menu bar app itself is still built by scripts/build-app.sh (SwiftPM, ad-hoc signed) and is unchanged.
 name: LimitBarCompanion
 options:
   bundleIdPrefix: com.joseledea.roomies
-  deploymentTarget: { iOS: "17.0", macOS: "14.0" }
+  deploymentTarget: { iOS: "17.0", macOS: "14.0", watchOS: "10.0", tvOS: "17.0", visionOS: "26.0" }
   createIntermediateGroups: true
 configFiles:
   Debug: Config/Base.xcconfig
@@ -16,7 +22,9 @@ targets:
   LimitBarCompanion:
     type: application
     platform: iOS
-    sources: [iOS, Shared]
+    sources:
+      - iOS
+      - Shared
     dependencies:
       - package: LimitBar
         product: LimitBarKit
@@ -45,18 +53,29 @@ targets:
         LBAppGroup: $(LB_APP_GROUP)
         LBCloudContainer: $(LB_CLOUD_CONTAINER)
         LBCloudEnvironment: $(LB_CK_ENV)
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         CADisableMinimumFrameDurationOnPhone: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX)
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
   LimitBarWidgets:
     type: app-extension
     platform: iOS
-    sources: [Widgets, Shared]
+    sources:
+      - Widgets
+      - path: Shared/Marks.xcassets
+      - path: Shared/BrandMarks.swift
+      - path: Shared/QuotaUI.swift
+      - path: Shared/AmbientWidgetViews.swift
+      - path: Shared/RoomActivity.swift
+      - path: Shared/SampleData.swift
+      - path: Shared/ScreenshotData.swift
     dependencies:
       - package: LimitBar
         product: LimitBarKit
@@ -78,6 +97,183 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
+  LimitBarWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - Watch
+      - path: Shared/Marks.xcassets
+      - path: Shared/BrandMarks.swift
+      - path: Shared/QuotaUI.swift
+      - path: Shared/SampleData.swift
+      - path: Shared/ScreenshotData.swift
+      - path: Shared/CompanionStore.swift
+      - path: Shared/WatchSyncBridge.swift
+      - path: Shared/ProStore.swift
+      - path: Shared/AcknowledgementsView.swift
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+      - package: LimitBar
+        product: LimitBarCloud
+      - target: LimitBarWatchWidgets
+        embed: true
+    entitlements:
+      path: Config/WatchApp.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
+        com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: $(LB_CK_ENV)
+        com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Roomies
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: $(LB_BUNDLE_PREFIX)
+        LBAppGroup: $(LB_APP_GROUP)
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).watchkitapp
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
+  LimitBarWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - WatchWidgets
+      - path: Shared/Marks.xcassets
+      - path: Shared/BrandMarks.swift
+      - path: Shared/QuotaUI.swift
+      - path: Shared/AmbientWidgetViews.swift
+      - path: Shared/SampleData.swift
+      - path: Shared/ScreenshotData.swift
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+    entitlements:
+      path: Config/WatchWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
+    info:
+      path: WatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Roomies Watch Widgets
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+        LBAppGroup: $(LB_APP_GROUP)
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).watchkitapp.widgets
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
+  LimitBarVision:
+    type: application
+    platform: visionOS
+    deploymentTarget: "26.0"
+    sources:
+      - Vision
+      - path: Shared/Marks.xcassets
+      - path: Shared/BrandMarks.swift
+      - path: Shared/QuotaUI.swift
+      - path: Shared/AmbientWidgetViews.swift
+      - path: Shared/SampleData.swift
+      - path: Shared/ScreenshotData.swift
+      - path: Shared/CompanionStore.swift
+      - path: Shared/ProStore.swift
+      - path: Shared/AcknowledgementsView.swift
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+      - package: LimitBar
+        product: LimitBarCloud
+    entitlements:
+      path: Config/VisionApp.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
+        com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: $(LB_CK_ENV)
+        com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
+    info:
+      path: Vision/Info.plist
+      properties:
+        CFBundleDisplayName: Roomies
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UIApplicationSupportsMultipleScenes: true
+        LBAppGroup: $(LB_APP_GROUP)
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).vision
+        TARGETED_DEVICE_FAMILY: "7"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
+  LimitBarTV:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - TV
+      - path: Shared/Marks.xcassets
+      - path: Shared/BrandMarks.swift
+      - path: Shared/QuotaUI.swift
+      - path: Shared/SampleData.swift
+      - path: Shared/ScreenshotData.swift
+      - path: Shared/CompanionStore.swift
+      - path: Shared/ProStore.swift
+      - path: Shared/AcknowledgementsView.swift
+    dependencies:
+      - package: LimitBar
+        product: LimitBarKit
+      - package: LimitBar
+        product: LimitBarCloud
+    entitlements:
+      path: Config/TVApp.entitlements
+      properties:
+        com.apple.developer.icloud-container-identifiers: ["$(LB_CLOUD_CONTAINER)"]
+        com.apple.developer.icloud-services: [CloudKit]
+        com.apple.developer.icloud-container-environment: $(LB_CK_ENV)
+        com.apple.security.application-groups: ["$(LB_APP_GROUP)"]
+    info:
+      path: TV/Info.plist
+      properties:
+        CFBundleDisplayName: Roomies
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        LBAppGroup: $(LB_APP_GROUP)
+        LBCloudContainer: $(LB_CLOUD_CONTAINER)
+        LBCloudEnvironment: $(LB_CK_ENV)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).tv
+        TARGETED_DEVICE_FAMILY: "3"
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
+
   LimitBarCompanionTests:
     type: bundle.unit-test
     platform: iOS
@@ -93,6 +289,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).tests
         GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+
   LimitBarCompanionUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -104,6 +302,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: LimitBarCompanion
+        TARGETED_DEVICE_FAMILY: "1,2"
+
   LimitBarSync:
     type: application
     platform: macOS
@@ -134,6 +334,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(LB_BUNDLE_PREFIX).sync
         ENABLE_HARDENED_RUNTIME: YES
+
 schemes:
   LimitBarCompanion:
     build: { targets: { LimitBarCompanion: all, LimitBarWidgets: all } }
@@ -141,5 +342,11 @@ schemes:
     # Path is relative to XcodeGen's scheme-reference resolution (one directory shallower than xcshareddata/xcschemes).
     run: { storeKitConfiguration: ../Roomies.storekit }
     test: { targets: [LimitBarCompanionTests, LimitBarCompanionUITests] }
+  LimitBarWatch:
+    build: { targets: { LimitBarWatch: all, LimitBarWatchWidgets: all } }
+  LimitBarVision:
+    build: { targets: { LimitBarVision: all } }
+  LimitBarTV:
+    build: { targets: { LimitBarTV: all } }
   LimitBarSync:
     build: { targets: { LimitBarSync: all } }

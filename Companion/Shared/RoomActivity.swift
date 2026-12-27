@@ -1,3 +1,4 @@
+#if canImport(ActivityKit)
 import ActivityKit
 import LimitBarKit
 import SwiftUI
@@ -112,3 +113,4 @@ struct ActivityRing: View {
         .accessibilityLabel("\(ring.name) \(ring.window): \(QuotaFormat.percent(ring.usedPercent)) used")
     }
 }
+#endif

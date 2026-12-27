@@ -9,7 +9,7 @@ import PackageDescription
 
 let package = Package(
     name: "LimitBar",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS(.v14), .iOS(.v17), .watchOS(.v10), .tvOS(.v17), .visionOS(.v1)],
     products: [
         .library(name: "LimitBarKit", targets: ["LimitBarKit"]),
         // CloudKit transport. Only for the team-signed companion targets (Companion/): never linked into the

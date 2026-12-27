@@ -1,13 +1,17 @@
+#if os(iOS)
 import BackgroundTasks
+#endif
 import Combine
 import Foundation
 import LimitBarCloud
 import LimitBarKit
-import UIKit
+#if canImport(WidgetKit)
 import WidgetKit
+#endif
 
-/// The phone's single source of truth. Pulls envelopes from the user's private CloudKit database, folds them
-/// into the App Group state file that the widgets read, and asks WidgetKit to redraw. Never contacts a provider.
+/// Single source of truth for Roomies companion apps (iPhone, iPhone Duo, iPad, Apple Watch, Vision Pro, Apple TV).
+/// Pulls normalized v1 envelopes from the user's private CloudKit database (or WatchConnectivity mirror on watchOS),
+/// folds them into the App Group state file that widgets read, and asks WidgetKit to redraw. Never contacts a provider.
 @MainActor
 final class CompanionStore: ObservableObject {
     static let shared = CompanionStore()
@@ -23,6 +27,7 @@ final class CompanionStore: ObservableObject {
     @Published var now = Date()
     @Published private(set) var resetPacing = ResetPacing()
     @Published private(set) var quotaHistory = QuotaHistoryStore()
+    @Published var isSceneActive = true
 
     private let files = CompanionConfig.files
     private lazy var cloud = CloudQuotaSync(containerID: CompanionConfig.cloudContainer)
@@ -39,7 +44,9 @@ final class CompanionStore: ObservableObject {
             snapshot = ScreenshotData.snapshot()
             settings.debugTier = .pro
             settings.selection = ProviderSelection()
-            RoomTracking.shared.refresh(snapshot.readings)   // or "Live" has no rings to show
+            #if os(iOS)
+            RoomTracking.shared.refresh(snapshot.readings)
+            #endif
             return
         }
         #endif
@@ -48,29 +55,34 @@ final class CompanionStore: ObservableObject {
         quotaHistory = QuotaHistoryMirror.load()
         recordResetPacing(in: snapshot.readings)
         recordQuotaHistory(in: snapshot.readings)
+        #if os(iOS)
         RoomTracking.shared.refresh(snapshot.readings)
+        #endif
         #if DEBUG
         importDebugEnvelope()
         #endif
         // Once a minute while visible: ages and countdowns move on their own, and a fetch covers a silent push
-        // that iOS throttled or dropped.
+        // that the system throttled or dropped.
         tickTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect().sink { [weak self] t in
-            self?.now = t
-            guard UIApplication.shared.applicationState == .active else { return }
-            Task { @MainActor in await self?.sync(reason: "timer") }
+            guard let self else { return }
+            self.now = t
+            guard self.isSceneActive else { return }
+            Task { @MainActor in await self.sync(reason: "timer") }
         }
     }
 
     #if DEBUG
-    /// Development only: `LB_IMPORT_ENVELOPE=/path/outbox.v1.json` (simulator shares the Mac's file system) ingests
-    /// an envelope exactly as a CloudKit fetch would, to exercise the UI and widgets without iCloud.
+    /// Development only: `LB_IMPORT_ENVELOPE=/path/outbox.v1.json` ingests an envelope exactly as a CloudKit fetch
+    /// would, to exercise the UI and widgets without iCloud.
     private func importDebugEnvelope() {
         guard let path = ProcessInfo.processInfo.environment["LB_IMPORT_ENVELOPE"],
               let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let e = try? QuotaCodec.decode(data) else { return }
         QuotaMerge.ingest(e, receivedAt: Date(), into: &snapshot)
         try? files.saveState(snapshot)
+        #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
     #endif
 
@@ -84,6 +96,26 @@ final class CompanionStore: ObservableObject {
     var tracked: [ProviderID] { ClaudeDuetMerge.tracked(settings.selection.tracked(available: readings, tier: tier)) }
     var trackedReadings: [ProviderReading] { tracked.compactMap { id in readings.first { $0.id == id } } }
     var lockedReadings: [ProviderReading] { readings.filter { !tracked.contains($0.id) } }
+    /// Fixture-safe readings for AmbientIntelligence surfaces (simulator fixtures explicitly tagged `.fixture`).
+    var intelligenceReadings: [ProviderReading] {
+        #if DEBUG
+        if ScreenshotData.isOn {
+            return trackedReadings.map { r in
+                var copy = r
+                copy.origin = .fixture
+                return copy
+            }
+        }
+        #endif
+        return trackedReadings
+    }
+    /// Non-nil when displaying non-real sample or simulator fixture data.
+    var activeNonRealOrigin: DataOrigin? {
+        #if DEBUG
+        if ScreenshotData.isOn { return .fixture }
+        #endif
+        return snapshot.nonRealOrigin
+    }
     /// Something the dashboard should say even in its minimal look: demo data, a silent Mac, an iCloud problem,
     /// clock skew, environment mismatch, or schema/decode issue.
     var needsAttention: Bool {
@@ -110,6 +142,21 @@ final class CompanionStore: ObservableObject {
         )
     }
 
+    /// Demo banked resets displayed only under `-RoomiesScreenshots` so Watch/Vision/TV/iPad/Duo captures stay populated
+    /// without persisting synthetic rows.
+    func fixtureBankedResetsIfEnabled(at referenceDate: Date? = nil) -> [BankedReset] {
+        #if DEBUG
+        if ScreenshotData.isOn {
+            let ref = referenceDate ?? now
+            return [
+                BankedReset(provider: "Codex", count: 1, date: ref.addingTimeInterval(22 * 3600), includesTime: true, timeZone: .current),
+                BankedReset(provider: "Claude", count: 2, date: ref.addingTimeInterval(4 * 86_400), includesTime: false, timeZone: .current),
+            ]
+        }
+        #endif
+        return []
+    }
+
     // MARK: sync
 
     /// Pull changes from CloudKit. Safe to call often: CloudKit returns only what changed since the last token.
@@ -120,6 +167,9 @@ final class CompanionStore: ObservableObject {
         #if DEBUG && targetEnvironment(simulator)
         // Standalone UI tests do not need an iCloud account or CloudKit entitlements.
         if ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest") { return }
+        #endif
+        #if os(watchOS) && canImport(WatchConnectivity)
+        WatchSyncBridge.shared.requestPhoneRefresh()
         #endif
         // A request during a fetch (say, a push for a newer publish) runs once more afterwards.
         guard !syncing else { syncAgain = true; return }
@@ -182,6 +232,40 @@ final class CompanionStore: ObservableObject {
             persist(reloadWidgets: false)
         }
     }
+
+    #if os(watchOS)
+    /// Folds an incoming WatchConnectivity application context pushed by the paired iPhone.
+    /// Real collector envelopes always take priority over sample/fixture payloads via `QuotaMerge`.
+    func applyWatchContext(snapshot incoming: CompanionSnapshot?, settings incomingSettings: CompanionSettings?, bankedResetsData: Data?) {
+        #if DEBUG
+        if ScreenshotData.isOn { return }
+        #endif
+        var changed = false
+        if let incoming {
+            for stored in incoming.envelopes.sorted(by: { $0.envelope.generatedAt < $1.envelope.generatedAt }) {
+                if QuotaMerge.ingest(stored.envelope, receivedAt: stored.receivedAt, into: &snapshot) == .accepted {
+                    changed = true
+                }
+            }
+            if let s = incoming.lastSyncSuccess { snapshot.lastSyncSuccess = s }
+        }
+        if let incomingSettings {
+            settings = incomingSettings
+            try? files.saveSettings(settings)
+            changed = true
+        }
+        if let bankedResetsData {
+            UserDefaults.standard.set(bankedResetsData, forKey: BankedResetUpkeep.storageKey)
+            BankedResetUpkeep.run(snapshot.readings)
+            changed = true
+        }
+        if changed {
+            recordResetPacing(in: snapshot.readings)
+            recordQuotaHistory(in: snapshot.readings)
+            persist(reloadWidgets: true)
+        }
+    }
+    #endif
 
     // MARK: settings
 
@@ -248,20 +332,112 @@ final class CompanionStore: ObservableObject {
 
     private func saveSettings() {
         try? files.saveSettings(settings)
+        #if os(iOS) && canImport(WatchConnectivity)
+        WatchSyncBridge.shared.push(
+            snapshot: snapshot,
+            settings: settings,
+            bankedResetsData: UserDefaults.standard.data(forKey: BankedResetUpkeep.storageKey)
+        )
+        #endif
+        #if canImport(WidgetKit)
         WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 
     private func persist(reloadWidgets: Bool) {
         try? files.saveState(snapshot)
+        #if os(iOS)
         RoomTracking.shared.refresh(readings)
+        #if canImport(WatchConnectivity)
+        WatchSyncBridge.shared.push(
+            snapshot: snapshot,
+            settings: settings,
+            bankedResetsData: UserDefaults.standard.data(forKey: BankedResetUpkeep.storageKey)
+        )
+        #endif
+        #endif
+        #if canImport(WidgetKit)
         if reloadWidgets { WidgetCenter.shared.reloadAllTimelines() }
+        #endif
     }
 
     // MARK: background refresh (best effort; iOS decides when)
 
+    #if os(iOS)
     static func scheduleBackgroundRefresh() {
         let req = BGAppRefreshTaskRequest(identifier: refreshTaskID)
         req.earliestBeginDate = Date().addingTimeInterval(20 * 60)
         try? BGTaskScheduler.shared.submit(req)
     }
+    #endif
+}
+
+/// Keeps the banked list tidy across all companion platforms: passed resets stay under Expired for a week, then are deleted.
+enum BankedResetUpkeep {
+    static let seedKey = "dashboard.bankedResets.seed.20261211"
+    static let storageKey = "dashboard.bankedResets.v1"
+
+    static func all(manual: [BankedReset], readings: [ProviderReading]) -> [BankedReset] {
+        let reported = BankedReset.reported(by: readings.map(\.quota))
+        return BankedReset.unreported(manual, reported: reported) + reported
+    }
+
+    /// Run when the app opens, after each sync and after each edit: drops old entries and hand-typed copies of resets
+    /// the Mac now reports (so one that gets used disappears instead of falling back to the copy), then hands the
+    /// widgets the full list.
+    @MainActor static func run(_ readings: [ProviderReading]) {
+        #if DEBUG
+        if ScreenshotData.isOn { return }          // demo entries must never reach the real list or the widgets
+        #endif
+        let d = UserDefaults.standard
+        let stored = d.data(forKey: storageKey) ?? Data()
+        var data = tidy(stored, now: .now)
+        let manual = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
+        let kept = BankedReset.unreported(manual, reported: BankedReset.reported(by: readings.map(\.quota)))
+        if kept != manual, let trimmed = try? JSONEncoder().encode(kept) { data = trimmed }
+        if data != stored { d.set(data, forKey: storageKey) }
+        let enc = JSONEncoder()
+        enc.outputFormatting = .sortedKeys         // same list, same bytes: the widgets redraw only on a real change
+        if let full = try? enc.encode(all(manual: kept, readings: readings)) {
+            BankedResetMirror.save(full)
+            #if os(iOS) && canImport(WatchConnectivity)
+            WatchSyncBridge.shared.push(
+                snapshot: CompanionStore.shared.snapshot,
+                settings: CompanionStore.shared.settings,
+                bankedResetsData: data
+            )
+            #endif
+        }
+    }
+
+    private static func tidy(_ data: Data, now: Date) -> Data {
+        var list = (try? JSONDecoder().decode([BankedReset].self, from: data)) ?? []
+        let before = list
+        list.removeAll { $0.provider.hasPrefix("Test ") }                       // early test entries
+        list.removeAll { now.timeIntervalSince($0.expiryBoundary) > 7 * 86_400 }
+        #if os(iOS)
+        if !UserDefaults.standard.bool(forKey: seedKey) {
+            UserDefaults.standard.set(true, forKey: seedKey)
+            list = BankedReset.merging(seed(), into: list)
+        }
+        #endif
+        guard list != before else { return data }
+        return (try? JSONEncoder().encode(list)) ?? data
+    }
+
+    #if os(iOS)
+    /// Initial owner banked reset entries recorded Dec 11, 2026.
+    private static func seed() -> [BankedReset] {
+        let ny = TimeZone(identifier: "America/New_York") ?? .current
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = ny
+        func at(_ m: Int, _ d: Int, _ h: Int, _ min: Int) -> Date {
+            cal.date(from: DateComponents(year: 2026, month: m, day: d, hour: h, minute: min)) ?? .now
+        }
+        return [
+            BankedReset(provider: "ChatGPT", date: at(12, 12, 13, 42), includesTime: true, timeZone: ny),
+            BankedReset(provider: "ChatGPT", date: at(12, 26, 0, 46), includesTime: true, timeZone: ny),
+            BankedReset(provider: "Claude", count: 2, date: at(12, 15, 23, 59), includesTime: true, timeZone: ny),
+        ]
+    }
+    #endif
 }

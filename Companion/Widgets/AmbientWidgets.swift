@@ -111,7 +111,7 @@ struct AvailableNowWidget: Widget {
         }
         .configurationDisplayName("Available Now")
         .description("Verified AI capacity you can use right now, separating stale and unavailable telemetry.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge, .accessoryRectangular, .accessoryInline])
     }
 }
 
@@ -139,7 +139,7 @@ struct NextResetWidget: Widget {
         }
         .configurationDisplayName("Next Reset")
         .description("Capacity Clock showing upcoming quota resets, promo credit expiries, and plan renewals.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
 
@@ -169,7 +169,7 @@ struct AIFleetWidget: Widget {
         }
         .configurationDisplayName("AI Fleet")
         .description("Deduplicated multi-provider capacity board and Fleet Health summary.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge, .accessoryRectangular])
     }
 }
 
@@ -197,7 +197,7 @@ struct QuotaGuardianWidget: Widget {
         }
         .configurationDisplayName("Quota Guardian")
         .description("Calibrated burn spikes, exhaustion warnings, and expiring credit alerts.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryRectangular])
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge, .accessoryRectangular])
     }
 }
 
@@ -258,7 +258,7 @@ struct SubscriptionPulseWidget: Widget {
         }
         .configurationDisplayName("Subscription Intelligence")
         .description("Discovered monthly plan spend, estimated API value, underused tools, and renewals.")
-        .supportedFamilies([.systemMedium, .systemLarge])
+        .supportedFamilies([.systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
 

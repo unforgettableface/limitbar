@@ -1,6 +1,8 @@
 import LimitBarKit
 import SwiftUI
+#if canImport(WidgetKit)
 import WidgetKit
+#endif
 
 // Shared by the iPhone app and its widgets: the same colours, ring and freshness wording everywhere.
 
@@ -176,7 +178,7 @@ enum QuotaHistoryMirror {
         guard let data = try? enc.encode(store) else { return }
         guard (try? Data(contentsOf: url)) != data else { return }
         var opts: Data.WritingOptions = [.atomic]
-        #if os(iOS)
+        #if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
         opts.insert(.completeFileProtectionUntilFirstUserAuthentication)
         #endif
         try? data.write(to: url, options: opts)
@@ -248,13 +250,15 @@ enum BankedResetMirror {
     static func save(_ data: Data) {
         guard (try? Data(contentsOf: url)) != data else { return }
         var opts: Data.WritingOptions = [.atomic]
-        #if os(iOS)
+        #if os(iOS) || os(watchOS) || os(tvOS) || os(visionOS)
         opts.insert(.completeFileProtectionUntilFirstUserAuthentication)
         #endif
         try? data.write(to: url, options: opts)
+        #if canImport(WidgetKit)
         WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.resetsWidgetKind)
         WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.nextResetWidgetKind)
         WidgetCenter.shared.reloadTimelines(ofKind: CompanionConfig.quotaGuardianWidgetKind)
+        #endif
     }
 }
 

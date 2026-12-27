@@ -6,6 +6,9 @@ final class CompanionAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // CloudKit's silent push (database subscription) when a Mac publishes. Needs no user permission.
         app.registerForRemoteNotifications()
+        #if canImport(WatchConnectivity)
+        WatchSyncBridge.shared.activate()
+        #endif
         BGTaskScheduler.shared.register(forTaskWithIdentifier: CompanionStore.refreshTaskID, using: nil) { task in
             CompanionStore.scheduleBackgroundRefresh()
             let work = Task { @MainActor in
@@ -43,12 +46,13 @@ struct LimitBarCompanionApp: App {
 
     var body: some Scene {
         WindowGroup {
-            DashboardView()
+            AdaptiveRootView()
                 .environmentObject(store)
                 .task { if !isUnitTesting { await store.sync(reason: "launch") } }
                 .task { if !isUnitTesting { await ProStore.shared.start() } }
         }
         .onChange(of: phase) { _, p in
+            store.isSceneActive = (p == .active)
             guard !isUnitTesting else { return }
             if p == .active {
                 Task { await store.sync(reason: "foreground") }

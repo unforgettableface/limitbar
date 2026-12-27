@@ -205,4 +205,73 @@ extension CompanionTests {
             XCTAssertNil(BankedResetRow.timeLeft(reset, at: expiry))
         }
     }
+
+    func testFormFactorClassificationAcrossCandybarDuoAndPad() {
+        // Candybar iPhones stay strictly on .phoneStandard in portrait and landscape
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 375, height: 812)), .phoneStandard)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 393, height: 852)), .phoneStandard)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 440, height: 956)), .phoneStandard)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 956, height: 440)), .phoneStandard)
+
+        // iPhone Duo folded cover (466×678 pt)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 466, height: 678)), .duoCover)
+
+        // iPhone Duo unfolded book (951×669 pt and rotated)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 951, height: 669)), .duoBook)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .phone, containerSize: CGSize(width: 669, height: 951)), .duoBook)
+
+        // Active physical division crease forces book posture
+        XCTAssertEqual(RoomiesFormFactor.classify(
+            idiom: .phone,
+            containerSize: CGSize(width: 580, height: 700),
+            divisionRect: CGRect(x: 280, y: 0, width: 20, height: 700)
+        ), .duoBook)
+
+        // Partially open hinge routes to desk stand tent HUD
+        XCTAssertEqual(RoomiesFormFactor.classify(
+            idiom: .phone,
+            containerSize: CGSize(width: 951, height: 669),
+            hingeStatus: .partiallyOpen
+        ), .duoTent)
+
+        // iPad full screen -> .padRegular, narrow Slide Over -> .phoneStandard
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .pad, containerSize: CGSize(width: 1024, height: 1366)), .padRegular)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .pad, containerSize: CGSize(width: 1366, height: 1024)), .padRegular)
+        XCTAssertEqual(RoomiesFormFactor.classify(idiom: .pad, containerSize: CGSize(width: 320, height: 852)), .phoneStandard)
+    }
+
+    func testDuoBookLayoutNeverOverlapsDivisionCrease() {
+        let container = CGSize(width: 951, height: 669)
+        let crease = CGRect(x: 460, y: 0, width: 31, height: 669)
+        let layout = DuoBookLayout.splitRects(container: container, divisionRect: crease)
+        XCTAssertTrue(layout.hasPhysicalCrease)
+        XCTAssertFalse(layout.leftLeaf.intersects(crease))
+        XCTAssertFalse(layout.rightLeaf.intersects(crease))
+        XCTAssertEqual(layout.leftLeaf.maxX, crease.minX)
+        XCTAssertEqual(layout.rightLeaf.minX, crease.maxX)
+
+        let synthetic = DuoBookLayout.splitRects(container: container, divisionRect: nil, defaultSpineWidth: 20)
+        XCTAssertFalse(synthetic.hasPhysicalCrease)
+        XCTAssertFalse(synthetic.leftLeaf.intersects(synthetic.spineFrame))
+        XCTAssertFalse(synthetic.rightLeaf.intersects(synthetic.spineFrame))
+        XCTAssertEqual(synthetic.leftLeaf.width, synthetic.rightLeaf.width, accuracy: 0.5)
+    }
+
+    func testRealCollectorEnvelopeIsNeverOverwrittenBySampleOrFixture() {
+        let now = Date()
+        var snap = CompanionSnapshot()
+        let real = QuotaEnvelope(
+            origin: .collector,
+            generatedAt: now,
+            source: SourceDevice(id: "mac-1", name: "MacBook Pro"),
+            providers: [ProviderQuota(id: .claude, name: "Claude", kind: .cli, status: .ok, windows: [], measuredAt: now)]
+        )
+        XCTAssertEqual(QuotaMerge.ingest(real, receivedAt: now, into: &snap), .accepted)
+        XCTAssertTrue(snap.hasRealData)
+
+        let sample = SampleData.envelope(now: now.addingTimeInterval(60))
+        XCTAssertEqual(QuotaMerge.ingest(sample, receivedAt: now.addingTimeInterval(60), into: &snap), .sampleIgnored)
+        XCTAssertTrue(snap.hasRealData)
+        XCTAssertNil(snap.nonRealOrigin)
+    }
 }
