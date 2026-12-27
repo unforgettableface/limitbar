@@ -114,12 +114,20 @@ struct TVWallboardView: View {
                                 .font(.system(size: 18, weight: .bold))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            let conf: TelemetryConfidence = available.recommended != nil ? .verified : (available.staleUnverified.isEmpty ? .unavailable : .stale)
-                            Text(conf.label.uppercased())
-                                .font(.system(size: 15, weight: .bold))
-                                .padding(.horizontal, 12).padding(.vertical, 5)
-                                .background(Capsule().fill(conf.tint.opacity(0.24)))
-                                .foregroundStyle(conf.tint)
+                            if let origin = store.activeNonRealOrigin {
+                                Label(origin == .fixture ? "Test data" : "Sample data", systemImage: "flask")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .padding(.horizontal, 12).padding(.vertical, 5)
+                                    .background(Capsule().fill(Color.purple.opacity(0.35)))
+                                    .foregroundStyle(Color.purple)
+                            } else {
+                                let conf: TelemetryConfidence = available.recommended != nil ? .verified : (available.staleUnverified.isEmpty ? .unavailable : .stale)
+                                Text(conf.label.uppercased())
+                                    .font(.system(size: 15, weight: .bold))
+                                    .padding(.horizontal, 12).padding(.vertical, 5)
+                                    .background(Capsule().fill(conf.tint.opacity(0.24)))
+                                    .foregroundStyle(conf.tint)
+                            }
                         }
                         if let rec = available.recommended, let rem = rec.bindingRemainingPercent {
                             HStack(spacing: 14) {
@@ -253,26 +261,27 @@ struct TVWallboardView: View {
         let f = r.freshness(now: store.now)
         let h = q.headline ?? q.windows.first
         let passed = h?.resetPassed(at: store.now) ?? false
+        let showGeminiGroups = r.id == .gemini && AntigravityWindowDisplay.showsModelGroups(labels: q.windows.map(\.label))
 
-        return VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 14) {
-                QuotaRing(used: h?.usedPercent, freshness: f, resetPassed: passed, lineWidth: 10, showsText: false)
-                    .frame(width: 80, height: 80)
-                    .overlay {
-                        Text(passed ? "—" : (h?.remainingPercent.map { QuotaFormat.percent($0) } ?? "—"))
-                            .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                    }
-                VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                QuotaRing(used: h?.usedPercent, freshness: f, resetPassed: passed, lineWidth: 9, showsText: true)
+                    .frame(width: 74, height: 74)
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
-                        RoomVendorMark(id: r.id, size: 28)
-                        Text(q.name).font(.system(size: 28, weight: .bold)).lineLimit(1)
+                        RoomVendorMark(id: r.id, size: 24)
+                        Text(q.name).font(.system(size: 25, weight: .bold)).lineLimit(1)
                     }
-                    if let plan = q.plan ?? q.product {
-                        Text(plan).font(.system(size: 19)).foregroundStyle(.secondary).lineLimit(1)
+                    let planAndLeft = [
+                        q.plan ?? q.product,
+                        passed ? nil : h?.remainingPercent.map { "\(QuotaFormat.percent($0)) left" },
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    if !planAndLeft.isEmpty {
+                        Text(planAndLeft).font(.system(size: 17)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     if f != .fresh {
                         Text(f.label)
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(f == .stale ? Color.orange : Color.secondary)
                     }
                 }
@@ -280,33 +289,36 @@ struct TVWallboardView: View {
             }
 
             if q.hasReading {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 7) {
                     ForEach(Array(q.windows.prefix(2))) { w in
                         let wp = w.resetPassed(at: store.now)
-                        let hot = !wp && (w.usedPercent ?? 0) >= 90
-                        VStack(alignment: .leading, spacing: 5) {
+                        let hot = !wp && (w.usedPercent ?? 0) >= 85
+                        let title = r.id == .gemini
+                            ? AntigravityWindowDisplay.rowTitle(label: w.label, short: w.shortLabel, showGroups: showGeminiGroups)
+                            : w.label
+                        VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(w.label).font(.system(size: 20, weight: .medium)).lineLimit(1)
+                                Text(title).font(.system(size: 18, weight: .medium)).lineLimit(1)
                                 Spacer()
-                                Text(wp ? "—" : QuotaFormat.percent(w.usedPercent))
-                                    .font(.system(size: 20, weight: .bold).monospacedDigit())
+                                Text(wp ? "—" : "\(QuotaFormat.percent(w.usedPercent)) used")
+                                    .font(.system(size: 17, weight: .bold).monospacedDigit())
                                     .foregroundStyle(hot ? Color.roomHot : Color.primary)
                             }
-                            RoomQuotaTrack(fraction: wp ? 0 : (w.usedPercent ?? 0) / 100.0, providerID: r.id, hot: hot, height: 9, dimmed: f >= .stale)
+                            RoomQuotaTrack(fraction: wp ? 0 : (w.usedPercent ?? 0) / 100.0, providerID: r.id, hot: hot, height: 8, dimmed: f >= .stale)
                             if let reset = QuotaFormat.reset(w, now: store.now) {
-                                Text(reset).font(.system(size: 17)).foregroundStyle(.secondary)
+                                Text(reset).font(.system(size: 15)).foregroundStyle(.secondary)
                             }
                         }
                     }
                 }
             } else {
                 Text(QuotaFormat.status(q))
-                    .font(.system(size: 22))
+                    .font(.system(size: 20))
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(26)
-        .frame(maxWidth: .infinity, minHeight: 245, alignment: .topLeading)
+        .padding(20)
+        .frame(maxWidth: .infinity, minHeight: 208, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.white.opacity(0.08)))
     }
 
@@ -322,8 +334,18 @@ struct TVWallboardView: View {
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 26) {
-                Text("Ambient Intelligence")
-                    .font(.system(size: 44, weight: .bold, design: .rounded))
+                HStack(spacing: 20) {
+                    Text("Ambient Intelligence")
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                    if let origin = store.activeNonRealOrigin {
+                        Label(origin == .fixture ? "Test data" : "Sample data", systemImage: "flask")
+                            .font(.system(size: 20, weight: .bold))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(Color.purple.opacity(0.32)))
+                            .foregroundStyle(.purple)
+                    }
+                }
 
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 28), GridItem(.flexible(), spacing: 28)], spacing: 28) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -361,7 +383,7 @@ struct TVWallboardView: View {
                             VStack(alignment: .leading) {
                                 Text(UsageCost.formatWholeUSD(subs.knownMonthlySpendUSD) + "/mo")
                                     .font(.system(size: 40, weight: .bold, design: .rounded).monospacedDigit())
-                                Text("Discovered plans").font(.system(size: 18)).foregroundStyle(.secondary)
+                                Text("Known plans (excl. est.)").font(.system(size: 18)).foregroundStyle(.secondary)
                             }
                             VStack(alignment: .leading) {
                                 Text(UsageCost.formatWholeUSD(subs.estimatedMonthlyValueUSD) + "/mo")
@@ -423,6 +445,14 @@ struct TVWallboardView: View {
                             Text("estimated")
                                 .font(.system(size: 26))
                                 .foregroundStyle(.secondary)
+                            if let origin = store.activeNonRealOrigin {
+                                Label(origin == .fixture ? "Test data" : "Sample data", systemImage: "flask")
+                                    .font(.system(size: 18, weight: .bold))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(Color.purple.opacity(0.32)))
+                                    .foregroundStyle(.purple)
+                            }
                         }
                         Text(usageRange == .week ? "Last 7 days · all tracked providers" : "Today · all tracked providers")
                             .font(.system(size: 22)).foregroundStyle(.secondary)
@@ -471,22 +501,38 @@ struct TVWallboardView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
-                    Text("Providers & Settings")
-                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                    HStack(spacing: 20) {
+                        Text("Providers & Settings")
+                            .font(.system(size: 44, weight: .bold, design: .rounded))
+                        if let origin = store.activeNonRealOrigin {
+                            Label(origin == .fixture ? "Test data" : "Sample data", systemImage: "flask")
+                                .font(.system(size: 20, weight: .bold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(Color.purple.opacity(0.32)))
+                                .foregroundStyle(.purple)
+                        }
+                    }
 
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24)], spacing: 24) {
                         ForEach(store.readings) { r in
                             let on = store.tracked.contains(r.id)
+                            let stale = r.quota.hasReading && r.freshness(now: store.now) >= .stale
                             Button {
                                 if store.toggleTracked(r.id) == .limitReached { limitAlert = true }
                             } label: {
                                 HStack(spacing: 16) {
                                     RoomVendorMark(id: r.id, size: 30)
-                                    Text(r.quota.name).font(.system(size: 26, weight: .bold))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(r.quota.name).font(.system(size: 26, weight: .bold))
+                                        if stale {
+                                            Text("Stale · recheck").font(.system(size: 16, weight: .semibold)).foregroundStyle(.orange)
+                                        }
+                                    }
                                     Spacer()
-                                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                                    Image(systemName: stale ? "clock.badge.exclamationmark" : (on ? "checkmark.circle.fill" : "circle"))
                                         .font(.system(size: 28))
-                                        .foregroundStyle(on ? Color.green : Color.secondary)
+                                        .foregroundStyle(stale ? Color.orange : (on ? Color.green : Color.secondary))
                                 }
                                 .padding(24)
                             }
@@ -502,11 +548,13 @@ struct TVWallboardView: View {
                                 .font(.system(size: 22, weight: .semibold))
                         }
 
-                        Button {
-                            store.setShowSampleData(!store.settings.showSampleData)
-                        } label: {
-                            Label(store.settings.showSampleData ? "Hide Sample Data" : "Show Sample Data", systemImage: "flask")
-                                .font(.system(size: 22, weight: .semibold))
+                        if store.activeNonRealOrigin != .fixture {
+                            Button {
+                                store.setShowSampleData(!store.settings.showSampleData)
+                            } label: {
+                                Label(store.settings.showSampleData ? "Hide Sample Data" : "Show Sample Data", systemImage: "flask")
+                                    .font(.system(size: 22, weight: .semibold))
+                            }
                         }
 
                         if !pro.isPro && !LocalEntitlements.isInternalTestBuild {

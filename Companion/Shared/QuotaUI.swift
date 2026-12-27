@@ -122,11 +122,23 @@ struct FreshnessBadge: View {
 struct SampleDataBadge: View {
     var origin: DataOrigin
     var body: some View {
+        #if os(visionOS)
+        Label(origin == .fixture ? "Test data" : "Sample data", systemImage: "flask")
+            .font(.caption2.weight(.bold))
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(Color.purple.opacity(0.88)))
+            .foregroundStyle(Color.white)
+        #else
         Label(origin == .fixture ? "Test data" : "Sample data", systemImage: "flask")
             .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Capsule().fill(Color.purple.opacity(0.2)))
             .foregroundStyle(.purple)
+        #endif
     }
 }
 

@@ -105,7 +105,7 @@ struct AmbientPulseView: View {
                     .accessibilityIdentifier("pulse-usage-history")
 
                 if !models.isEmpty {
-                    ModelAvailabilitySurface(items: models, family: .systemMedium, now: now)
+                    ModelAvailabilitySurface(items: models, family: .systemMedium, now: now, origin: store.activeNonRealOrigin)
                         .padding(14)
                         .frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
                         .phoneGlassCard(cornerRadius: 22)

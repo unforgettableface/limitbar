@@ -55,7 +55,14 @@ struct WatchDashboardView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     if let origin = store.activeNonRealOrigin {
-                        SampleDataBadge(origin: origin)
+                        Text(origin == .fixture ? "Test data" : "Sample")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.purple.opacity(0.24)))
+                            .foregroundStyle(.purple)
                     } else {
                         let conf: TelemetryConfidence = report.recommended != nil ? .verified : (report.staleUnverified.isEmpty ? .unavailable : .stale)
                         Text(conf.label)
@@ -114,7 +121,8 @@ struct WatchDashboardView: View {
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.18)))
                 }
             }
-            .padding(.horizontal, 4)
+            .padding(.leading, 4)
+            .padding(.trailing, 10)
         }
         .containerBackground(
             .radialGradient(
@@ -139,7 +147,14 @@ struct WatchDashboardView: View {
                     Text("Providers").font(.caption.weight(.bold)).foregroundStyle(.secondary)
                     Spacer()
                     if let origin = store.activeNonRealOrigin {
-                        SampleDataBadge(origin: origin)
+                        Text(origin == .fixture ? "Test data" : "Sample")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.purple.opacity(0.24)))
+                            .foregroundStyle(.purple)
                     }
                 }
                 if store.trackedReadings.isEmpty {
@@ -163,7 +178,8 @@ struct WatchDashboardView: View {
                         .padding(.top, 2)
                 }
             }
-            .padding(.horizontal, 2)
+            .padding(.leading, 2)
+            .padding(.trailing, 10)
         }
         .containerBackground(Color.black, for: .navigation)
     }
@@ -176,23 +192,27 @@ struct WatchDashboardView: View {
         let hot = !passed && (h?.usedPercent ?? 0) >= 90
 
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                RoomVendorMark(id: r.id, size: 16)
+            HStack(spacing: 5) {
+                RoomVendorMark(id: r.id, size: 15)
                 Text(q.name)
                     .font(.caption.weight(.bold))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Spacer(minLength: 2)
                 if q.hasReading {
-                    Text(passed ? "—" : (h?.remainingPercent.map { "\(QuotaFormat.percent($0))" } ?? "—"))
-                        .font(.caption.monospacedDigit().weight(.bold))
+                    Text(passed ? "—" : (h?.remainingPercent.map { "\(QuotaFormat.percent($0)) left" } ?? "—"))
+                        .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(f >= .stale ? Color.orange : (hot ? Color.roomHot : Color.primary))
                 } else {
                     Text("—").font(.caption2).foregroundStyle(.secondary)
                 }
             }
             if q.hasReading {
+                let remainingFraction = passed ? 0 : (h?.remainingPercent ?? 0) / 100.0
                 RoomQuotaTrack(
-                    fraction: passed ? 0 : (h?.usedPercent ?? 0) / 100.0,
+                    fraction: remainingFraction,
                     providerID: r.id,
                     hot: hot,
                     height: 5,
@@ -248,7 +268,7 @@ struct WatchDashboardView: View {
                                     .font(.caption.weight(.semibold))
                                     .lineLimit(1)
                                 if let left = reset.countdown(at: store.now) {
-                                    Text("Banked · \(left)")
+                                    Text("Expires in \(left)")
                                         .font(.system(size: 10).monospacedDigit())
                                         .foregroundStyle(reset.readiness(at: store.now) == .useNow ? Color.roomHot : Color.secondary)
                                 }
@@ -299,7 +319,17 @@ struct WatchDashboardView: View {
                 }
                 .disabled(store.syncing)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let origin = store.activeNonRealOrigin {
+                        Text(origin == .fixture ? "Test data" : "Sample data")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.purple.opacity(0.24)))
+                            .foregroundStyle(.purple)
+                    }
                     Text(receipt.headline).font(.caption.weight(.semibold))
                     if let last = store.snapshot.latestGeneratedAt {
                         Text("Mac \(QuotaFormat.age(last, now: store.now))")
@@ -311,10 +341,16 @@ struct WatchDashboardView: View {
             }
 
             Section {
-                Toggle("Sample data", isOn: Binding(
-                    get: { store.settings.showSampleData },
-                    set: { store.setShowSampleData($0) }
-                ))
+                if store.activeNonRealOrigin == .fixture {
+                    Label("Fixture active (Test data)", systemImage: "flask")
+                        .font(.caption2)
+                        .foregroundStyle(.purple)
+                } else {
+                    Toggle("Sample data", isOn: Binding(
+                        get: { store.settings.showSampleData },
+                        set: { store.setShowSampleData($0) }
+                    ))
+                }
             }
 
             Section("Roomies Pro") {

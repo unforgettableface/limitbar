@@ -2,32 +2,34 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 26, 2026)
+## State (December 27, 2026)
 
-- **Branch & version:** `main` reconciliation build **V30 (30)**, merging `agy/roomies-ambient-20261226` (provider expansion + Ambient Intelligence/WidgetKit) and `dot/roomies-pro-access-20261226` (internal owner-test entitlement separation from StoreKit sandbox). Full ambient live-vs-fixture receipt in `docs/ambient-release-receipt-20261226.md`.
-- **Provider expansion (Mac + LimitBarKit, v1 backward-compatible):**
-  - Added **GitHub Copilot** (`copilot`, sandboxed `gh api /copilot_internal/user` via `Resources/cli.sb` — live-verified on Mac), **Kiro** (`kiro`, sandboxed `kiro-cli chat --no-interactive "/usage"` — fixture-verified; `kiro-cli` not installed locally so live probe reports `.missing`), and **Cursor** (`cursor`, isolated first-party `WKWebsiteDataStore` on `https://cursor.com/api/usage-summary` — fixture-verified; requires user sign-in under Providers for live check).
-  - Preserved all 8 existing providers (`claude`, `gemini`, `codex`, `grok`, `muse`, `devin`, `geminiApp`, `duet`) and existing CloudKit v1 contract (`subscriptionRenewalAt` and `promoExpiresAt` added as optional v1 fields).
-- **Ambient Intelligence & Apple Widgets (`LimitBarKit` + `LimitBarWidgets` + `Pulse` tab):**
-  - Core widgets: **Available Now**, **Next Reset** (with 3-zone Capacity Clock), **AI Fleet** (with Fleet Health), **Provider Glance** (preserved `LimitBarProviderWidget` kind).
-  - Secondary & creative widgets: **Quota Guardian**, **Usage Forecast**, **Subscription Intelligence**, **Usage History**, **Custom Stack** (`AppIntentConfiguration`), **Expiring Soon** (upgraded `LimitBarResetsWidget` kind), **Model Availability**, plus preserved **RoomLiveActivity**.
-  - Enforced hard invariants: unknown capacity never zero/unlimited/available; shared pools deduplicated; quota resets vs promo expiries vs renewals distinguished; stale telemetry never implied available or folded into live totals; failed providers isolated; simulator fixtures labeled `Test data` and never represented as live verification.
-  - Preserved independent StoreKit non-renewing Founder's Pass SKU (`roomies.pro.founders.1yr`) alongside `roomies.pro.monthly` with zero shared unlock flags or billing backend changes.
-- **Internal owner-test entitlement separation:**
-  - Local owner-test builds explicitly compiled with `ROOMIES_INTERNAL_TEST` unlock unlimited provider selection independently of short-lived StoreKit sandbox transactions; Settings identifies Developer testing.
-  - Normal App Store builds omit `ROOMIES_INTERNAL_TEST`; standard StoreKit purchase, restoration, grant, expiry, and refund paths remain unchanged.
-- **Verification passed in this reconciliation (V30):**
+- **Branch & version:** `main` build **V31 (31)** — multiplatform companion suite (`LimitBarWatch` + `LimitBarWatchWidgets`, universal iOS/iPadOS `LimitBarCompanion` with `PadWorkspaceView` & `DuoWorkspaceView`, `LimitBarVision`, `LimitBarTV`, and `LimitBarSync`). All platforms read normalized v1 `QuotaEnvelope` via `CloudQuotaSync`, App Group files, or `WatchSyncBridge` (`WCSession`); companion apps never contact AI providers directly or use browser cookies, tokens, or private APIs.
+- **New & expanded companion apps:**
+  - **Apple Watch** (`Companion/Watch/`, `Companion/WatchWidgets/`): 4-page wrist companion (`Available Now`, `Providers`, `Resets & Deadlines`, `Settings`) + 4 watchOS widget complications (`WatchAvailableNow`, `WatchNextReset`, `WatchProviderGlance`, `WatchExpiringSoon`).
+  - **iPad** (`Companion/iOS/PadWorkspaceView.swift`, `Companion/Widgets/AmbientWidgets.swift`): `NavigationSplitView` workspace (`Limits`, `Pulse`, `Usage`, `Providers`), pinned `RoomiesProviderInspector` with direct action buttons, Cmd+R / Cmd+, keyboard shortcuts, and `.systemExtraLarge` widgets.
+  - **iPhone Duo** (`Companion/iOS/DeviceFormFactor.swift`, `DuoPostureMonitor.swift`, `DuoWorkspaceView.swift`): `Cover` (`466×678 pt`), crease-safe 2-leaf `Book` (`951×669 pt`), and tabletop `Tent` desk-stand HUD with live iOS 27.1+ `UIHingeInteraction` + `UIView.reservedRegions(kind: .division)` probe and pure `DuoBookLayout` crease-avoidance tests.
+  - **Apple Vision Pro** (`Companion/Vision/`): spatial Command Deck (`Fleet`, `Pulse`, `Usage`, `Providers`), pin-beside-Mac compact glass HUD (`ambient-hud`, 6 providers + reset times), and RealityKit 3D volumetric quota orb (`capacity-volume`, beaded rings = `% remaining` with unobstructed floating callouts).
+  - **Apple TV 4K** (`Companion/TV/`): 10-foot Siri Remote wallboard (`Wallboard`, `Pulse`, `Usage`, `Providers`), detail modal, and layered Top Shelf assets.
+  - **Shared foundation** (`Companion/Shared/`): `Marks.xcassets`, `BrandMarks.swift`, `CompanionStore.swift`, `ProStore.swift`, `AcknowledgementsView.swift`, `WatchSyncBridge.swift`. `LimitBarKit` now targets macOS 14+, iOS 17+, watchOS 10+, tvOS 17+, and visionOS 1+.
+- **Second-round visual & data-honesty fixes (verified across 20 simulator screenshots):**
+  - Replaced misleading green `VERIFIED` / `Live` badges with explicit `Test data` / `Best sample headroom` on offline fixture data across iPad, Duo, Apple TV, and Vision Pro.
+  - Aligned `UsageTabView` with `AmbientIntelligence.usageHistory` (excludes stale readings from live totals, scales monthly windows by `7 / 30.4375`, labels Cursor monthly pools `mo`) — both iPad Usage totals agree at `$208`.
+  - Updated `FleetHealthReport.headlineSummary` to surface stale pools (`6 ready · 1 low · 1 stale`), clarified `Known plans (excl. est.)` in `SubscriptionPulse`, and noted `+4 more included in total` in `UsageHistory`.
+  - Fixed Watch `"Antigravity"` truncation, scrollbar clearance, and `"Expires in ..."` banked labels; fixed duplicate `"Gemini Models"` labels on TV/AVP; boosted Vision Pro spatial glass badge/text contrast and 3D orb callout bounds; ordered recommended provider first on Duo Tent Stand.
+- **Verification passed (V31):**
   - Mac SwiftPM (`swift test`): **104/104** tests across 18 suites passed.
   - Mac app build (`scripts/build-app.sh`) + shell suites: `states.sh` (8/8), `sandbox.sh` (`cli.sb`, 8/8), `usage.sh` (40/40), `companion.sh` (13/13) all passed.
-  - iOS simulator (`LimitBarCompanionTests`): **20/20 passed, 0 failures** (`CompanionTests` 7/7 including `testInternalTierIsIndependentOfStoreEntitlement`, `LiveActivityFreshnessTests` 10/10, `ProStoreTests` 3/3 purchase/restore/refund).
-  - Signed iOS Release owner-test build (`ROOMIES_INTERNAL_TEST`, `30 (30)` on app and widget extension): `codesign --verify --deep --strict` passed with Production CloudKit entitlements.
-- **Mac collector continuation (December 27):** Rebuilt and installed the menu-bar app from exact V30 source `05500794710113d373aa62e1aef6f84affa59280` (strict signature verified, bundle version remains `1.1.0`); preserved the prior signed app and compatibility symlink. Confirmed the replacement stays running, emits a v1 collector envelope with Copilot and Kiro identities, and the unchanged signed V25 MacSync published the updated envelope successfully. Live Copilot read passed; Kiro CLI remains missing. The iPhone owner test readback is V30 (30). A synthetic roundtrip using the exact V25 and V30 codecs then proved V25 drops the two new optional dates and V30 preserves them. Built and safely installed signed MacSync V30 (30) from the same V30 source, retaining identical signed entitlements and existing Production cloud container, LaunchAgent, data and rollback bundle. Its isolated diagnostic accepted all three synthetic provider identities, and the replacement subsequently published the real collector envelope with the new provider identities. No synthetic records were published. Optional-date live phone readback remains pending.
+  - All 5 Xcode schemes built green: `LimitBarCompanion` (iOS/iPadOS universal), `LimitBarWatch`, `LimitBarVision` (`deploymentTarget: 26.0`), `LimitBarTV`, and `LimitBarSync`.
+  - iOS/iPadOS/Duo unit & logic suite (`LimitBarCompanionTests`, ad-hoc simulator signing): **23/23 passed, 0 failures** (`CompanionTests` 10/10 including form-factor classification, Duo crease-avoidance, and real-collector overwrite protection; `LiveActivityFreshnessTests` 10/10; `ProStoreTests` 3/3).
+  - Baseline iPhone UI tests: **2/2 passed** (`AmbientWidgetsUITests`, `DashboardUITests`).
+  - Independent fresh subagent critique completed across all 20 screenshots; round-2 fixes re-captured and visually verified.
 - **Untested / remaining gaps:**
-  - Live `kiro-cli` account read (CLI not installed locally).
-  - Live `cursor.com` WebKit session read (requires interactive sign-in under Providers).
-  - StoreKit sandbox purchase/restore/refund live verification and genuine App Store billing remain separate manual checks.
-  - Production CloudKit background push receipt and real Home Screen / Lock Screen WidgetKit rendering on hardware require manual observation.
-  - `scripts/leakcheck.sh` still fails on historical commits (pre-existing).
+  - All simulator screenshots used offline `-RoomiesScreenshots` fixture data (`Test data`), not live provider web-page comparisons.
+  - Host `iOS 27.2` simulator runtime lists `iPhone19,4` as unsupported; native dual-display `iPhone Duo` simulator boot requires `iOS 27.3`. Duo postures were verified via exact-point-frame hardware-spec geometry and unit tests.
+  - Physical test devices were offline during this session, and new bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) require Apple Developer portal provisioning before signed hardware install.
+  - Live `kiro-cli` read (CLI not installed locally), live `cursor.com` WebKit read (interactive sign-in required), and production CloudKit / StoreKit live hardware checks remain pending.
+  - `scripts/leakcheck.sh` still fails on historical commits (pre-existing); `origin/main..HEAD` checked clean.
 
 ## Decisions
 
@@ -41,8 +43,9 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Next
 
-1. Verify real provider data and widget rendering on the V30 owner test iPhone. The signed V30 Mac collector and MacSync replacements, synthetic date-preservation check, and genuine CloudKit publish are complete. Verify optional renewal/promotion dates on hardware when a real provider supplies them.
-2. Sign in to Cursor under Providers (or install `kiro-cli`) if live verification of those two providers is desired.
-3. Normal App Store builds must omit `ROOMIES_INTERNAL_TEST`; run StoreKit sandbox purchase/restore/refund checks separately before any public release.
+1. Provision the new multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) in Apple Developer portal, connect paired test devices, and install/read back signed V31 builds (including WatchConnectivity and CloudKit sync checks).
+2. Install the `iOS 27.3` simulator runtime when available to verify native dual-display `iPhone Duo` Cover/Book/Tent transitions and live `UIHingeInteraction` events.
+3. Verify real provider data and optional renewal/promotion dates on hardware; sign in to Cursor under Providers (or install `kiro-cli`) if live verification of those providers is desired.
+4. Normal App Store builds must omit `ROOMIES_INTERNAL_TEST`; run StoreKit sandbox purchase/restore/refund checks separately before any public release.
 
 **Build tip:** build outside folders that iCloud syncs and keep DerivedData on external storage (`/Volumes/Seagate/...`) while internal disk free space is tight.

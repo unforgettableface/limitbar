@@ -36,8 +36,8 @@ struct RoomiesVisionApp: App {
         }
         .windowStyle(.plain)
         .defaultSize(
-            width: initialScene == "hud" ? 410 : (initialScene == "volume" ? 560 : 1160),
-            height: initialScene == "hud" ? 540 : (initialScene == "volume" ? 540 : 760)
+            width: initialScene == "hud" ? 420 : (initialScene == "volume" ? 780 : 1160),
+            height: initialScene == "hud" ? 490 : (initialScene == "volume" ? 640 : 760)
         )
         .onChange(of: phase) { _, p in
             store.isSceneActive = (p == .active)
@@ -63,6 +63,6 @@ struct RoomiesVisionApp: App {
                 .environmentObject(store)
         }
         .windowStyle(.volumetric)
-        .defaultSize(width: 0.46, height: 0.46, depth: 0.46, in: .meters)
+        .defaultSize(width: 0.58, height: 0.52, depth: 0.52, in: .meters)
     }
 }

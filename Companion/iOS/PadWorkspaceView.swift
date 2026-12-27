@@ -36,7 +36,11 @@ struct RoomiesProviderInspector: View {
                                 }
                             }
                             Spacer()
-                            FreshnessBadge(freshness: f, measuredAt: q.measuredAt, now: store.now)
+                            if let origin = store.activeNonRealOrigin ?? (r.origin != .collector ? r.origin : nil) {
+                                SampleDataBadge(origin: origin)
+                            } else {
+                                FreshnessBadge(freshness: f, measuredAt: q.measuredAt, now: store.now)
+                            }
                         }
 
                         if let h = q.headline {
@@ -50,10 +54,6 @@ struct RoomiesProviderInspector: View {
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.secondary)
                                 .padding(.vertical, 14)
-                        }
-
-                        if let origin = store.activeNonRealOrigin ?? (r.origin != .collector ? r.origin : nil) {
-                            SampleDataBadge(origin: origin)
                         }
 
                         // Direct action buttons (no hidden swipe required on iPad / Duo Book)
@@ -350,10 +350,14 @@ struct PadWorkspaceView: View {
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        WidgetConfidenceChip(
-                            confidence: available.recommended != nil ? .verified : (available.staleUnverified.isEmpty ? .unavailable : .stale),
-                            compact: true
-                        )
+                        if let origin = store.activeNonRealOrigin {
+                            SampleDataBadge(origin: origin)
+                        } else {
+                            WidgetConfidenceChip(
+                                confidence: available.recommended != nil ? .verified : (available.staleUnverified.isEmpty ? .unavailable : .stale),
+                                compact: true
+                            )
+                        }
                     }
                     if let rec = available.recommended, let rem = rec.bindingRemainingPercent {
                         HStack(spacing: 8) {
@@ -646,7 +650,7 @@ struct PadWorkspaceView: View {
                         .phoneGlassCard(cornerRadius: 22)
 
                     if !models.isEmpty {
-                        ModelAvailabilitySurface(items: models, family: .systemLarge, now: store.now)
+                        ModelAvailabilitySurface(items: models, family: .systemLarge, now: store.now, origin: store.activeNonRealOrigin)
                             .padding(16)
                             .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
                             .phoneGlassCard(cornerRadius: 22)
@@ -661,12 +665,20 @@ struct PadWorkspaceView: View {
     private var padUsageView: some View {
         let macSilent = store.macIsSilent && store.snapshot.hasRealData
         let subs = AmbientIntelligence.subscriptionIntelligence(readings: store.intelligenceReadings, banked: allResets, now: store.now, macSilent: macSilent)
+        let history = AmbientIntelligence.usageHistory(readings: store.intelligenceReadings, now: store.now, macSilent: macSilent)
+        let alerts = AmbientIntelligence.quotaGuardian(readings: store.intelligenceReadings, banked: allResets, history: store.quotaHistory, now: store.now, macSilent: macSilent)
         return HStack(alignment: .top, spacing: 16) {
             UsageTabView()
                 .frame(maxWidth: .infinity)
             ScrollView {
                 VStack(spacing: 14) {
                     SubscriptionPulseSurface(report: subs, family: .systemLarge, now: store.now)
+                        .padding(16)
+                        .phoneGlassCard(cornerRadius: 22)
+                    UsageHistorySurface(report: history, family: .systemMedium)
+                        .padding(16)
+                        .phoneGlassCard(cornerRadius: 22)
+                    QuotaGuardianSurface(alerts: alerts, family: .systemMedium)
                         .padding(16)
                         .phoneGlassCard(cornerRadius: 22)
                 }
@@ -692,11 +704,16 @@ struct PadWorkspaceView: View {
                     ForEach(Array(store.readings.enumerated()), id: \.element.id) { idx, r in
                         if idx > 0 { Divider().opacity(0.4).padding(.leading, 48) }
                         let on = store.tracked.contains(r.id)
+                        let stale = r.quota.hasReading && r.freshness(now: store.now) >= .stale
                         HStack(spacing: 12) {
                             RoomVendorMark(id: r.id, size: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(r.quota.name).font(.subheadline.weight(.semibold))
-                                if r.quota.status != .ok {
+                                if stale {
+                                    Text("Stale · last known \(r.quota.measuredAt.map { QuotaFormat.age($0, now: store.now) } ?? "")")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.orange)
+                                } else if r.quota.status != .ok {
                                     Text(QuotaFormat.status(r.quota)).font(.caption2).foregroundStyle(.secondary)
                                 }
                             }

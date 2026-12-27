@@ -258,9 +258,16 @@ public struct FleetHealthReport: Equatable, Sendable {
 
     public var headlineSummary: String {
         if readyCount > 0 {
-            return "\(readyCount) ready" + (lowCount > 0 ? " · \(lowCount) low" : "")
+            var parts = ["\(readyCount) ready"]
+            if lowCount > 0 { parts.append("\(lowCount) low") }
+            if staleCount > 0 { parts.append("\(staleCount) stale") }
+            return parts.joined(separator: " · ")
         }
-        if lowCount > 0 { return "\(lowCount) low capacity" }
+        if lowCount > 0 {
+            var parts = ["\(lowCount) low capacity"]
+            if staleCount > 0 { parts.append("\(staleCount) stale") }
+            return parts.joined(separator: " · ")
+        }
         if staleCount > 0 { return "\(staleCount) stale · recheck" }
         if exhaustedCount > 0 { return "All verified pools full" }
         return "No verified capacity"

@@ -24,38 +24,50 @@ struct UsageTabView: View {
         readings.filter { $0.quota.kind == .web }
     }
 
-    private func cliEstimate(for r: ProviderReading) -> (usd: Double, tokens: Int?, calls: Int?, planLine: String) {
+    private func isStaleOrUnavailable(_ r: ProviderReading) -> Bool {
+        !r.quota.hasReading || r.freshness(now: store.now) >= .stale
+    }
+
+    private func quotaWeeklyEstimate(for r: ProviderReading) -> (usd: Double, monthly: Double, inferred: Bool, isFreeQuota: Bool, inferredTierName: String?)? {
+        guard !isStaleOrUnavailable(r) else { return nil }
+        let q = r.quota
+        let hasDaily = q.windows.contains(where: { $0.period == .day })
+        if let weekWin = q.windows.first(where: { $0.period == .week }), !weekWin.resetPassed(at: store.now), let pct = weekWin.usedPercent {
+            return UsageCost.quotaWeeklyShareUSD(
+                vendorRaw: r.id.rawValue,
+                plan: q.plan ?? "",
+                weeklyUsedPercent: pct,
+                hasDailyWindow: hasDaily
+            )
+        }
+        if let monthWin = q.windows.first(where: { $0.period == .month }), !monthWin.resetPassed(at: store.now), let pct = monthWin.usedPercent,
+           let val = UsageCost.planValuation(vendorRaw: r.id.rawValue, plan: q.plan ?? "", hasDailyWindow: hasDaily) {
+            let scaled = (val.monthly * min(max(pct, 0), 100) / 100.0) * (7.0 / 30.4375)
+            return (scaled, val.monthly, val.inferred, val.isFreeQuota, val.inferredTierName)
+        }
+        return nil
+    }
+
+    private func cliEstimate(for r: ProviderReading) -> (usd: Double, tokens: Int?, calls: Int?, planLine: String, isStale: Bool) {
         let q = r.quota
         let planText = q.plan ?? q.product ?? ""
+        if isStaleOrUnavailable(r) {
+            return (0, nil, nil, planText, true)
+        }
         if let synced = SyncedUsageSummary.from(balances: q.balances) {
             let tokens = range == .week ? synced.weekTokens : synced.todayTokens
             let calls = range == .week ? synced.weekCalls : synced.todayCalls
             let usd = range == .week ? synced.weekUSD : synced.todayUSD
-            return (usd, tokens, calls, planText)
+            return (usd, tokens, calls, planText, false)
         }
-        // Fallback when Mac has not published a token usage balance yet: estimate from weekly quota share
-        let weekWin = q.windows.first(where: { $0.period == .week }) ?? q.headline
-        let hasDaily = q.windows.contains(where: { $0.period == .day })
-        let share = UsageCost.quotaWeeklyShareUSD(
-            vendorRaw: r.id.rawValue,
-            plan: q.plan ?? "",
-            weeklyUsedPercent: weekWin?.usedPercent,
-            hasDailyWindow: hasDaily
-        )
+        // Fallback aligned with AmbientIntelligence.usageHistory: scale monthly pools by 7/30.4375
+        let share = quotaWeeklyEstimate(for: r)
         let usd = (share?.usd ?? 0) * (range == .week ? 1.0 : 1.0 / 7.0)
-        return (usd, nil, nil, planText)
+        return (usd, nil, nil, planText, false)
     }
 
     private func webShare(for r: ProviderReading) -> (usd: Double, monthly: Double, inferred: Bool, isFreeQuota: Bool, inferredTierName: String?)? {
-        let q = r.quota
-        let weekWin = q.windows.first(where: { $0.period == .week }) ?? q.headline
-        let hasDaily = q.windows.contains(where: { $0.period == .day })
-        return UsageCost.quotaWeeklyShareUSD(
-            vendorRaw: r.id.rawValue,
-            plan: q.plan ?? "",
-            weeklyUsedPercent: weekWin?.usedPercent,
-            hasDailyWindow: hasDaily
-        )
+        quotaWeeklyEstimate(for: r)
     }
 
     private var totalValueUSD: Double {
@@ -259,15 +271,19 @@ struct UsageTabView: View {
         }
         let winSummary = q.windows.prefix(2).compactMap { w -> String? in
             guard !w.resetPassed(at: store.now), let u = w.usedPercent else { return nil }
-            let tag = w.period == .fiveHour ? "5h" : w.period == .day ? "day" : "wk"
+            let tag = w.period == .fiveHour ? "5h" : w.period == .day ? "day" : (w.period == .month ? "mo" : "wk")
             return "\(QuotaFormat.percent(u)) \(tag)"
         }.joined(separator: " · ")
         if !winSummary.isEmpty { summaryParts.append(winSummary) }
         if let b = nonDollarBalance { summaryParts.append(b.value) }
 
+        let stale = isStaleOrUnavailable(r)
         let primaryCost: String
         let secondaryCost: String?
-        if let share {
+        if stale {
+            primaryCost = "—"
+            secondaryCost = r.quota.hasReading ? r.freshness(now: store.now).label : QuotaFormat.status(q)
+        } else if let share {
             primaryCost = UsageCost.formatWholeUSD(scaledUSD)
             if let dollarBalance {
                 secondaryCost = "estimated · \(dollarBalance.value)"
@@ -299,11 +315,12 @@ struct UsageTabView: View {
             VStack(alignment: .trailing, spacing: 1) {
                 Text(primaryCost)
                     .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(stale ? Color.orange : Color.primary)
                     .lineLimit(1)
                 if let sub = secondaryCost {
                     Text(sub)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(stale ? Color.orange : Color.secondary)
                         .lineLimit(1)
                 }
             }

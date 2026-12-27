@@ -173,7 +173,7 @@ struct VisionCommandDeckView: View {
                                             Text("\(reset.provider) \(reset.count == 1 ? "reset" : "×\(reset.count)")")
                                                 .font(.subheadline.weight(.semibold))
                                             if let left = reset.countdown(at: store.now) {
-                                                Text(left)
+                                                Text("Expires \(left)")
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(.secondary)
                                             }
@@ -203,6 +203,7 @@ struct VisionCommandDeckView: View {
     private func visionProviderCard(_ r: ProviderReading, selected: Bool) -> some View {
         let q = r.quota
         let f = r.freshness(now: store.now)
+        let showGeminiGroups = r.id == .gemini && AntigravityWindowDisplay.showsModelGroups(labels: q.windows.map(\.label))
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 RoomVendorMark(id: r.id, size: 22)
@@ -217,19 +218,24 @@ struct VisionCommandDeckView: View {
             if q.hasReading {
                 ForEach(Array(q.windows.prefix(2))) { w in
                     let passed = w.resetPassed(at: store.now)
-                    let hot = !passed && (w.usedPercent ?? 0) >= 90
+                    let hot = !passed && (w.usedPercent ?? 0) >= 85
+                    let title = r.id == .gemini
+                        ? AntigravityWindowDisplay.rowTitle(label: w.label, short: w.shortLabel, showGroups: showGeminiGroups)
+                        : w.label
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text(w.label).font(.subheadline.weight(.medium)).lineLimit(1)
+                            Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
                             if let reset = QuotaFormat.reset(w, now: store.now) {
                                 Text("· \(reset)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
-                            Text(passed ? "—" : QuotaFormat.percent(w.usedPercent))
+                            Text(passed ? "—" : (w.remainingPercent.map { "\(QuotaFormat.percent($0)) left" } ?? "—"))
                                 .font(.subheadline.monospacedDigit().weight(.bold))
-                                .foregroundStyle(hot ? Color.roomHot : Color.primary)
+                                .foregroundStyle(f >= .stale ? Color.orange : (hot ? Color(red: 1.0, green: 0.45, blue: 0.40) : Color.primary))
+                                .lineLimit(1)
+                                .fixedSize()
                         }
-                        RoomQuotaTrack(fraction: passed ? 0 : (w.usedPercent ?? 0) / 100.0, providerID: r.id, hot: hot, height: 6, dimmed: f >= .stale)
+                        RoomQuotaTrack(fraction: passed ? 0 : (w.remainingPercent ?? 0) / 100.0, providerID: r.id, hot: hot, height: 6, dimmed: f >= .stale)
                     }
                 }
             } else {
@@ -264,7 +270,11 @@ struct VisionCommandDeckView: View {
                         }
                     }
                     Spacer()
-                    FreshnessBadge(freshness: f, measuredAt: q.measuredAt, now: store.now)
+                    if let origin = store.activeNonRealOrigin {
+                        SampleDataBadge(origin: origin)
+                    } else {
+                        FreshnessBadge(freshness: f, measuredAt: q.measuredAt, now: store.now)
+                    }
                 }
 
                 if let h = q.headline {
@@ -358,7 +368,7 @@ struct VisionCommandDeckView: View {
                     UsageHistorySurface(report: history, family: .systemMedium)
                         .padding(18).frame(maxWidth: .infinity, minHeight: 176, alignment: .topLeading).glassBackgroundEffect()
                     if !models.isEmpty {
-                        ModelAvailabilitySurface(items: models, family: .systemMedium, now: store.now)
+                        ModelAvailabilitySurface(items: models, family: .systemMedium, now: store.now, origin: store.activeNonRealOrigin)
                             .padding(18).frame(maxWidth: .infinity, minHeight: 176, alignment: .topLeading).glassBackgroundEffect()
                     }
                 }
@@ -545,21 +555,34 @@ struct VisionCompactHUDView: View {
                 .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.green.opacity(0.14)))
             }
 
-            ForEach(store.trackedReadings.prefix(4)) { r in
+            ForEach(store.trackedReadings.prefix(6)) { r in
                 let h = r.quota.headline ?? r.quota.windows.first
                 let f = r.freshness(now: store.now)
                 let passed = h?.resetPassed(at: store.now) ?? false
+                let hot = !passed && (h?.usedPercent ?? 0) >= 85
                 HStack(spacing: 10) {
                     RoomVendorMark(id: r.id, size: 20)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(r.quota.name).font(.subheadline.weight(.semibold))
-                            Spacer()
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(r.quota.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            if f >= .stale {
+                                Text(f.label)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            } else if let h, let reset = QuotaFormat.reset(h, now: store.now) {
+                                Text(reset)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
                             Text(passed ? "—" : (h?.remainingPercent.map { "\(QuotaFormat.percent($0)) left" } ?? "—"))
                                 .font(.caption.monospacedDigit().bold())
-                                .foregroundStyle(f >= .stale ? Color.orange : Color.primary)
+                                .foregroundStyle(f >= .stale ? Color.orange : (hot ? Color(red: 1.0, green: 0.45, blue: 0.40) : Color.primary))
+                                .lineLimit(1)
+                                .fixedSize()
                         }
-                        RoomQuotaTrack(fraction: passed ? 0 : (h?.usedPercent ?? 0) / 100.0, providerID: r.id, hot: !passed && (h?.usedPercent ?? 0) >= 90, height: 5, dimmed: f >= .stale)
+                        RoomQuotaTrack(fraction: passed ? 0 : (h?.remainingPercent ?? 0) / 100.0, providerID: r.id, hot: hot, height: 5, dimmed: f >= .stale)
                     }
                 }
             }
@@ -601,9 +624,9 @@ struct VisionQuotaVolumeView: View {
                 core.position = [0, 0.01, 0]
                 content.add(core)
 
-                // Concentric 3D beaded quota rings for up to 4 tracked providers
-                let radii: [Float] = [0.085, 0.115, 0.145, 0.175]
-                let tilts: [Float] = [0.18, -0.22, 0.32, -0.14]
+                // Concentric 3D beaded quota rings showing REMAINING capacity for up to 4 tracked providers
+                let radii: [Float] = [0.088, 0.118, 0.148, 0.178]
+                let tilts: [Float] = [0.18, -0.22, 0.30, -0.14]
                 let palette: [PlatformColor] = [
                     PlatformColor(red: 0.85, green: 0.47, blue: 0.34, alpha: 1.0),
                     PlatformColor(red: 0.27, green: 0.66, blue: 0.51, alpha: 1.0),
@@ -611,15 +634,15 @@ struct VisionQuotaVolumeView: View {
                     PlatformColor(red: 0.49, green: 0.23, blue: 0.93, alpha: 1.0),
                 ]
 
-                let dotMesh = MeshResource.generateSphere(radius: 0.0045)
-                let trackMat = UnlitMaterial(color: .white.withAlphaComponent(0.18))
+                let dotMesh = MeshResource.generateSphere(radius: 0.0042)
+                let trackMat = UnlitMaterial(color: .white.withAlphaComponent(0.16))
 
                 for (idx, reading) in top.enumerated() {
                     let radius = radii[idx % radii.count]
                     let h = reading.quota.headline ?? reading.quota.windows.first
                     let stale = reading.freshness(now: store.now) >= .stale
                     let passed = h?.resetPassed(at: store.now) ?? false
-                    let fraction = (!reading.quota.hasReading || passed) ? 0.0 : min(1.0, max(0.0, (h?.usedPercent ?? 0) / 100.0))
+                    let fraction = (!reading.quota.hasReading || passed) ? 0.0 : min(1.0, max(0.0, (h?.remainingPercent ?? 0) / 100.0))
                     let activeSteps = Int(fraction * 48.0)
 
                     let ringEntity = Entity()
@@ -635,9 +658,15 @@ struct VisionQuotaVolumeView: View {
                     }
                     content.add(ringEntity)
 
+                    // Place attachment callouts cleanly above/below the ring plane and well inside volume bounds
+                    let tagPositions: [SIMD3<Float>] = [
+                        [0.135, 0.125, 0.06],
+                        [-0.135, 0.125, 0.06],
+                        [-0.135, -0.125, 0.06],
+                        [0.135, -0.125, 0.06],
+                    ]
                     if let tag = attachments.entity(for: idx) {
-                        let labelAngle = Float(idx) * 1.57 + 0.35
-                        tag.position = [cos(labelAngle) * (radius + 0.03), Float(idx - 1) * 0.045 + 0.03, sin(labelAngle) * 0.08]
+                        tag.position = tagPositions[idx % tagPositions.count]
                         content.add(tag)
                     }
                 }
@@ -650,31 +679,47 @@ struct VisionQuotaVolumeView: View {
                         HStack(spacing: 6) {
                             RoomVendorMark(id: r.id, size: 16)
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(r.quota.name).font(.caption.bold())
+                                Text(r.quota.name).font(.caption.bold()).lineLimit(1)
                                 Text(passed ? "—" : (h?.remainingPercent.map { "\(QuotaFormat.percent($0)) left" } ?? "Unavailable"))
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(f >= .stale ? Color.orange : Color.secondary)
+                                    .lineLimit(1)
+                                if let h, let reset = QuotaFormat.reset(h, now: store.now) {
+                                    Text(reset)
+                                        .font(.system(size: 9).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
+                        .fixedSize()
                         .glassBackgroundEffect()
                     }
                 }
             }
         }
         .overlay(alignment: .top) {
-            if let origin = store.activeNonRealOrigin {
-                HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                if let origin = store.activeNonRealOrigin {
                     SampleDataBadge(origin: origin)
+                }
+                VStack(alignment: .leading, spacing: 1) {
                     Text("3D Quota Orb")
                         .font(.caption.bold())
+                        .lineLimit(1)
+                    Text("Beads = % remaining")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .glassBackgroundEffect()
-                .padding(.top, 12)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .fixedSize()
+            .glassBackgroundEffect()
+            .padding(.top, 10)
         }
     }
 }

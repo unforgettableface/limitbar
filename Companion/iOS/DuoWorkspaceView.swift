@@ -79,7 +79,7 @@ struct DuoCoverWorkspaceView: View {
                             (DashboardView.Page.limits, "Limits", "gauge.medium"),
                             (DashboardView.Page.pulse, "Pulse", "sparkles"),
                             (DashboardView.Page.usage, "Usage", "chart.bar.fill"),
-                            (DashboardView.Page.providers, "Setup", "switch.2"),
+                            (DashboardView.Page.providers, "Providers", "switch.2"),
                         ],
                         selection: $page,
                         height: 30,
@@ -193,7 +193,7 @@ struct DuoCoverWorkspaceView: View {
                     .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
                 }
             }
-            Color.clear.frame(height: 50)
+            Color.clear.frame(height: 82)
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
         }
@@ -643,7 +643,7 @@ struct DuoBookWorkspaceView: View {
                     .padding(14).frame(maxWidth: .infinity, minHeight: 138, alignment: .topLeading)
                     .phoneGlassCard(cornerRadius: 20)
                 if !models.isEmpty {
-                    ModelAvailabilitySurface(items: models, family: .systemMedium, now: store.now)
+                    ModelAvailabilitySurface(items: models, family: .systemMedium, now: store.now, origin: store.activeNonRealOrigin)
                         .padding(14).frame(maxWidth: .infinity, minHeight: 134, alignment: .topLeading)
                         .phoneGlassCard(cornerRadius: 20)
                 }
@@ -761,7 +761,17 @@ struct DuoTentWorkspaceView: View {
         let macSilent = store.macIsSilent && store.snapshot.hasRealData
         let available = AmbientIntelligence.availableNow(readings: store.intelligenceReadings, now: store.now, macSilent: macSilent)
         let nextEvent = AmbientIntelligence.lifecycleEvents(readings: store.intelligenceReadings, banked: allResets, now: store.now, macSilent: macSilent).first
-        let topRings = Array(store.trackedReadings.prefix(4))
+        let orderedReadings: [ProviderReading] = {
+            let base = store.trackedReadings
+            if let recID = available.recommended?.id, let idx = base.firstIndex(where: { $0.id == recID }), idx > 0 {
+                var copy = base
+                let rec = copy.remove(at: idx)
+                copy.insert(rec, at: 0)
+                return copy
+            }
+            return base
+        }()
+        let topRings = Array(orderedReadings.prefix(4))
 
         ZStack {
             PhoneBackdropView()
@@ -789,35 +799,37 @@ struct DuoTentWorkspaceView: View {
                         }
                     }
 
+                    Spacer(minLength: 0)
+
                     HStack(spacing: 18) {
                         ForEach(topRings) { r in
                             let h = r.quota.headline ?? r.quota.windows.first
                             let f = r.freshness(now: store.now)
                             let passed = h?.resetPassed(at: store.now) ?? false
                             VStack(spacing: 8) {
-                                ZStack {
-                                    QuotaRing(used: h?.usedPercent, freshness: f, resetPassed: passed, lineWidth: 11, showsText: false)
-                                    VStack(spacing: 1) {
-                                        Text(passed ? "—" : (h?.remainingPercent.map { QuotaFormat.percent($0) } ?? "—"))
-                                            .font(.title3.weight(.bold).monospacedDigit())
-                                        Text("left").font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                }
-                                .frame(width: 108, height: 108)
+                                QuotaRing(used: h?.usedPercent, freshness: f, resetPassed: passed, lineWidth: 11, showsText: true)
+                                    .frame(width: 116, height: 116)
                                 HStack(spacing: 5) {
                                     RoomVendorMark(id: r.id, size: 16)
                                     Text(r.quota.name).font(.subheadline.weight(.bold)).lineLimit(1)
                                 }
-                                if let h, let resetStr = QuotaFormat.reset(h, now: store.now) {
-                                    Text(resetStr)
+                                let subParts: [String] = [
+                                    passed ? nil : h?.remainingPercent.map { "\(QuotaFormat.percent($0)) left" },
+                                    h.flatMap { QuotaFormat.reset($0, now: store.now) },
+                                ].compactMap { $0 }
+                                if !subParts.isEmpty {
+                                    Text(subParts.joined(separator: " · "))
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(f == .stale ? Color.orange : Color.secondary)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                 }
                             }
                             .frame(maxWidth: .infinity)
                         }
                     }
+
+                    Spacer(minLength: 0)
 
                     if let nextEvent {
                         HStack(spacing: 8) {

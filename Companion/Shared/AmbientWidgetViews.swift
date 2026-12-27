@@ -10,6 +10,21 @@ struct WidgetConfidenceChip: View {
     var compact: Bool = false
 
     var body: some View {
+        #if os(visionOS)
+        HStack(spacing: 3) {
+            Image(systemName: confidence.symbol)
+                .font(.system(size: compact ? 8.5 : 9.5, weight: .bold))
+            Text(confidence.label)
+                .font(.system(size: compact ? 9.5 : 10.5, weight: .bold))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .padding(.horizontal, compact ? 7 : 8)
+        .padding(.vertical, compact ? 2 : 3)
+        .background(Capsule().fill(Color.black.opacity(0.45)))
+        .overlay(Capsule().strokeBorder(confidence.tint.opacity(0.75), lineWidth: 0.7))
+        .foregroundStyle(confidence.tint)
+        #else
         HStack(spacing: 3) {
             Image(systemName: confidence.symbol)
                 .font(.system(size: compact ? 8.5 : 9.5, weight: .semibold))
@@ -21,6 +36,7 @@ struct WidgetConfidenceChip: View {
         .padding(.vertical, compact ? 1.5 : 2)
         .background(Capsule().fill(confidence.tint.opacity(0.16)))
         .foregroundStyle(confidence.tint)
+        #endif
     }
 }
 
@@ -28,6 +44,17 @@ struct WidgetEventKindPill: View {
     var kind: LifecycleEventKind
 
     var body: some View {
+        #if os(visionOS)
+        Text(kind.shortTag)
+            .font(.system(size: 9.5, weight: .bold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.black.opacity(0.45)))
+            .overlay(Capsule().strokeBorder(kind.tint.opacity(0.75), lineWidth: 0.7))
+            .foregroundStyle(kind.tint)
+            .lineLimit(1)
+            .fixedSize()
+        #else
         Text(kind.shortTag)
             .font(.system(size: 9, weight: .semibold))
             .padding(.horizontal, 5)
@@ -35,6 +62,7 @@ struct WidgetEventKindPill: View {
             .background(Capsule().fill(kind.tint.opacity(0.16)))
             .foregroundStyle(kind.tint)
             .lineLimit(1)
+        #endif
     }
 }
 
@@ -286,7 +314,7 @@ struct AvailableNowSurface: View {
                 HStack(spacing: 10) {
                     WidgetProviderDot(id: rec.id, size: 30)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Best verified headroom")
+                        Text(report.origin?.isReal == false ? "Best sample headroom" : "Best verified headroom")
                             .font(.caption2).foregroundStyle(.secondary)
                         Text("\(rec.reading.quota.name) · \(QuotaFormat.percent(rem)) left")
                             .font(.headline.weight(.bold))
@@ -335,7 +363,7 @@ struct AvailableNowSurface: View {
                     HStack(spacing: 10) {
                         WidgetProviderDot(id: rec.id, size: 34)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Best verified headroom")
+                            Text(report.origin?.isReal == false ? "Best sample headroom" : "Best verified headroom")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text(rec.reading.quota.name)
                                 .font(.title2.weight(.bold))
@@ -998,19 +1026,25 @@ struct SubscriptionPulseSurface: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(UsageCost.formatWholeUSD(report.knownMonthlySpendUSD) + "/mo")
                         .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                    Text("Discovered plans").font(.system(size: 9.5)).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("Known plans (excl. est.)").font(.system(size: 9.5)).foregroundStyle(.secondary)
                 }
                 Divider().frame(height: 28)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(UsageCost.formatWholeUSD(report.estimatedMonthlyValueUSD) + "/mo")
                         .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(.green)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Text("Est. value").font(.system(size: 9.5)).foregroundStyle(.secondary)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if report.underusedCount > 0 {
                     Text("\(report.underusedCount) underused")
                         .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Capsule().fill(Color.orange.opacity(0.16)))
                         .foregroundStyle(.orange)
@@ -1099,6 +1133,11 @@ struct UsageHistorySurface: View {
                         .frame(width: 40, alignment: .trailing)
                 }
             }
+            if report.items.count > cap {
+                Text("+\(report.items.count - cap) more included in total")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+            }
             Spacer(minLength: 0)
         }
     }
@@ -1110,6 +1149,7 @@ struct ModelAvailabilitySurface: View {
     var items: [ModelAllowanceItem]
     var family: WidgetFamily
     var now: Date
+    var origin: DataOrigin? = nil
 
     var body: some View {
         #if os(watchOS)
@@ -1122,11 +1162,15 @@ struct ModelAvailabilitySurface: View {
                 Label("Model Availability", systemImage: "cpu")
                     .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Spacer()
-                let headerConfidence: TelemetryConfidence = items.isEmpty
-                    ? .unavailable
-                    : (items.allSatisfy { $0.confidence == .verified } ? .verified
-                       : (items.contains { $0.confidence == .stale } ? .stale : .unavailable))
-                WidgetConfidenceChip(confidence: headerConfidence, compact: true)
+                if let origin, !origin.isReal {
+                    SampleDataBadge(origin: origin)
+                } else {
+                    let headerConfidence: TelemetryConfidence = items.isEmpty
+                        ? .unavailable
+                        : (items.allSatisfy { $0.confidence == .verified } ? .verified
+                           : (items.contains { $0.confidence == .stale } ? .stale : .unavailable))
+                    WidgetConfidenceChip(confidence: headerConfidence, compact: true)
+                }
             }
             if items.isEmpty {
                 Spacer()
