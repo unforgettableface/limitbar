@@ -26,7 +26,7 @@ final class ProStoreTests: XCTestCase {
 
     func testProStoreLoadProductsLoadsLocalProductWithoutIssue() async {
         await ProStore.shared.loadProducts()
-        XCTAssertEqual(ProStore.shared.products.map(\.id), [ProConfig.monthlyID])
+        XCTAssertEqual(ProStore.shared.products.map(\.id), [ProConfig.monthlyID, ProConfig.yearlyID])
         XCTAssertNil(ProStore.shared.loadIssue)
     }
 

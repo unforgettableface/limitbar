@@ -1,11 +1,11 @@
 # Selling Roomies
 
-How Roomies is sold, as of V10 (Dec 11, 2026):
+How Roomies is sold, as of V31 (Dec 27, 2026; price picked by Jose that day):
 
 - **Mac menu bar app:** free, no license check, no paywall. Downloaded from your own site or GitHub (see Part 3).
 - **iPhone companion:** free download from the App Store. Free tracks up to `ProviderSelection.freeLimit`
   providers (3; your call between 2 and 3, one constant in `Sources/LimitBarKit/ProviderSelection.swift`).
-  **Roomies Pro**, an auto-renewing monthly subscription bought inside the app through Apple, removes the limit
+  **Roomies Pro**, an auto-renewing subscription bought inside the app through Apple ($3.99/month or $24.99/year), removes the limit
   on the phone and in its widgets.
 - **No web checkout and no external purchase link.** Everything goes through Apple's in-app purchase, so it
   works in every country with the same code.
@@ -26,10 +26,12 @@ iPhone: Settings, About). Keep `Sources/LimitBarKit/Acknowledgements.swift` iden
 | Local test store (no App Store Connect needed) | `Companion/Roomies.storekit`, wired into the LimitBarCompanion scheme's Run action |
 | Purchase tests | `Companion/Tests/ProStoreTests.swift` |
 
-The product ID is `roomies.pro.monthly`. It must match App Store Connect and `Roomies.storekit` exactly, and
-it can never be reused once created in App Store Connect, so change it in all three places first if you want
-another one. The $1.99 in `Roomies.storekit` is a test price only; the real price is whatever you set in
-App Store Connect.
+The product IDs are `roomies.pro.monthly` ($3.99/month) and `roomies.pro.yearly` ($24.99/year), in one
+subscription group. They must match App Store Connect and `Roomies.storekit` exactly, and can never be
+reused once created in App Store Connect, so change them in all three places first if you want others.
+The prices in `Roomies.storekit` mirror the chosen App Store prices for local testing; the real prices are
+whatever you set in App Store Connect. A 7-day free trial introductory offer is configured in App Store
+Connect, not in code.
 
 ## Part 1: Test purchases locally (nothing to set up)
 
@@ -56,14 +58,15 @@ These need your Apple Developer account and your own agreement to Apple's terms,
 6. **Subscription group.** Your app > Monetization > Subscriptions > create a group named `Roomies Pro`, with a
    display name and description in at least one language.
 7. **The subscription.** In that group, create a subscription:
-   - Reference name: `Roomies Pro Monthly`
-   - Product ID: `roomies.pro.monthly` (must match `ProConfig.monthlyID`)
-   - Duration: 1 month; price: your choice (Apple shows local prices in every storefront)
+   - Reference names: `Roomies Pro Monthly` and `Roomies Pro Yearly`
+   - Product IDs: `roomies.pro.monthly` and `roomies.pro.yearly` (must match `ProConfig`)
+   - Durations and prices: 1 month at $3.99, 1 year at $24.99 (Apple shows local prices in every storefront)
+   - Introductory offer: 7-day free trial
    - Display name and description (shown on the paywall), and a review screenshot of the paywall
    - Optional: a free trial as an introductory offer; the paywall shows it automatically.
-8. **Privacy policy.** App Review requires a working privacy policy link for subscriptions. Publish one, put its
-   URL in App Store Connect (App Privacy) and in `ProConfig.privacyPolicy`, then rebuild. Terms of Use already
-   point to Apple's standard EULA.
+8. **Privacy policy.** App Review requires a working privacy policy link for subscriptions. It is published at
+   github.com/unforgettableface/limitbar/blob/main/PRIVACY.md and wired into `ProConfig.privacyPolicy`;
+   put the same URL in App Store Connect (App Privacy). Terms of Use point to Apple's standard EULA.
 9. **Sandbox test.** Users and Access > Sandbox > add a tester. On the iPhone, Settings > Developer > Sandbox
    Apple Account, then buy in a TestFlight or Xcode build.
 10. **Submit.** The first subscription must be submitted together with an app version: on the version page, add

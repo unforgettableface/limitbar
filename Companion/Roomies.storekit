@@ -76,7 +76,7 @@
         {
           "adHocOffers" : [],
           "codeOffers" : [],
-          "displayPrice" : "1.99",
+          "displayPrice" : "3.99",
           "familyShareable" : false,
           "groupNumber" : 1,
           "internalID" : "6739000001",
@@ -91,6 +91,28 @@
           "productID" : "roomies.pro.monthly",
           "recurringSubscriptionPeriod" : "P1M",
           "referenceName" : "Roomies Pro Monthly",
+          "subscriptionGroupID" : "21482701",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : []
+        },
+        {
+          "adHocOffers" : [],
+          "codeOffers" : [],
+          "displayPrice" : "24.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6739000002",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Track every provider on iPhone and in widgets.",
+              "displayName" : "Roomies Pro Yearly",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "roomies.pro.yearly",
+          "recurringSubscriptionPeriod" : "P1Y",
+          "referenceName" : "Roomies Pro Yearly",
           "subscriptionGroupID" : "21482701",
           "type" : "RecurringSubscription",
           "winbackOffers" : []

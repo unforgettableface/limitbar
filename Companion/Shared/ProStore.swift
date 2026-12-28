@@ -9,18 +9,18 @@ enum ProConfig {
     /// created in App Store Connect, so pick them before you create them there. To add a yearly plan later, create
     /// it in the same group and add its ID here and in Roomies.storekit.
     static let monthlyID = "roomies.pro.monthly"
-    static let productIDs = [monthlyID]
+    static let yearlyID = "roomies.pro.yearly"
+    static let productIDs = [monthlyID, yearlyID]
     /// Independent 12-month non-renewing Founder's Pass SKU (StoreKit-only, no auto-charge,
     /// no shared unlock flag or external billing backend; subject to App Store Connect setup).
     static let foundersPassID = "roomies.pro.founders.1yr"
     static let foundersPassDuration: TimeInterval = 365 * 86_400
-    static let allEntitledProductIDs = [monthlyID, foundersPassID]
+    static let allEntitledProductIDs = [monthlyID, yearlyID, foundersPassID]
 
     /// Apple's standard license agreement (used unless you add a custom EULA in App Store Connect).
     static let termsOfUse = URL(string: "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!
-    /// Required by App Review for subscriptions. PLACEHOLDER: set to your published privacy policy before
-    /// submitting; while nil the paywall shows only the Terms link.
-    static let privacyPolicy: URL? = nil
+    /// Required by App Review for subscriptions; the paywall links here.
+    static let privacyPolicy: URL? = URL(string: "https://github.com/unforgettableface/limitbar/blob/main/PRIVACY.md")
 }
 
 /// StoreKit 2: loads the Pro products, listens for transactions, and decides whether Pro is active.

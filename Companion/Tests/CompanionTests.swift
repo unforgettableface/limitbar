@@ -64,6 +64,7 @@ final class CompanionTests: XCTestCase {
         XCTAssertFalse(ProConfig.productIDs.contains(ProConfig.foundersPassID))
         XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.foundersPassID))
         XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.monthlyID))
+        XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.yearlyID))
     }
 }
 
