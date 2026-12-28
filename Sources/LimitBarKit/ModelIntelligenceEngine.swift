@@ -651,3 +651,301 @@ public struct RoomiesModelBridge: Sendable {
         return nil
     }
 }
+
+// MARK: - Provider -> Model Family -> Reasoning Level Hierarchy & Auto-Selection
+
+public enum RosterHierarchyBuilder {
+    public struct FamilyNode: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let variants: [AAModel]
+        public let topScore: Double?
+        public let latestRelease: Date?
+
+        public var hasMultipleVariantsOrTier: Bool {
+            variants.count > 1 || variants.first?.reasoningVariant.isDistinctVariant == true
+        }
+        public var allModelIDs: Set<String> { Set(variants.map(\.id)) }
+        public func selectedCount(in roster: Set<String>) -> Int {
+            variants.reduce(0) { $0 + (roster.contains($1.id) ? 1 : 0) }
+        }
+    }
+
+    public struct ProviderNode: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let displayName: String
+        public let creatorName: String
+        public let roomiesProviderID: ProviderID?
+        public let isUsedInRoomies: Bool
+        public let families: [FamilyNode]
+
+        public var allModelIDs: Set<String> {
+            families.reduce(into: Set<String>()) { $0.formUnion($1.allModelIDs) }
+        }
+        public func selectedCount(in roster: Set<String>) -> Int {
+            allModelIDs.intersection(roster).count
+        }
+    }
+
+    private static let nicheFamilyTokens: Set<String> = [
+        "fable", "ultra", "nano", "lite", "mini", "haiku", "preview", "experimental"
+    ]
+
+    public static func creatorKey(for model: AAModel) -> String {
+        let combined = "\(model.model_creator.id) \(model.model_creator.name)".lowercased()
+        if combined.contains("anthropic") { return "anthropic" }
+        if combined.contains("openai") { return "openai" }
+        if combined.contains("google") { return "google" }
+        if combined.contains("xai") || combined.contains("x.ai") { return "xai" }
+        return model.model_creator.id.lowercased()
+    }
+
+    public static func displayName(forKey key: String, fallback: String) -> String {
+        switch key {
+        case "anthropic": "Claude"
+        case "openai": "ChatGPT"
+        case "google": "Gemini"
+        case "xai": "Grok"
+        default: fallback
+        }
+    }
+
+    public static func roomiesProviderID(forKey key: String) -> ProviderID? {
+        switch key {
+        case "anthropic": .claude
+        case "openai": .codex
+        case "google": .gemini
+        case "xai": .grok
+        default: nil
+        }
+    }
+
+    /// Detects active AI lab creator keys from the user's tracked Roomies provider readings.
+    public static func activeCreatorKeys(from readings: [ProviderReading]) -> Set<String> {
+        let inactive: Set<ProviderStatus> = [.disabled, .missing, .signedOut]
+        let active = readings.filter { !inactive.contains($0.quota.status) }
+        let pool = active.isEmpty ? readings : active
+        var keys = Set<String>()
+        var sawRouter = false
+        for r in pool {
+            switch r.id {
+            case .claude, .duet: keys.insert("anthropic")
+            case .codex: keys.insert("openai")
+            case .gemini, .geminiApp: keys.insert("google")
+            case .grok, .grokBot: keys.insert("xai")
+            case .cursor, .copilot, .amp, .kiro, .openRouter: sawRouter = true
+            default: break
+            }
+        }
+        if keys.isEmpty && sawRouter {
+            keys = ["anthropic", "openai", "google"]
+        }
+        return keys
+    }
+
+    public static func buildTree(
+        catalog: AACatalog,
+        activeReadings: [ProviderReading],
+        preferences: ModelIntelligencePreferences,
+        primaryMetricID: String = IntelligenceMetric.intelligence.rawValue
+    ) -> [ProviderNode] {
+        let activeKeys = activeCreatorKeys(from: activeReadings)
+        let byProvider = Dictionary(grouping: catalog.models, by: creatorKey(for:))
+        let canonicalOrder = ["anthropic", "openai", "google", "xai"]
+
+        let nodes: [ProviderNode] = byProvider.map { key, models in
+            let creatorName = models.first?.model_creator.name ?? key.capitalized
+            let byFamily = Dictionary(grouping: models, by: { $0.reasoningVariant.familyKey })
+            let familyNodes: [FamilyNode] = byFamily.map { famKey, variants in
+                let sortedVars = variants.sorted { a, b in
+                    let ra = a.reasoningVariant.effortRank ?? -1
+                    let rb = b.reasoningVariant.effortRank ?? -1
+                    if ra != rb { return ra < rb }
+                    return (a.value(for: primaryMetricID) ?? -1) > (b.value(for: primaryMetricID) ?? -1)
+                }
+                let title = sortedVars.first?.reasoningVariant.familyTitle ?? famKey
+                let topScore = sortedVars.compactMap { $0.value(for: primaryMetricID) }.max()
+                let latest = sortedVars.compactMap(\.parsedReleaseDate).max()
+                return FamilyNode(id: famKey, title: title, variants: sortedVars, topScore: topScore, latestRelease: latest)
+            }.sorted { a, b in
+                let aSel = a.selectedCount(in: preferences.roster) > 0
+                let bSel = b.selectedCount(in: preferences.roster) > 0
+                if aSel != bSel { return aSel }
+                let da = a.latestRelease ?? .distantPast
+                let db = b.latestRelease ?? .distantPast
+                if da != db { return da > db }
+                return (a.topScore ?? -1) > (b.topScore ?? -1)
+            }
+
+            return ProviderNode(
+                id: key,
+                displayName: displayName(forKey: key, fallback: creatorName),
+                creatorName: creatorName,
+                roomiesProviderID: roomiesProviderID(forKey: key),
+                isUsedInRoomies: activeKeys.contains(key),
+                families: familyNodes
+            )
+        }
+
+        return nodes.sorted { a, b in
+            if a.isUsedInRoomies != b.isUsedInRoomies { return a.isUsedInRoomies }
+            let aIdx = canonicalOrder.firstIndex(of: a.id) ?? 999
+            let bIdx = canonicalOrder.firstIndex(of: b.id) ?? 999
+            if a.isUsedInRoomies && aIdx != bIdx { return aIdx < bIdx }
+            let aSel = a.selectedCount(in: preferences.roster) > 0
+            let bSel = b.selectedCount(in: preferences.roster) > 0
+            if aSel != bSel { return aSel }
+            if aIdx != bIdx { return aIdx < bIdx }
+            return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
+        }
+    }
+
+    public static func availableTiers(in catalog: AACatalog) -> [CanonicalReasoningTier] {
+        let present = Set(catalog.models.map { $0.reasoningVariant.canonicalTier })
+        return CanonicalReasoningTier.allCases.filter { present.contains($0) }
+    }
+
+    public static func isNicheFamily(_ family: FamilyNode) -> Bool {
+        let words = family.title.lowercased().split { !($0.isLetter || $0.isNumber) }.map(String.init)
+        return words.contains { nicheFamilyTokens.contains($0) }
+    }
+
+    public static func recommendedModelIDs(
+        for provider: ProviderNode,
+        disabledTiers: Set<CanonicalReasoningTier>,
+        maxFamilies: Int = 3
+    ) -> Set<String> {
+        let ranked = provider.families.sorted { a, b in
+            let da = a.latestRelease ?? .distantPast
+            let db = b.latestRelease ?? .distantPast
+            if da != db { return da > db }
+            return (a.topScore ?? -1) > (b.topScore ?? -1)
+        }
+        let mainstream = ranked.filter { !isNicheFamily($0) }
+        let chosenFamilies = Array((mainstream.isEmpty ? ranked : mainstream).prefix(maxFamilies))
+        var ids = Set<String>()
+        for family in chosenFamilies {
+            let allowed = family.variants.filter { !disabledTiers.contains($0.reasoningVariant.canonicalTier) }
+            if allowed.isEmpty {
+                if let fallback = family.variants.first { ids.insert(fallback.id) }
+            } else {
+                for v in allowed { ids.insert(v.id) }
+            }
+        }
+        return ids
+    }
+
+    public static func autoSelectedRoster(
+        catalog: AACatalog,
+        activeReadings: [ProviderReading],
+        disabledTiers: Set<CanonicalReasoningTier> = [.xhigh, .max],
+        primaryMetricID: String = IntelligenceMetric.intelligence.rawValue
+    ) -> (roster: Set<String>, baselineID: String?) {
+        var tempPrefs = ModelIntelligencePreferences()
+        tempPrefs.disabledReasoningTiers = disabledTiers
+        let tree = buildTree(catalog: catalog, activeReadings: activeReadings, preferences: tempPrefs, primaryMetricID: primaryMetricID)
+        var picked = Set<String>()
+        for node in tree where node.isUsedInRoomies {
+            picked.formUnion(recommendedModelIDs(for: node, disabledTiers: disabledTiers))
+        }
+        let ranked = catalog.sorted(catalog.models.filter { picked.contains($0.id) }, benchmarkID: primaryMetricID)
+        return (picked, ranked.first?.id)
+    }
+
+    // MARK: Pure Toggle Mutations
+
+    public static func toggleProvider(_ provider: ProviderNode, preferences: inout ModelIntelligencePreferences) {
+        let current = preferences.roster.intersection(provider.allModelIDs)
+        if !current.isEmpty {
+            preferences.rememberedProviderModels[provider.id] = current
+            preferences.roster.subtract(provider.allModelIDs)
+            if let b = preferences.baselineModelID, provider.allModelIDs.contains(b) {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        } else {
+            let remembered = preferences.rememberedProviderModels[provider.id]?.intersection(provider.allModelIDs) ?? []
+            let toAdd: Set<String>
+            if !remembered.isEmpty {
+                let tierLookup = Dictionary(uniqueKeysWithValues: provider.families.flatMap(\.variants).map { ($0.id, $0.reasoningVariant.canonicalTier) })
+                let filtered = remembered.filter { id in
+                    guard let t = tierLookup[id] else { return true }
+                    return !preferences.disabledReasoningTiers.contains(t)
+                }
+                toAdd = filtered.isEmpty ? remembered : filtered
+            } else {
+                toAdd = recommendedModelIDs(for: provider, disabledTiers: preferences.disabledReasoningTiers)
+            }
+            preferences.roster.formUnion(toAdd)
+            if preferences.baselineModelID == nil {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        }
+    }
+
+    public static func toggleFamily(_ family: FamilyNode, preferences: inout ModelIntelligencePreferences) {
+        let familyIDs = family.allModelIDs
+        if !preferences.roster.isDisjoint(with: familyIDs) {
+            preferences.roster.subtract(familyIDs)
+            if let b = preferences.baselineModelID, familyIDs.contains(b) {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        } else {
+            let allowed = Set(family.variants.filter { !preferences.disabledReasoningTiers.contains($0.reasoningVariant.canonicalTier) }.map(\.id))
+            let toAdd = allowed.isEmpty ? familyIDs : allowed
+            preferences.roster.formUnion(toAdd)
+            if preferences.baselineModelID == nil {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        }
+    }
+
+    public static func toggleVariant(_ model: AAModel, preferences: inout ModelIntelligencePreferences) {
+        if preferences.roster.contains(model.id) {
+            preferences.roster.remove(model.id)
+            if preferences.baselineModelID == model.id {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        } else {
+            preferences.roster.insert(model.id)
+            if preferences.baselineModelID == nil {
+                preferences.baselineModelID = model.id
+            }
+        }
+    }
+
+    public static func toggleReasoningTier(
+        _ tier: CanonicalReasoningTier,
+        in catalog: AACatalog,
+        activeReadings: [ProviderReading],
+        preferences: inout ModelIntelligencePreferences
+    ) {
+        let tree = buildTree(catalog: catalog, activeReadings: activeReadings, preferences: preferences)
+        let activeFamilies: [FamilyNode] = tree.flatMap { node in
+            let selected = node.families.filter { $0.selectedCount(in: preferences.roster) > 0 }
+            return selected
+        }
+        let currentlySelectedInTier = catalog.models.filter {
+            $0.reasoningVariant.canonicalTier == tier && preferences.roster.contains($0.id)
+        }
+        let turningOn = preferences.disabledReasoningTiers.contains(tier) || currentlySelectedInTier.isEmpty
+        if turningOn {
+            preferences.disabledReasoningTiers.remove(tier)
+            for family in activeFamilies {
+                for v in family.variants where v.reasoningVariant.canonicalTier == tier {
+                    preferences.roster.insert(v.id)
+                }
+            }
+            if preferences.baselineModelID == nil {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        } else {
+            preferences.disabledReasoningTiers.insert(tier)
+            for m in currentlySelectedInTier {
+                preferences.roster.remove(m.id)
+            }
+            if let b = preferences.baselineModelID, !preferences.roster.contains(b) {
+                preferences.baselineModelID = preferences.roster.sorted().first
+            }
+        }
+    }
+}

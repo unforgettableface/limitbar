@@ -53,14 +53,32 @@ final class ModelIntelligenceUITests: XCTestCase {
         let reasoningBtn = app.buttons["chart-mode-reasoningReturns"]
         if reasoningBtn.waitForExistence(timeout: 5) {
             reasoningBtn.tap()
-            sleep(1)
+            sleep(2)
             saveShot(app, "iphone-04-overview-reasoning")
         }
 
-        // Scroll slightly to show roster cards with Quota + Council strips
+        // Scroll slightly to show roster cards with Quota + Council strips + Providers & Tiers trigger
         app.swipeUp()
         sleep(1)
         saveShot(app, "iphone-05-overview-roster-cards")
+
+        // Open Providers & Tiers expandable tree -> unfold Claude + ChatGPT + GPT-6.2 Sol
+        let providersBtn = app.buttons["models-providers-tiers-button"]
+        if providersBtn.waitForExistence(timeout: 5) {
+            providersBtn.tap()
+            XCTAssertTrue(app.navigationBars["Providers & Tiers"].waitForExistence(timeout: 5))
+            let expandClaude = app.buttons["provider-expand-anthropic"]
+            if expandClaude.waitForExistence(timeout: 3) { expandClaude.tap() }
+            let expandOpenAI = app.buttons["provider-expand-openai"]
+            if expandOpenAI.waitForExistence(timeout: 3) {
+                expandOpenAI.tap()
+                let expandSol = app.buttons["Expand GPT-6.2 Sol reasoning levels"]
+                if expandSol.waitForExistence(timeout: 3) { expandSol.tap() }
+            }
+            sleep(1)
+            saveShot(app, "iphone-12-providers-tiers-tree")
+            app.buttons["Done"].tap()
+        }
 
         // Open Customize Benchmarks sheet
         let customizeBtn = app.buttons["models-customize-button"]

@@ -669,4 +669,371 @@ struct SnapshotHistorySheet: View {
         }
     }
 }
+
+// MARK: - Provider -> Model Family -> Reasoning Level Hierarchy Picker
+
+struct ProviderRosterSheet: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @EnvironmentObject private var roomies: CompanionStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                ProviderModelHierarchyView(
+                    modelStore: modelStore,
+                    activeReadings: roomies.trackedReadings,
+                    showsHeaderSummary: true
+                )
+                .padding(14)
+            }
+            .background(PhoneBackdropView())
+            .navigationTitle("Providers & Tiers")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+struct ProviderModelHierarchyView: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    let activeReadings: [ProviderReading]
+    var showsHeaderSummary: Bool = true
+
+    @State private var expandedProviders: Set<String> = []
+    @State private var expandedFamilies: Set<String> = []
+    @State private var showAllFamiliesFor: Set<String> = []
+
+    private var primaryQualityID: String {
+        modelStore.preferences.visiblePrioritizedBenchmarks.first(where: { $0.category == .quality })?.id
+            ?? IntelligenceMetric.intelligence.rawValue
+    }
+
+    private var tree: [RosterHierarchyBuilder.ProviderNode] {
+        guard let catalog = modelStore.catalog else { return [] }
+        return RosterHierarchyBuilder.buildTree(
+            catalog: catalog,
+            activeReadings: activeReadings,
+            preferences: modelStore.preferences,
+            primaryMetricID: primaryQualityID
+        )
+    }
+
+    private var availableTiers: [CanonicalReasoningTier] {
+        guard let catalog = modelStore.catalog else { return [] }
+        return RosterHierarchyBuilder.availableTiers(in: catalog)
+    }
+
+    private var detectedNames: String {
+        let names = tree.filter(\.isUsedInRoomies).map(\.displayName)
+        return names.isEmpty ? "No direct labs detected" : names.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Auto-select from active Roomies providers
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(showsHeaderSummary ? "Your Roomies Providers" : "Pick providers, models & tiers")
+                            .font(.subheadline.weight(.bold))
+                        Text("Detected: \(detectedNames)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            modelStore.syncRosterFromActiveProviders(activeReadings: activeReadings)
+                        }
+                    } label: {
+                        Label("Auto-select", systemImage: "sparkles")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("sync-roomies-providers-button")
+                }
+
+                Text("Tap a checkbox to toggle a whole provider or model family. Tap the arrow to unfold models and reasoning levels (e.g. Fable, Ultra, XHigh).")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .phoneGlassCard(cornerRadius: 16)
+
+            // Quick global Reasoning Level toggles
+            if !availableTiers.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Reasoning Levels")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("1-tap across selected models")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(availableTiers) { tier in
+                            let enabled = !modelStore.preferences.disabledReasoningTiers.contains(tier)
+                            Button {
+                                withAnimation(.spring(response: 0.24, dampingFraction: 0.8)) {
+                                    modelStore.toggleReasoningTier(tier, activeReadings: activeReadings)
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: enabled ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(tier.title)
+                                        .font(.caption.weight(enabled ? .semibold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(enabled ? Color.primary : Color.secondary)
+                                .background(
+                                    Capsule().fill(enabled ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(enabled ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.25), lineWidth: 0.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("tier-toggle-\(tier.rawValue)")
+                        }
+                    }
+                }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 16)
+            }
+
+            // Expandable Provider -> Model Family -> Reasoning Variant tree
+            ForEach(tree) { provider in
+                providerCard(provider)
+            }
+        }
+    }
+
+    private func providerCard(_ provider: RosterHierarchyBuilder.ProviderNode) -> some View {
+        let selectedCount = provider.selectedCount(in: modelStore.preferences.roster)
+        let isExpanded = expandedProviders.contains(provider.id)
+        let stateIcon: String = {
+            if selectedCount == 0 { return "circle" }
+            if selectedCount == provider.allModelIDs.count { return "checkmark.circle.fill" }
+            return "minus.circle.fill"
+        }()
+
+        let showAll = showAllFamiliesFor.contains(provider.id)
+        let visibleFamilies: [RosterHierarchyBuilder.FamilyNode] = {
+            if showAll || provider.families.count <= 8 { return provider.families }
+            let selected = provider.families.filter { $0.selectedCount(in: modelStore.preferences.roster) > 0 }
+            let rest = provider.families.filter { $0.selectedCount(in: modelStore.preferences.roster) == 0 }
+            return selected + Array(rest.prefix(max(0, 8 - selected.count)))
+        }()
+        let hiddenCount = max(0, provider.families.count - visibleFamilies.count)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                        modelStore.toggleProviderNode(provider)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: stateIcon)
+                            .font(.title3)
+                            .foregroundStyle(selectedCount > 0 ? Color.accentColor : Color.secondary)
+                        if let pid = provider.roomiesProviderID {
+                            RoomVendorMark(id: pid, size: 20)
+                        } else {
+                            Circle()
+                                .fill(Color.secondary.opacity(0.35))
+                                .frame(width: 14, height: 14)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(provider.displayName)
+                                    .font(.subheadline.weight(.bold))
+                                    .foregroundStyle(.primary)
+                                if provider.isUsedInRoomies {
+                                    Text("Using")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.green)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(Color.green.opacity(0.15)))
+                                }
+                            }
+                            Text("\(selectedCount) of \(provider.allModelIDs.count) variants · \(provider.families.count) families")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("provider-toggle-\(provider.id)")
+
+                Button {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
+                        if isExpanded { expandedProviders.remove(provider.id) }
+                        else { expandedProviders.insert(provider.id) }
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color.primary.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isExpanded ? "Collapse \(provider.displayName)" : "Expand \(provider.displayName)")
+                .accessibilityIdentifier("provider-expand-\(provider.id)")
+            }
+            .padding(12)
+
+            if isExpanded {
+                Divider().opacity(0.35).padding(.horizontal, 12)
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(visibleFamilies) { family in
+                        familyRow(family)
+                    }
+                    if hiddenCount > 0 {
+                        Button("Show \(hiddenCount) more model families") {
+                            showAllFamiliesFor.insert(provider.id)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .padding(.leading, 32)
+                        .padding(.vertical, 6)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        }
+        .phoneGlassCard(cornerRadius: 16)
+    }
+
+    private func familyRow(_ family: RosterHierarchyBuilder.FamilyNode) -> some View {
+        let selCount = family.selectedCount(in: modelStore.preferences.roster)
+        let isExpanded = expandedFamilies.contains(family.id)
+        let icon: String = {
+            if selCount == 0 { return "circle" }
+            if selCount == family.variants.count { return "checkmark.circle.fill" }
+            return "minus.circle.fill"
+        }()
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                        modelStore.toggleFamilyNode(family)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: icon)
+                            .font(.body)
+                            .foregroundStyle(selCount > 0 ? Color.green : Color.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(family.title)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(selCount > 0 ? .primary : .secondary)
+                            HStack(spacing: 6) {
+                                if let top = family.topScore {
+                                    Text("Top \(top.formatted(.number.precision(.fractionLength(0...1))))")
+                                }
+                                if family.variants.count > 1 {
+                                    Text("· \(selCount)/\(family.variants.count) tiers")
+                                } else if let tier = family.variants.first?.reasoningVariant.variantLabel {
+                                    Text("· \(tier)")
+                                }
+                            }
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("family-toggle-\(family.id)")
+
+                if family.hasMultipleVariantsOrTier {
+                    Button {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            if isExpanded { expandedFamilies.remove(family.id) }
+                            else { expandedFamilies.insert(family.id) }
+                        }
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color.primary.opacity(0.04)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isExpanded ? "Collapse \(family.title) reasoning levels" : "Expand \(family.title) reasoning levels")
+                    .accessibilityIdentifier("family-expand-\(family.id)")
+                }
+            }
+            .padding(.vertical, 5)
+            .padding(.leading, 8)
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(family.variants) { variant in
+                        let on = modelStore.preferences.roster.contains(variant.id)
+                        let isBase = modelStore.preferences.baselineModelID == variant.id
+                        HStack(spacing: 8) {
+                            Button {
+                                withAnimation(.spring(response: 0.2, dampingFraction: 0.85)) {
+                                    modelStore.toggleVariantModel(variant)
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: on ? "checkmark.square.fill" : "square")
+                                        .font(.subheadline)
+                                        .foregroundStyle(on ? Color.accentColor : Color.secondary)
+                                    Text(variant.reasoningVariant.variantLabel ?? "Standard")
+                                        .font(.caption.weight(on ? .semibold : .regular))
+                                        .foregroundStyle(on ? .primary : .secondary)
+                                    if isBase {
+                                        Text("BASE")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundStyle(Color.accentColor)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                    }
+                                    Spacer()
+                                    let score = variant.value(for: primaryQualityID).map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
+                                    let spd = variant.value(.speed).map { "\(Int($0)) tok/s" } ?? "—"
+                                    Text("\(score) · \(spd)")
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("variant-toggle-\(variant.id)")
+                        }
+                        .padding(.leading, 32)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(on ? 0.04 : 0.015)))
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+        }
+    }
+}
 #endif

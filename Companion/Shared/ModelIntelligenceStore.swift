@@ -209,6 +209,9 @@ enum ModelIntelligenceDemoData {
             model("demo-claude-opus-55-low", "Claude Opus 5.5 (Low)", anthropic, 45,
                   intel: 57.9, code: 55.2, agentic: 56.5, math: 63.2,
                   speed: 96, ttft: 1.3, taskSec: 8, inPrice: 4.0, outPrice: 20.0, swe: 66.4, gpqa: 76.5),
+            model("demo-claude-fable-55", "Claude Fable 5.5", anthropic, 22,
+                  intel: 61.4, code: 57.0, agentic: 58.2, math: 64.0,
+                  speed: 68, ttft: 2.0, taskSec: 14, inPrice: 6.0, outPrice: 30.0, swe: 68.5, gpqa: 79.0),
             model("demo-claude-sonnet-55-med", "Claude Sonnet 5.5 (Medium)", anthropic, 55,
                   intel: 60.2, code: 58.6, agentic: 59.1, math: 65.4,
                   speed: 112, ttft: 1.0, taskSec: 7.5, inPrice: 2.0, outPrice: 10.0, swe: 70.2, gpqa: 78.1),
@@ -221,9 +224,15 @@ enum ModelIntelligenceDemoData {
             model("demo-gpt-62-sol-high", "GPT-6.2 Sol (High)", openai, 50,
                   intel: 65.8, code: 63.1, agentic: 65.4, math: 78.2,
                   speed: 62, ttft: 3.6, taskSec: 18, inPrice: 2.5, outPrice: 12.0, swe: 75.6, gpqa: 85.4),
+            model("demo-gpt-62-sol-xhigh", "GPT-6.2 Sol (XHigh)", openai, 15,
+                  intel: 66.4, code: 63.8, agentic: 66.1, math: 79.5,
+                  speed: 39, ttft: 6.1, taskSec: 27, inPrice: 5.0, outPrice: 24.0, swe: 76.4, gpqa: 86.2),
             model("demo-gemini-4-pro-high", "Gemini 4 Pro (High)", google, 68,
                   intel: 63.5, code: 59.4, agentic: 60.8, math: 74.6,
                   speed: 74, ttft: 2.6, taskSec: 15, inPrice: 4.0, outPrice: 20.0, swe: 70.9, gpqa: 84.3),
+            model("demo-gemini-4-ultra", "Gemini 4 Ultra (High)", google, 18,
+                  intel: 65.1, code: 61.0, agentic: 62.4, math: 76.8,
+                  speed: 44, ttft: 4.5, taskSec: 23, inPrice: 7.0, outPrice: 35.0, swe: 73.0, gpqa: 85.9),
             model("demo-gemini-4-flash", "Gemini 4 Flash", google, 42,
                   intel: 57.5, code: 54.0, agentic: 52.8, math: 66.8,
                   speed: 182, ttft: 0.6, taskSec: 4, inPrice: 1.5, outPrice: 7.5, swe: 63.1, gpqa: 75.4),
@@ -299,6 +308,8 @@ enum ModelIntelligenceDemoData {
             "demo-gemini-4-flash",
         ]
         prefs.favorites = ["demo-claude-opus-55-high", "demo-gpt-62-sol-med"]
+        prefs.rosterInitializedFromProviders = true
+        prefs.disabledReasoningTiers = [.xhigh, .max]
         prefs.watchlist = ["demo-gpt-62-astra-high", "demo-deepseek-v4-reason", "demo-grok-45-beta", "demo-qwen-local-zero"]
         prefs.baselineModelID = "demo-claude-opus-55-high"
         prefs.accessOverrides = [
@@ -805,7 +816,63 @@ final class ModelIntelligenceStore: ObservableObject {
         } else {
             preferences.baselineModelID = ids.sorted().first
         }
+        preferences.rosterInitializedFromProviders = true
         preferences.defaultScope = .overview
+    }
+
+    func autoInitializeRosterIfNeeded(activeReadings: [ProviderReading]) {
+        guard let catalog, !isDemoCatalog, !preferences.rosterInitializedFromProviders, preferences.roster.isEmpty else { return }
+        let primaryID = preferences.visiblePrioritizedBenchmarks.first(where: { $0.category == .quality })?.id
+            ?? IntelligenceMetric.intelligence.rawValue
+        let auto = RosterHierarchyBuilder.autoSelectedRoster(
+            catalog: catalog,
+            activeReadings: activeReadings,
+            disabledTiers: preferences.disabledReasoningTiers,
+            primaryMetricID: primaryID
+        )
+        preferences.roster = auto.roster
+        preferences.baselineModelID = auto.baselineID
+        preferences.rosterInitializedFromProviders = true
+    }
+
+    func syncRosterFromActiveProviders(activeReadings: [ProviderReading]) {
+        guard let catalog else { return }
+        let primaryID = preferences.visiblePrioritizedBenchmarks.first(where: { $0.category == .quality })?.id
+            ?? IntelligenceMetric.intelligence.rawValue
+        let auto = RosterHierarchyBuilder.autoSelectedRoster(
+            catalog: catalog,
+            activeReadings: activeReadings,
+            disabledTiers: preferences.disabledReasoningTiers,
+            primaryMetricID: primaryID
+        )
+        preferences.roster = auto.roster
+        preferences.baselineModelID = auto.baselineID
+        preferences.rosterInitializedFromProviders = true
+    }
+
+    func toggleProviderNode(_ provider: RosterHierarchyBuilder.ProviderNode) {
+        var copy = preferences
+        RosterHierarchyBuilder.toggleProvider(provider, preferences: &copy)
+        preferences = copy
+    }
+
+    func toggleFamilyNode(_ family: RosterHierarchyBuilder.FamilyNode) {
+        var copy = preferences
+        RosterHierarchyBuilder.toggleFamily(family, preferences: &copy)
+        preferences = copy
+    }
+
+    func toggleVariantModel(_ model: AAModel) {
+        var copy = preferences
+        RosterHierarchyBuilder.toggleVariant(model, preferences: &copy)
+        preferences = copy
+    }
+
+    func toggleReasoningTier(_ tier: CanonicalReasoningTier, activeReadings: [ProviderReading]) {
+        guard let catalog else { return }
+        var copy = preferences
+        RosterHierarchyBuilder.toggleReasoningTier(tier, in: catalog, activeReadings: activeReadings, preferences: &copy)
+        preferences = copy
     }
 
     func saveWorkload(_ workload: RepresentativeWorkload) {

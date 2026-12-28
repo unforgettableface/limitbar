@@ -287,4 +287,73 @@ struct ModelIntelligenceTests {
         #expect(rec?.preferredModelIsConstrained == true)
         #expect(rec?.constrainedReason?.contains("Claude") == true)
     }
+
+    @Test func autoProviderSelectionAndHierarchicalFamilyAndReasoningToggles() throws {
+        let now = Date()
+        let src = SourceDevice(id: "mac", name: "Mac")
+        func reading(_ id: ProviderID, _ name: String) -> ProviderReading {
+            ProviderReading(quota: ProviderQuota(id: id, name: name, kind: .cli, status: .ok, measuredAt: now), source: src, generatedAt: now, origin: .collector)
+        }
+        let active = [reading(.claude, "Claude"), reading(.codex, "Codex"), reading(.gemini, "Gemini")]
+
+        let ant = AAModel.Creator(id: "anthropic", name: "Anthropic")
+        let oai = AAModel.Creator(id: "openai", name: "OpenAI")
+        let goo = AAModel.Creator(id: "google", name: "Google")
+        let dsk = AAModel.Creator(id: "deepseek", name: "DeepSeek")
+
+        let models: [AAModel] = [
+            .init(id: "opus-med", name: "Claude Opus 5.5 (Medium)", slug: "opus-med", release_date: "2026-12-01", model_creator: ant, evaluations: ["artificial_analysis_intelligence_index": 63.6]),
+            .init(id: "opus-high", name: "Claude Opus 5.5 (High)", slug: "opus-high", release_date: "2026-12-01", model_creator: ant, evaluations: ["artificial_analysis_intelligence_index": 65.4]),
+            .init(id: "fable", name: "Claude Fable 5.5", slug: "fable", release_date: "2026-12-10", model_creator: ant, evaluations: ["artificial_analysis_intelligence_index": 61.4]),
+            .init(id: "sol-med", name: "GPT-6.2 Sol (Medium)", slug: "sol-med", release_date: "2026-12-05", model_creator: oai, evaluations: ["artificial_analysis_intelligence_index": 62.6]),
+            .init(id: "sol-xhigh", name: "GPT-6.2 Sol (XHigh)", slug: "sol-xhigh", release_date: "2026-12-05", model_creator: oai, evaluations: ["artificial_analysis_intelligence_index": 66.4]),
+            .init(id: "gem-pro", name: "Gemini 4 Pro (High)", slug: "gem-pro", release_date: "2026-12-04", model_creator: goo, evaluations: ["artificial_analysis_intelligence_index": 63.5]),
+            .init(id: "gem-ultra", name: "Gemini 4 Ultra (High)", slug: "gem-ultra", release_date: "2026-12-08", model_creator: goo, evaluations: ["artificial_analysis_intelligence_index": 65.1]),
+            .init(id: "ds-v4", name: "DeepSeek V4 (Thinking)", slug: "ds-v4", release_date: "2026-12-12", model_creator: dsk, evaluations: ["artificial_analysis_intelligence_index": 63.8]),
+        ]
+        let catalog = AACatalog(models: models, fetchedAt: now, indexVersion: 5.1)
+
+        // 1. Auto-selection picks Claude, ChatGPT, Gemini (excluding DeepSeek, Fable, Ultra, and XHigh)
+        let auto = RosterHierarchyBuilder.autoSelectedRoster(catalog: catalog, activeReadings: active)
+        #expect(auto.roster == ["opus-med", "opus-high", "sol-med", "gem-pro"])
+        #expect(auto.baselineID == "opus-high")
+
+        var prefs = ModelIntelligencePreferences()
+        prefs.roster = auto.roster
+        prefs.baselineModelID = auto.baselineID
+        prefs.rosterInitializedFromProviders = true
+
+        // 2. Toggle XHigh ON adds GPT-6.2 Sol (XHigh) across active families; OFF removes it cleanly
+        RosterHierarchyBuilder.toggleReasoningTier(.xhigh, in: catalog, activeReadings: active, preferences: &prefs)
+        #expect(prefs.roster.contains("sol-xhigh"))
+        #expect(!prefs.disabledReasoningTiers.contains(.xhigh))
+
+        RosterHierarchyBuilder.toggleReasoningTier(.xhigh, in: catalog, activeReadings: active, preferences: &prefs)
+        #expect(!prefs.roster.contains("sol-xhigh"))
+        #expect(prefs.disabledReasoningTiers.contains(.xhigh))
+
+        // 3. Toggle Fable family ON and OFF
+        let tree = RosterHierarchyBuilder.buildTree(catalog: catalog, activeReadings: active, preferences: prefs)
+        let claude = try #require(tree.first(where: { $0.id == "anthropic" }))
+        #expect(claude.displayName == "Claude")
+        let fable = try #require(claude.families.first(where: { $0.title.contains("Fable") }))
+        RosterHierarchyBuilder.toggleFamily(fable, preferences: &prefs)
+        #expect(prefs.roster.contains("fable"))
+        RosterHierarchyBuilder.toggleFamily(fable, preferences: &prefs)
+        #expect(!prefs.roster.contains("fable"))
+
+        // 4. Toggle Gemini provider OFF and back ON restores prior selection
+        let gemini = try #require(tree.first(where: { $0.id == "google" }))
+        #expect(gemini.displayName == "Gemini")
+        RosterHierarchyBuilder.toggleProvider(gemini, preferences: &prefs)
+        #expect(!prefs.roster.contains("gem-pro"))
+        RosterHierarchyBuilder.toggleProvider(gemini, preferences: &prefs)
+        #expect(prefs.roster.contains("gem-pro"))
+
+        // 5. Codable round-trip preserves new hierarchy fields
+        let decoded = try JSONDecoder().decode(ModelIntelligencePreferences.self, from: JSONEncoder().encode(prefs))
+        #expect(decoded.rosterInitializedFromProviders == true)
+        #expect(decoded.disabledReasoningTiers == prefs.disabledReasoningTiers)
+        #expect(decoded.rememberedProviderModels == prefs.rememberedProviderModels)
+    }
 }

@@ -178,14 +178,52 @@ public struct BenchmarkDescriptor: Identifiable, Codable, Equatable, Hashable, S
 
 // MARK: - Reasoning Variant Parser (never merges distinct model IDs)
 
+public enum CanonicalReasoningTier: String, Codable, CaseIterable, Sendable, Identifiable {
+    case standard, low, medium, high, xhigh, max
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "XHigh"
+        case .max: "Max"
+        }
+    }
+    public var shortTitle: String {
+        switch self {
+        case .standard: "Std"
+        case .low: "Low"
+        case .medium: "Med"
+        case .high: "High"
+        case .xhigh: "XHigh"
+        case .max: "Max"
+        }
+    }
+}
+
 public struct ReasoningVariantInfo: Equatable, Hashable, Sendable {
     public let familyKey: String
     public let familyTitle: String
     public let variantLabel: String?
-    /// Ordered low-to-high where known (0=non-reasoning/minimal, 1=low, 2=medium, 3=high, 4=xhigh, 5=max/adaptive).
+    /// Ordered low-to-high where known (0=non-reasoning/minimal, 1=low, 2=medium, 3=high, 4=xhigh, 5=max/adaptive/ultra).
     public let effortRank: Int?
 
     public var isDistinctVariant: Bool { variantLabel != nil }
+
+    public var canonicalTier: CanonicalReasoningTier {
+        guard variantLabel != nil, let rank = effortRank else { return .standard }
+        switch rank {
+        case 0: return .standard
+        case 1: return .low
+        case 2: return .medium
+        case 3: return .high
+        case 4: return .xhigh
+        case 5: return .max
+        default: return .standard
+        }
+    }
 }
 
 // MARK: - Artificial Analysis Models
@@ -272,6 +310,7 @@ public struct AAModel: Codable, Identifiable, Equatable, Sendable {
             ("extra high", "XHigh", 4),
             ("high", "High", 3),
             ("max", "Max", 5),
+            ("ultra", "Ultra", 5),
             ("adaptive", "Adaptive", 5),
             ("thinking", "Thinking", 3),
             ("reasoning", "Reasoning", 3),
@@ -304,6 +343,7 @@ public struct AAModel: Codable, Identifiable, Equatable, Sendable {
             ("-medium", "Medium", 2),
             ("-high", "High", 3),
             ("-max", "Max", 5),
+            ("-ultra", "Ultra", 5),
             ("-thinking", "Thinking", 3),
         ]
         for entry in suffixMap where slugLower.hasSuffix(entry.suffix) {
@@ -592,6 +632,9 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
     public var providerLinks: [String: ProviderID] = [:]
     public var acknowledgedDigestIDs: Set<String> = []
     public var councilEndpointURL: String? = nil
+    public var rosterInitializedFromProviders: Bool = false
+    public var disabledReasoningTiers: Set<CanonicalReasoningTier> = [.xhigh, .max]
+    public var rememberedProviderModels: [String: Set<String>] = [:]
 
     public init() {}
 
@@ -600,6 +643,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         case baselineModelID, favorites, accessOverrides, prioritizedBenchmarks, hiddenBenchmarks
         case defaultSortMetricID, defaultChartMode, defaultScope
         case workloads, selectedWorkloadID, providerLinks, acknowledgedDigestIDs, councilEndpointURL
+        case rosterInitializedFromProviders, disabledReasoningTiers, rememberedProviderModels
     }
 
     public init(from decoder: Decoder) throws {
@@ -624,6 +668,9 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         providerLinks = try c.decodeIfPresent([String: ProviderID].self, forKey: .providerLinks) ?? [:]
         acknowledgedDigestIDs = try c.decodeIfPresent(Set<String>.self, forKey: .acknowledgedDigestIDs) ?? []
         councilEndpointURL = try c.decodeIfPresent(String.self, forKey: .councilEndpointURL)
+        rosterInitializedFromProviders = try c.decodeIfPresent(Bool.self, forKey: .rosterInitializedFromProviders) ?? false
+        disabledReasoningTiers = try c.decodeIfPresent(Set<CanonicalReasoningTier>.self, forKey: .disabledReasoningTiers) ?? [.xhigh, .max]
+        rememberedProviderModels = try c.decodeIfPresent([String: Set<String>].self, forKey: .rememberedProviderModels) ?? [:]
     }
 
     public var activeWorkload: RepresentativeWorkload {

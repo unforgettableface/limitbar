@@ -27,6 +27,7 @@ struct ModelIntelligenceView: View {
     @State private var showKey = false
     @State private var keyEntry = ""
     @State private var showPersonalize = false
+    @State private var showProvidersAndTiers = false
     @State private var showCouncilSync = false
     @State private var showWorkloads = false
     @State private var showSnapshots = false
@@ -109,11 +110,15 @@ struct ModelIntelligenceView: View {
                 scope = modelStore.preferences.defaultScope
                 chartMode = modelStore.preferences.defaultChartMode
                 sortMetricID = modelStore.preferences.defaultSortMetricID
+                modelStore.autoInitializeRosterIfNeeded(activeReadings: roomies.trackedReadings)
                 if selectedModelIDBinding.wrappedValue == nil {
                     selectedModelIDBinding.wrappedValue = baselineModel?.id ?? rosterModels.first?.id
                 }
             }
             Task { await modelStore.syncCouncilIfAvailable(force: false) }
+        }
+        .onChange(of: modelStore.catalog?.fetchedAt) { _, _ in
+            modelStore.autoInitializeRosterIfNeeded(activeReadings: roomies.trackedReadings)
         }
         .onChange(of: chartMode) { _, new in modelStore.preferences.defaultChartMode = new }
         .onChange(of: sortMetricID) { _, new in modelStore.preferences.defaultSortMetricID = new }
@@ -133,6 +138,7 @@ struct ModelIntelligenceView: View {
         }
         .sheet(isPresented: $showKey) { apiKeySheet }
         .sheet(isPresented: $showPersonalize) { PersonalizeBenchmarksSheet(modelStore: modelStore) }
+        .sheet(isPresented: $showProvidersAndTiers) { ProviderRosterSheet(modelStore: modelStore).environmentObject(roomies) }
         .sheet(isPresented: $showCouncilSync) { CouncilSyncSheet(modelStore: modelStore) }
         .sheet(isPresented: $showWorkloads) { WorkloadEditorSheet(modelStore: modelStore) }
         .sheet(isPresented: $showSnapshots) { SnapshotHistorySheet(modelStore: modelStore) }
@@ -268,6 +274,7 @@ struct ModelIntelligenceView: View {
             }
 
             Menu {
+                Button("Providers & reasoning tiers", systemImage: "checklist") { showProvidersAndTiers = true }
                 Button("API key", systemImage: "key") { showKey = true }
                 Button("Council evidence & sync", systemImage: "person.badge.shield.checkmark") { showCouncilSync = true }
                 Button("Workloads", systemImage: "dial.medium") { showWorkloads = true }
@@ -329,74 +336,27 @@ struct ModelIntelligenceView: View {
     }
 
     private func quickRosterBuilder(inlineInspector: Bool) -> some View {
-        let trackedProviders = Set(roomies.trackedReadings.map(\.id))
-        let suggested = catalogModels.filter { m in
-            guard let pid = ModelBrandStyle.providerID(for: m) else { return false }
-            return trackedProviders.contains(pid)
-        }.prefix(16)
-        let pool = suggested.isEmpty ? Array(catalogModels.prefix(16)) : Array(suggested)
-
-        return ScrollView {
+        ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Pick your models in seconds")
-                        .font(.headline)
-                    Text("Select the exact variants you use or have access to. You can adjust benchmarks, baseline, and watchlist anytime.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                LazyVStack(spacing: 8) {
-                    ForEach(pool) { m in
-                        let picked = quickPickedIDs.contains(m.id)
-                        let isBase = quickBaselineID == m.id
-                        Button {
-                            if picked {
-                                quickPickedIDs.remove(m.id)
-                                if quickBaselineID == m.id { quickBaselineID = quickPickedIDs.first }
-                            } else {
-                                quickPickedIDs.insert(m.id)
-                                if quickBaselineID == nil { quickBaselineID = m.id }
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(picked ? Color.accentColor : .secondary)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(m.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                                    Text(m.model_creator.name).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if isBase {
-                                    Text("Baseline")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(Color.accentColor)
-                                } else {
-                                    Text(ModelBrandStyle.formatValue(m.value(for: primaryQualityBenchmark.id), descriptor: primaryQualityBenchmark))
-                                        .font(.subheadline.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(11)
-                            .phoneGlassCard(cornerRadius: 14)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
+                ProviderModelHierarchyView(
+                    modelStore: modelStore,
+                    activeReadings: roomies.trackedReadings,
+                    showsHeaderSummary: false
+                )
                 HStack {
                     Button("Browse all \(catalogModels.count)") { scope = .discover }
                         .buttonStyle(.bordered)
                     Spacer()
-                    Button("Build Dashboard (\(quickPickedIDs.count))") {
-                        modelStore.applyQuickRoster(quickPickedIDs, baseline: quickBaselineID)
+                    Button("Open Overview (\(modelStore.preferences.roster.count))") {
+                        modelStore.preferences.rosterInitializedFromProviders = true
                         scope = .overview
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(quickPickedIDs.isEmpty)
+                    .disabled(modelStore.preferences.roster.isEmpty)
                 }
             }
             .padding(.horizontal, inlineInspector ? 0 : 12)
+            .padding(.bottom, 16)
         }
     }
 
@@ -520,12 +480,19 @@ struct ModelIntelligenceView: View {
             )
         }
 
-        // Roster header & sort menu
-        HStack {
+        // Roster header, quick Providers & Tiers toggle & sort menu
+        HStack(spacing: 10) {
             Text("Your Roster (\(rosterModels.count))")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             Spacer()
+            Button {
+                showProvidersAndTiers = true
+            } label: {
+                Label("Providers & Tiers", systemImage: "checklist")
+                    .font(.caption.weight(.semibold))
+            }
+            .accessibilityIdentifier("models-providers-tiers-button")
             Button("Save") { saveRosterName = ""; showSaveRoster = true }
                 .font(.caption.weight(.medium))
             Menu {
@@ -542,6 +509,39 @@ struct ModelIntelligenceView: View {
             }
         }
         .padding(.horizontal, 4)
+
+        // Compact 1-tap reasoning-tier pill strip
+        if let catalog = modelStore.catalog {
+            let tiers = RosterHierarchyBuilder.availableTiers(in: catalog)
+            if !tiers.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(tiers) { tier in
+                            let enabled = !modelStore.preferences.disabledReasoningTiers.contains(tier)
+                            Button {
+                                withAnimation(.spring(response: 0.22, dampingFraction: 0.8)) {
+                                    modelStore.toggleReasoningTier(tier, activeReadings: roomies.trackedReadings)
+                                }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: enabled ? "checkmark" : "xmark")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                    Text(tier.shortTitle)
+                                        .font(.system(size: 11, weight: enabled ? .semibold : .medium))
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(enabled ? Color.primary : Color.secondary)
+                                .background(Capsule().fill(enabled ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.04)))
+                                .overlay(Capsule().strokeBorder(enabled ? Color.accentColor.opacity(0.45) : Color.secondary.opacity(0.2), lineWidth: 0.6))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("overview-tier-toggle-\(tier.rawValue)")
+                        }
+                    }
+                }
+            }
+        }
 
         ForEach(rosterModels) { model in
             modelCard(model, bridge: bridge, compactContext: false, inlineInspector: inlineInspector)
@@ -598,7 +598,7 @@ struct ModelIntelligenceView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Metric").font(.caption.bold()).frame(height: 44, alignment: .bottomLeading)
                     ForEach(cols) { desc in
-                        let rowLabel = desc.unit == "pts" ? desc.shortTitle : "\(desc.shortTitle) (\(desc.unit))"
+                        let rowLabel = (desc.unit == "pts" || desc.shortTitle.contains(desc.unit)) ? desc.shortTitle : "\(desc.shortTitle) (\(desc.unit))"
                         Text(rowLabel)
                             .font(.caption2.weight(.semibold))
                             .lineLimit(1)

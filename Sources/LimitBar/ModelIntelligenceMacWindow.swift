@@ -444,6 +444,7 @@ struct MacModelIntelligenceWorkspaceView: View {
     @State private var selectedModelID: String? = nil
     @State private var keyEntry = ""
     @State private var showKeySheet = false
+    @State private var showProvidersSheet = false
 
     private var readings: [ProviderReading] {
         let now = Date()
@@ -494,6 +495,7 @@ struct MacModelIntelligenceWorkspaceView: View {
                             .disabled(modelStore.councilSyncing)
                             .fixedSize()
                     }
+                    Button("Providers & Tiers") { showProvidersSheet = true }.fixedSize()
                     Button("API Key") { showKeySheet = true }.fixedSize()
                     Button("Refresh") { Task { await modelStore.refresh() } }
                         .disabled(modelStore.refreshing || !modelStore.configured)
@@ -574,6 +576,9 @@ struct MacModelIntelligenceWorkspaceView: View {
             }
             .padding(20)
             .frame(width: 400)
+        }
+        .sheet(isPresented: $showProvidersSheet) {
+            MacProviderHierarchySheet(modelStore: modelStore, activeReadings: readings)
         }
     }
 
@@ -805,6 +810,154 @@ struct MacModelIntelligenceWorkspaceView: View {
         if k.contains("google") { return Color(red: 0.28, green: 0.54, blue: 0.98) }
         if k.contains("deepseek") { return .teal }
         return .accentColor
+    }
+}
+
+private struct MacProviderHierarchySheet: View {
+    @ObservedObject var modelStore: MacModelIntelligenceStore
+    let activeReadings: [ProviderReading]
+    @Environment(\.dismiss) private var dismiss
+    @State private var expandedProviders: Set<String> = []
+    @State private var expandedFamilies: Set<String> = []
+
+    private var tree: [RosterHierarchyBuilder.ProviderNode] {
+        guard let catalog = modelStore.catalog else { return [] }
+        return RosterHierarchyBuilder.buildTree(catalog: catalog, activeReadings: activeReadings, preferences: modelStore.preferences)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Providers, Models & Reasoning Levels").font(.headline)
+                    Text("Auto-select your active Mac providers, then expand arrows to toggle individual families or tiers.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Auto-select") {
+                    guard let catalog = modelStore.catalog else { return }
+                    let auto = RosterHierarchyBuilder.autoSelectedRoster(
+                        catalog: catalog,
+                        activeReadings: activeReadings,
+                        disabledTiers: modelStore.preferences.disabledReasoningTiers
+                    )
+                    modelStore.preferences.roster = auto.roster
+                    modelStore.preferences.baselineModelID = auto.baselineID
+                    modelStore.preferences.rosterInitializedFromProviders = true
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Done") { dismiss() }
+            }
+
+            if let catalog = modelStore.catalog {
+                HStack(spacing: 6) {
+                    Text("Tiers:").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(RosterHierarchyBuilder.availableTiers(in: catalog)) { tier in
+                        let on = !modelStore.preferences.disabledReasoningTiers.contains(tier)
+                        Toggle(tier.title, isOn: Binding(
+                            get: { on },
+                            set: { _ in
+                                var copy = modelStore.preferences
+                                RosterHierarchyBuilder.toggleReasoningTier(tier, in: catalog, activeReadings: activeReadings, preferences: &copy)
+                                modelStore.preferences = copy
+                            }
+                        ))
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                    }
+                }
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(tree) { provider in
+                        let isExp = expandedProviders.contains(provider.id)
+                        let selCount = provider.selectedCount(in: modelStore.preferences.roster)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Toggle(isOn: Binding(
+                                    get: { selCount > 0 },
+                                    set: { _ in
+                                        var copy = modelStore.preferences
+                                        RosterHierarchyBuilder.toggleProvider(provider, preferences: &copy)
+                                        modelStore.preferences = copy
+                                    }
+                                )) {
+                                    HStack(spacing: 6) {
+                                        Text(provider.displayName).font(.subheadline.bold())
+                                        if provider.isUsedInRoomies {
+                                            Text("Active").font(.system(size: 9, weight: .bold)).foregroundStyle(.green)
+                                        }
+                                        Text("\(selCount)/\(provider.allModelIDs.count)").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .toggleStyle(.checkbox)
+                                Spacer()
+                                Button {
+                                    if isExp { expandedProviders.remove(provider.id) }
+                                    else { expandedProviders.insert(provider.id) }
+                                } label: {
+                                    Image(systemName: isExp ? "chevron.down" : "chevron.right")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if isExp {
+                                ForEach(provider.families) { family in
+                                    let fExp = expandedFamilies.contains(family.id)
+                                    let fSel = family.selectedCount(in: modelStore.preferences.roster)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack {
+                                            Toggle(isOn: Binding(
+                                                get: { fSel > 0 },
+                                                set: { _ in
+                                                    var copy = modelStore.preferences
+                                                    RosterHierarchyBuilder.toggleFamily(family, preferences: &copy)
+                                                    modelStore.preferences = copy
+                                                }
+                                            )) {
+                                                Text(family.title).font(.caption.weight(.semibold))
+                                            }
+                                            .toggleStyle(.checkbox)
+                                            Spacer()
+                                            if family.hasMultipleVariantsOrTier {
+                                                Button {
+                                                    if fExp { expandedFamilies.remove(family.id) }
+                                                    else { expandedFamilies.insert(family.id) }
+                                                } label: {
+                                                    Image(systemName: fExp ? "chevron.down" : "chevron.right").font(.caption)
+                                                }
+                                                .buttonStyle(.plain)
+                                            }
+                                        }
+                                        .padding(.leading, 20)
+                                        if fExp {
+                                            ForEach(family.variants) { v in
+                                                Toggle(isOn: Binding(
+                                                    get: { modelStore.preferences.roster.contains(v.id) },
+                                                    set: { _ in
+                                                        var copy = modelStore.preferences
+                                                        RosterHierarchyBuilder.toggleVariant(v, preferences: &copy)
+                                                        modelStore.preferences = copy
+                                                    }
+                                                )) {
+                                                    Text(v.reasoningVariant.variantLabel ?? "Standard").font(.caption)
+                                                }
+                                                .toggleStyle(.checkbox)
+                                                .padding(.leading, 40)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 560, height: 520)
     }
 }
 #endif
