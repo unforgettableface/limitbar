@@ -268,6 +268,8 @@ struct PadWorkspaceView: View {
                         padUsageView
                     case .providers:
                         padProvidersView
+                    case .models:
+                        ModelIntelligenceView()
                     }
                 }
             }
@@ -340,6 +342,9 @@ struct PadWorkspaceView: View {
                     sidebarRow(.pulse, title: "Pulse", symbol: "sparkles", badge: alerts.isEmpty ? nil : "\(alerts.count)")
                     sidebarRow(.usage, title: "Usage", symbol: "chart.bar.fill", badge: nil)
                     sidebarRow(.providers, title: "Providers", symbol: "switch.2", badge: "\(store.readings.count)")
+                    #if DEBUG || ROOMIES_INTERNAL_TEST
+                    sidebarRow(.models, title: "Models", symbol: "chart.bar.xaxis", badge: nil)
+                    #endif
                 }
                 .padding(.horizontal, 12)
 

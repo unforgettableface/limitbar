@@ -105,8 +105,16 @@ public struct CouncilBenchmarkReport: Codable, Sendable {
     public var global: [Entry] { leaderboards["__global__"]?.entries ?? [] }
 }
 
+public struct SavedModelRoster: Codable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var modelIDs: Set<String>
+    public init(name: String, modelIDs: Set<String>) { self.name = name; self.modelIDs = modelIDs }
+}
+
 public struct ModelIntelligencePreferences: Codable, Sendable {
     public var roster: Set<String> = []
+    public var savedRosters: [SavedModelRoster]? = nil
     public var watchlist: Set<String> = []
     public var comparisons: [SavedModelComparison] = []
     // Explicit user mapping, never infer reasoning level or identity from a similar name.

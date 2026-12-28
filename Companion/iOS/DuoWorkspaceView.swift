@@ -75,12 +75,7 @@ struct DuoCoverWorkspaceView: View {
                     .padding(.top, 4)
 
                     PhoneSegmented(
-                        items: [
-                            (DashboardView.Page.limits, "Limits", "gauge.medium"),
-                            (DashboardView.Page.pulse, "Pulse", "sparkles"),
-                            (DashboardView.Page.usage, "Usage", "chart.bar.fill"),
-                            (DashboardView.Page.providers, "Providers", "switch.2"),
-                        ],
+                        items: DashboardView.Page.segments,
                         selection: $page,
                         height: 30,
                         font: 11.5
@@ -97,6 +92,8 @@ struct DuoCoverWorkspaceView: View {
                             UsageTabView()
                         case .providers:
                             coverProvidersList
+                        case .models:
+                            ModelIntelligenceView()
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -406,12 +403,7 @@ struct DuoBookWorkspaceView: View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
                 PhoneSegmented(
-                    items: [
-                        (DashboardView.Page.limits, "Limits", "gauge.medium"),
-                        (DashboardView.Page.pulse, "Pulse", "sparkles"),
-                        (DashboardView.Page.usage, "Usage", "chart.bar.fill"),
-                        (DashboardView.Page.providers, "Providers", "switch.2"),
-                    ],
+                    items: DashboardView.Page.segments,
                     selection: $page,
                     height: 32,
                     font: 11.5
@@ -443,6 +435,8 @@ struct DuoBookWorkspaceView: View {
                     UsageTabView()
                 case .providers:
                     bookProvidersLeft
+                case .models:
+                    ModelIntelligenceView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -510,6 +504,8 @@ struct DuoBookWorkspaceView: View {
                 bookPulseIntelligenceRight
             case .usage:
                 bookUsageRight
+            case .models:
+                Text("Model Intelligence is open on the left").font(.subheadline).foregroundStyle(.secondary)
             case .providers:
                 bookProvidersRight
             }

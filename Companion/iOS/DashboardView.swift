@@ -2,7 +2,15 @@ import LimitBarKit
 import SwiftUI
 
 struct DashboardView: View {
-    enum Page: String, CaseIterable, Hashable { case limits, pulse, usage, providers }
+    enum Page: String, CaseIterable, Hashable { case limits, pulse, usage, providers, models
+        static var segments: [(Page, String, String?)] {
+            var items: [(Page, String, String?)] = [(.limits, "Limits", "gauge.medium"), (.pulse, "Pulse", "sparkles"), (.usage, "Usage", "chart.bar.fill"), (.providers, "Providers", "switch.2")]
+            #if DEBUG || ROOMIES_INTERNAL_TEST
+            items.append((.models, "Models", "chart.bar.xaxis"))
+            #endif
+            return items
+        }
+    }
 
     @EnvironmentObject private var store: CompanionStore
     @StateObject private var tracking = RoomTracking.shared
@@ -50,15 +58,10 @@ struct DashboardView: View {
                 PhoneBackdropView()
                 VStack(spacing: 0) {
                     PhoneSegmented(
-                        items: [
-                            (Page.limits, "Limits", "gauge.medium"),
-                            (Page.pulse, "Pulse", "sparkles"),
-                            (Page.usage, "Usage", "chart.bar.fill"),
-                            (Page.providers, "Providers", "switch.2"),
-                        ],
+                        items: Page.segments,
                         selection: $page,
                         height: 34,
-                        font: 12.5
+                        font: Page.segments.count > 4 ? 11 : 12.5
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -85,6 +88,8 @@ struct DashboardView: View {
                             UsageTabView()
                         case .providers:
                             providersPage
+                        case .models:
+                            ModelIntelligenceView()
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,7 +97,7 @@ struct DashboardView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .overlay(alignment: .bottomTrailing) {
-                if barVisible || voiceOver || store.snapshot.isEmpty || page != .limits {
+                if page != .models && (barVisible || voiceOver || store.snapshot.isEmpty || page != .limits) {
                     ControlPill(sort: $sort, showSettings: $showSettings, showSort: page == .limits, touched: revealBar)
                         .padding(.trailing, 16).padding(.bottom, 8)
                         .transition(.move(edge: .trailing).combined(with: .opacity))

@@ -28,11 +28,13 @@ struct ModelIntelligenceTests {
     @Test func preferencesRoundTrip() throws {
         var p = ModelIntelligencePreferences()
         p.roster = ["a"]; p.watchlist = ["b"]
+        p.savedRosters = [.init(name: "Personal", modelIDs: ["a"])]
         p.comparisons = [.init(name: "Work", modelIDs: ["a","b"], metric: .coding)]
         p.councilLinks = ["a":"seat|model|cli"]
         let restored = try JSONDecoder().decode(ModelIntelligencePreferences.self, from: JSONEncoder().encode(p))
         #expect(restored.roster == p.roster)
         #expect(restored.watchlist == p.watchlist)
+        #expect(restored.savedRosters?.first?.modelIDs == ["a"])
         #expect(restored.comparisons == p.comparisons)
         #expect(restored.councilLinks == p.councilLinks)
     }
