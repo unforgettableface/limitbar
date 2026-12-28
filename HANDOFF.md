@@ -2,6 +2,24 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
+## State (December 28, 2026)
+
+- Roomies Mac 1.1.0, branch `codex/roomies-menu-queue-20261228`, tested implementation `873d22061f89e10bfbd075bcd5b7812b008d4d80` on canonical main `a0c03ddbe1bb1a3f7a4a315c457111e594466e29`.
+- The Mac menu bar follows all four saved Limits sort options and takes its providers from the same queue, subject to the existing per-provider **In menu bar** switch. Missing and unknown readings preserve their existing display and sort handling. Claude and Duet still share one card.
+- SwiftPM passed 122 tests, including three focused Mac queue tests. The Mac production target built successfully. The same offline Limits fixture rendered identically before and after.
+- The isolated Mac test app launched, but macOS returned AX error `-25204` for its panel and status item. A real click, immediate visible reordering and persistence across an actual Mac app restart still need verification.
+
+## Decisions
+
+- Read the existing `limitsSort` preference in both surfaces. Keep provider enablement, the menu-bar visibility switches and their existing defaults keys.
+- Keep this handoff on the scoped branch pending the Mac UI check.
+
+## Next
+
+- In a coordinated Mac session, switch among Default order, both reset sorts and Use first with providers whose resets differ. Check the status item immediately after each change. Hide a provider from the menu bar and confirm the remaining icons follow Limits. Quit and reopen, then check the sort and visibility again.
+
+## Previous receipts
+
 ## Model Intelligence V32 owner-test lineage (December 27, 2026)
 
 - **Branch & version:** `jose/model-intelligence-20261227` reconciled into **V32 (32)** over V31 `0fe5d40`, provider marks `9b63a81` (`aa166a2`), Pro pricing `a010d86` (`fbbec57`), and `ea5df93`. Mac app version remains `1.1.0`.
@@ -25,7 +43,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - Pre-existing `scripts/leakcheck.sh` history items remain untouched; `origin/main..HEAD` checked clean.
 - **Cleanup:** Disposable QA simulator removed; pre-existing user simulators untouched; temporary scratch/derived build directories removed after preserving evidence archives externally.
 
-## State (December 27, 2026)
+## Multiplatform state (December 27, 2026)
 
 - **Branch & version:** `main` build **V31 (31)** — multiplatform companion suite (`LimitBarWatch` + `LimitBarWatchWidgets`, universal iOS/iPadOS `LimitBarCompanion` with `PadWorkspaceView` & `DuoWorkspaceView`, `LimitBarVision`, `LimitBarTV`, and `LimitBarSync`). All platforms read normalized v1 `QuotaEnvelope` via `CloudQuotaSync`, App Group files, or `WatchSyncBridge` (`WCSession`); companion apps never contact AI providers directly or use browser cookies, tokens, or private APIs.
 - **New & expanded companion apps:**
@@ -57,7 +75,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - Live account reads for `grok`, `kiro-cli`, `amp`, `grokbot`, `cursor`, and `openrouter` await interactive user sign-in.
   - `scripts/leakcheck.sh` still fails on historical commits (pre-existing); `origin/main..HEAD` checked clean.
 
-## Decisions
+## Previous decisions
 
 - All work stays in this fork. Never push to the upstream LimitBar repo.
 - Never push a lowercase `v*` tag. It starts the public release workflow. Use `test/roomies-V<n>`.
@@ -67,7 +85,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - Claude is one provider, usage shows whole dollars, and the Rainbow edge is off by default.
 - The upstream MIT notice ships with every copy.
 
-## Next
+## Previous follow-ups
 
 1. Provision the new multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) in Apple Developer portal, connect paired test devices, and install/read back signed V32 builds (including WatchConnectivity and CloudKit sync checks).
 2. Install the `iOS 27.3` simulator runtime when available to verify native dual-display `iPhone Duo` Cover/Book/Tent transitions and live `UIHingeInteraction` events.
