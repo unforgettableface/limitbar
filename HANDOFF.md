@@ -2,6 +2,13 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
+## Model Intelligence owner-test branch (December 27, 2026)
+
+- `jose/model-intelligence-20261227`, base canonical V31 `0fe5d40`; feature source `d04d8d4` (core `73a501e`). No pricing or bundle-identity shipping changes touched.
+- Internal/Debug-only Models tab on iPhone, iPad and Duo: free paginated AA catalog, private device Keychain, local named rosters/watchlist/comparisons, exact stable IDs, release comparisons, explicit Council JSON identity links, missing values preserved. Real AA data and credentials must never enter Git or commercial releases.
+- First focused core tests (3/3) and iOS simulator build passed before final refinements. Final build and full-suite verification pending; do not promote or install over a newer signed build until verified. Source-only independent critique completed and refinements applied.
+- Next: verify final build, inspect setup/catalog on dedicated simulator, then owner-test with free key and private Council export. No paid plan or API calls required for build.
+
 ## State (December 27, 2026)
 
 - **Branch & version:** `main` build **V31 (31)** — multiplatform companion suite (`LimitBarWatch` + `LimitBarWatchWidgets`, universal iOS/iPadOS `LimitBarCompanion` with `PadWorkspaceView` & `DuoWorkspaceView`, `LimitBarVision`, `LimitBarTV`, and `LimitBarSync`). All platforms read normalized v1 `QuotaEnvelope` via `CloudQuotaSync`, App Group files, or `WatchSyncBridge` (`WCSession`); companion apps never contact AI providers directly or use browser cookies, tokens, or private APIs.
