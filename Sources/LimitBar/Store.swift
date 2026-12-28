@@ -148,8 +148,9 @@ final class Store: ObservableObject {
             return s.state != .missing && s.state != .disabled
         }
     }
-    /// Vendors the menu bar shows: the panel's, minus those switched off for the bar.
-    var inBar: [Vendor] { installed.filter { ProviderSettings.inBar($0) } }
+    var providerQueue: ProviderQueue {
+        ProviderQueue(installed: installed, snapshots: snaps, duetActive: ProviderSettings.duetPromoActive())
+    }
 
     /// Settings changed (Providers page): re-publish so the bar and panel redraw, fetch what was turned on.
     func settingsChanged(_ v: Vendor) {

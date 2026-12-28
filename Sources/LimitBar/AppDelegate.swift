@@ -36,7 +36,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = item.button else { return }
-        tray = PassThroughHostingView(rootView: TrayView(store: store))
+        tray = PassThroughHostingView(rootView: TrayView(store: store, ui: ui))
         tray.translatesAutoresizingMaskIntoConstraints = false
         button.addSubview(tray)
         NSLayoutConstraint.activate([tray.centerXAnchor.constraint(equalTo: button.centerXAnchor),
@@ -50,7 +50,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         store.$snaps.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.resizeItem(); self.resizePanel()
+                self.resizePanel()
                 MacResetReminders.shared.sync(resets: self.store.bankedResets)
             }
         }.store(in: &subs)
@@ -63,14 +63,15 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         store.$busy.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.resizePanel() }
         }.store(in: &subs)
-        store.$barResetTimes.combineLatest(store.$barBankedReset).dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            DispatchQueue.main.async { self?.resizeItem() }
-        }.store(in: &subs)
-        // Countdowns in the menu bar move on their own, and can change its width.
+        // Resize after SwiftUI receives a change to readings, visibility, or the shared sort.
+        store.objectWillChange.merge(with: ui.$sort.dropFirst().map { _ in () })
+            .receive(on: RunLoop.main).sink { [weak self] _ in
+                DispatchQueue.main.async { self?.resizeItem() }
+            }.store(in: &subs)
+        // A time-based rank can change at a reset even when the countdown labels are hidden.
         Timer.publish(every: 60, tolerance: 10, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            guard let self = self, self.store.barResetTimes || self.store.barBankedReset else { return }
+            guard let self, self.ui.sort != .standard || self.store.barResetTimes || self.store.barBankedReset else { return }
             self.store.objectWillChange.send()
-            DispatchQueue.main.async { self.resizeItem() }
         }.store(in: &subs)
         // Typing needs the keyboard; the panel takes it without bringing the app forward.
         ui.$addingReset.filter { $0 != nil }.receive(on: RunLoop.main).sink { [weak self] _ in
