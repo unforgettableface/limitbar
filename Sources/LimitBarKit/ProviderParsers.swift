@@ -32,11 +32,13 @@ public struct ParsedProviderReading: Equatable, Sendable {
     public var issue: String?
     public var subscriptionRenewalAt: Date?
     public var promoExpiresAt: Date?
+    public var bankedResets: [Date]?
 
     public init(status: ProviderStatus, plan: String = "", headlineIndex: Int? = nil,
                 windows: [ParsedProviderWindow] = [], balances: [QuotaBalance] = [],
                 notes: [String] = [], measuredAt: Date? = nil, issue: String? = nil,
-                subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil) {
+                subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil,
+                bankedResets: [Date]? = nil) {
         self.status = status
         self.plan = plan
         self.headlineIndex = headlineIndex
@@ -47,6 +49,7 @@ public struct ParsedProviderReading: Equatable, Sendable {
         self.issue = issue
         self.subscriptionRenewalAt = subscriptionRenewalAt
         self.promoExpiresAt = promoExpiresAt
+        self.bankedResets = bankedResets
     }
 
     public static func status(_ s: ProviderStatus, issue: String? = nil) -> ParsedProviderReading {
@@ -143,7 +146,8 @@ enum ParserHelpers {
         let hints = [
             "not logged in", "not signed in", "please log in", "please sign in", "login required",
             "unauthenticated", "unauthorized", "no credentials", "not authenticated",
-            "authentication required", "gh auth login", "kiro-cli login", "session expired"
+            "authentication required", "gh auth login", "kiro-cli login", "grok login",
+            "amp login", "invalid or missing api key", "session expired"
         ]
         return hints.contains { t.contains($0) }
     }
@@ -658,3 +662,398 @@ public enum CursorUsageParser {
         }
     }
 }
+
+// MARK: - Grok Build CLI parser (`grok usage --json` v2.x)
+
+/// Parses `grok usage --json` (Grok Build 2.x) and ACP `_x.ai/account/usage` payloads.
+/// Hard invariants enforced:
+/// - `noBillingData`, `noPersonalLimit`, or missing finite percent/denominator NEVER produces 0% or available.
+/// - `unlimited` is shown as a labeled balance rather than a fake 0% bar.
+/// - On-demand / prepaid spend stays in `balances`, never mixed into the plan quota percentage.
+public enum GrokUsageParser {
+    public static func parse(_ data: Data, now: Date = Date()) -> ParsedProviderReading {
+        let rawText = ParserHelpers.stripANSI(String(decoding: data.prefix(4096), as: UTF8.self))
+        if ParserHelpers.looksSignedOut(rawText) { return .status(.signedOut) }
+
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return .status(.failed, issue: "grok gave no readable usage output")
+        }
+
+        if let kind = (obj["kind"] as? String)?.lowercased() {
+            if kind == "signed_out" || kind == "signedout" { return .status(.signedOut) }
+            if kind == "nobillingdata" || kind == "apikey" || kind == "modelendpoint" {
+                return .status(.failed, issue: "Grok account reports no plan quota (\(kind))")
+            }
+        }
+
+        let plan = (obj["plan"] as? String) ?? (obj["subscription_tier"] as? String) ?? ""
+        let periodStr = ((obj["period"] as? String) ?? "weekly").lowercased()
+        let isMonthly = periodStr.contains("month")
+        let isWeekly = periodStr.contains("week") || !isMonthly
+        let resetAt = ParserHelpers.isoDate(obj["resetsAtMs"] ?? obj["resetsAt"] ?? obj["resets_at"])
+
+        var windows: [ParsedProviderWindow] = []
+        var balances: [QuotaBalance] = []
+        var notes: [String] = []
+
+        let unlimited = ParserHelpers.boolValue(obj["unlimited"]) == true
+        if unlimited {
+            balances.append(QuotaBalance(label: "Grok Build plan", value: "Unlimited", usedPercent: nil,
+                                         footnote: plan.isEmpty ? nil : plan))
+        } else if let usedPct = ParserHelpers.finiteDouble(obj["usedPercent"] ?? obj["creditUsagePercent"]),
+                  usedPct >= 0, usedPct <= 100 {
+            windows.append(ParsedProviderWindow(
+                label: isMonthly ? "Monthly credits" : (isWeekly ? "Weekly credits" : "Credits"),
+                shortLabel: isMonthly ? "m" : (isWeekly ? "w" : ""),
+                period: isMonthly ? .month : .week,
+                usedPercent: usedPct,
+                resetsAt: resetAt
+            ))
+        } else if let usedCents = ParserHelpers.finiteDouble(obj["usedCents"]),
+                  let limitCents = ParserHelpers.finiteDouble(obj["limitCents"]),
+                  limitCents > 0, usedCents >= 0 {
+            let pct = max(0, min(100, usedCents / limitCents * 100.0))
+            windows.append(ParsedProviderWindow(
+                label: isMonthly ? "Monthly spend" : "Spend limit",
+                shortLabel: isMonthly ? "m" : "w",
+                period: isMonthly ? .month : .week,
+                usedPercent: pct,
+                resetsAt: resetAt
+            ))
+            balances.append(QuotaBalance(
+                label: "Spend allowance",
+                value: String(format: "$%.2f / $%.0f", usedCents / 100.0, limitCents / 100.0),
+                usedPercent: pct,
+                footnote: "Plan spend cap"
+            ))
+        }
+
+        if let prepaid = ParserHelpers.finiteDouble(obj["prepaidBalance"]), prepaid >= 0 {
+            balances.append(QuotaBalance(
+                label: "Prepaid balance",
+                value: String(format: "$%.2f", prepaid > 500 ? prepaid / 100.0 : prepaid),
+                usedPercent: nil,
+                footnote: "Prepaid credits"
+            ))
+        }
+        if ParserHelpers.boolValue(obj["isUnifiedBillingUser"]) == true {
+            notes.append("Unified xAI billing — shared across Grok Build and Grok Bot")
+        }
+        if ParserHelpers.boolValue(obj["partialFailure"]) == true {
+            notes.append("Grok reported partial usage telemetry")
+        }
+
+        guard !windows.isEmpty || !balances.isEmpty else {
+            return .status(.failed, issue: "grok reported no verifiable quota")
+        }
+
+        return ParsedProviderReading(
+            status: .ok,
+            plan: plan,
+            headlineIndex: windows.isEmpty ? nil : 0,
+            windows: windows,
+            balances: balances,
+            notes: notes,
+            measuredAt: now
+        )
+    }
+}
+
+// MARK: - Grok Bot parser (`grok.com/dashboard/billing` & Sand usage status)
+
+/// Parses Grok Bot's quota/usage payload (weekly usage %, trial credit expiry, on-demand spend cap,
+/// billing cycle renewal, banked free resets, and unified-billing awareness).
+/// Hard invariants enforced:
+/// - `usesPooledEnterpriseAllowance == true` or `hasNonZeroIncludedLimit == false` without finite capacity
+///   NEVER produces fake 0% or available status.
+/// - `sandTrialCredits` expiration (`promoExpiresAt`) is kept strictly distinct from weekly reset and billing renewal.
+/// - Unified billing flag is surfaced clearly so shared pools are never silently double-counted.
+public enum GrokBotUsageParser {
+    public static func parse(_ d: [String: Any], now: Date = Date()) -> ParsedProviderReading {
+        if ParserHelpers.boolValue(d["usesPooledEnterpriseAllowance"]) == true {
+            return .status(.failed, issue: "Grok Bot uses pooled enterprise allowance (individual % unavailable)")
+        }
+
+        let plan = formatPlan(
+            grokLabel: d["grokPlanLabel"] as? String ?? d["includedUsageSuperGrokPlan"] as? String,
+            planName: d["planName"] as? String ?? d["plan"] as? String,
+            isUnified: ParserHelpers.boolValue(d["isUnified"]) == true
+        )
+        let resetAt = ParserHelpers.isoDate(d["nextResetTimestampUtc"] ?? d["nextResetMs"] ?? d["resetsAt"])
+        let renewalAt = ParserHelpers.isoDate(d["billingCycleEndMs"] ?? d["billingCycleEnd"] ?? d["renewalAt"])
+
+        var windows: [ParsedProviderWindow] = []
+        var balances: [QuotaBalance] = []
+        var notes: [String] = []
+        var promoExpiry: Date? = nil
+        var bankedDates: [Date]? = nil
+
+        let hasIncluded = ParserHelpers.boolValue(d["hasNonZeroIncludedLimit"]) != false
+        if hasIncluded, let pct = ParserHelpers.finiteDouble(d["usagePercent"] ?? d["percentUsed"]),
+           pct >= 0, pct <= 100 {
+            windows.append(ParsedProviderWindow(
+                label: "Weekly usage",
+                shortLabel: "w",
+                period: .week,
+                usedPercent: pct,
+                resetsAt: resetAt
+            ))
+        }
+
+        // Promotional / trial credits (distinct expiration date!)
+        if let trial = d["sandTrialCredits"] as? [String: Any],
+           let totalCents = ParserHelpers.finiteDouble(trial["totalCents"]), totalCents > 0,
+           let remCents = ParserHelpers.finiteDouble(trial["remainingCents"]), remCents >= 0 {
+            let exp = ParserHelpers.isoDate(trial["expiresMs"] ?? trial["expiresAt"])
+            if exp == nil || exp! > now {
+                promoExpiry = exp
+                let clampedRem = min(remCents, totalCents)
+                let usedPct = max(0, min(100, (1.0 - clampedRem / totalCents) * 100.0))
+                windows.append(ParsedProviderWindow(
+                    label: "Trial credits",
+                    shortLabel: "c",
+                    period: .credit,
+                    usedPercent: usedPct,
+                    resetsAt: exp
+                ))
+                balances.append(QuotaBalance(
+                    label: "Trial credits",
+                    value: String(format: "$%.2f left of $%.0f", clampedRem / 100.0, totalCents / 100.0),
+                    usedPercent: usedPct,
+                    footnote: exp.map { "Promotional credits expire \($0.formatted(date: .abbreviated, time: .omitted))" }
+                ))
+            }
+        }
+
+        // On-demand / additional spend limit (separate from included weekly quota)
+        if let spend = (d["spendLimitUsage"] ?? d["onDemandUsage"]) as? [String: Any],
+           let usedCents = ParserHelpers.finiteDouble(spend["usedCents"]), usedCents >= 0 {
+            let limitCents = ParserHelpers.finiteDouble(spend["limitCents"])
+            let spendRenewal = ParserHelpers.isoDate(spend["resetTimestampMs"] ?? spend["billingCycleEndMs"])
+            if let lim = limitCents, lim > 0 {
+                let pct = max(0, min(100, usedCents / lim * 100.0))
+                balances.append(QuotaBalance(
+                    label: "Additional usage",
+                    value: String(format: "$%.2f / $%.0f", usedCents / 100.0, lim / 100.0),
+                    usedPercent: pct,
+                    footnote: spendRenewal.map { "Cycle renews \($0.formatted(date: .abbreviated, time: .omitted))" }
+                ))
+            } else if usedCents > 0 {
+                balances.append(QuotaBalance(
+                    label: "Additional usage",
+                    value: String(format: "$%.2f", usedCents / 100.0),
+                    usedPercent: nil,
+                    footnote: "On-demand spend"
+                ))
+            }
+        }
+
+        // Banked free resets when reported by Grok Bot
+        if let rawResets = d["bankedResets"] as? [Any] {
+            let parsed = rawResets.compactMap { item -> Date? in
+                if let dict = item as? [String: Any] {
+                    return ParserHelpers.isoDate(dict["expiresAt"] ?? dict["expiresMs"])
+                }
+                return ParserHelpers.isoDate(item)
+            }.sorted()
+            if !parsed.isEmpty { bankedDates = parsed }
+        }
+
+        if ParserHelpers.boolValue(d["isUnified"]) == true {
+            notes.append("Unified billing plan — verify shared pool overlap with Grok Build")
+        }
+
+        guard !windows.isEmpty || !balances.isEmpty else {
+            return .status(.failed, issue: "Grok Bot reported no verifiable quota")
+        }
+
+        let isPaid = !plan.isEmpty && !plan.lowercased().contains("free")
+        return ParsedProviderReading(
+            status: .ok,
+            plan: plan,
+            headlineIndex: windows.isEmpty ? nil : 0,
+            windows: windows,
+            balances: balances,
+            notes: notes,
+            measuredAt: now,
+            subscriptionRenewalAt: isPaid ? renewalAt : nil,
+            promoExpiresAt: promoExpiry,
+            bankedResets: bankedDates
+        )
+    }
+
+    private static func formatPlan(grokLabel: String?, planName: String?, isUnified: Bool) -> String {
+        if let g = grokLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty { return g }
+        if let p = planName?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
+        return isUnified ? "SuperGrok" : ""
+    }
+}
+
+// MARK: - Amp CLI parser (`amp usage`)
+
+/// Parses Sourcegraph Amp CLI (`amp usage`) output.
+/// Hard invariants enforced:
+/// - Signed-out (`Invalid or missing API key` / `amp login`) returns `.signedOut`.
+/// - Missing numeric denominator or balance returns `.failed`, never 0% or available.
+public enum AmpUsageParser {
+    public static func parse(_ rawOutput: String, now: Date = Date(), timeZone: TimeZone = .current) -> ParsedProviderReading {
+        let cleaned = ParserHelpers.stripANSI(rawOutput).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return .status(.failed, issue: "amp gave no usage output") }
+        if ParserHelpers.looksSignedOut(cleaned) { return .status(.signedOut) }
+
+        if cleaned.hasPrefix("{"), let data = cleaned.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return parseJSON(obj, now: now)
+        }
+
+        let lines = cleaned.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        var plan = ""
+        var windows: [ParsedProviderWindow] = []
+        var balances: [QuotaBalance] = []
+        let notes: [String] = []
+
+        for line in lines {
+            let lower = line.lowercased()
+            if plan.isEmpty {
+                if lower.contains("amp free") || lower.contains("free tier") { plan = "Amp Free" }
+                else if lower.contains("enterprise") { plan = "Amp Enterprise" }
+                else if lower.contains("team") { plan = "Amp Team" }
+                else if lower.contains("pro") { plan = "Amp Pro" }
+            }
+
+            // Dollar ratio: "$6.50 / $10.00 remaining" or "$3.50 / $10.00 used"
+            if let m = dollarRatio(line) {
+                let isRemaining = lower.contains("remaining") || lower.contains("left")
+                let rem = isRemaining ? m.numerator : max(0, m.denominator - m.numerator)
+                let usedPct = max(0, min(100, (1.0 - rem / m.denominator) * 100.0))
+                let isDaily = lower.contains("daily") || lower.contains("day") || lower.contains("free")
+                let reset = ParserHelpers.naturalDate(line, now: now, timeZone: timeZone)?.date
+                let label = isDaily ? "Daily grant" : "Credit allowance"
+                windows.append(ParsedProviderWindow(
+                    label: label,
+                    shortLabel: isDaily ? "d" : "m",
+                    period: isDaily ? .day : .month,
+                    usedPercent: usedPct,
+                    resetsAt: reset,
+                    resetIsDateOnly: reset != nil
+                ))
+                balances.append(QuotaBalance(
+                    label: label,
+                    value: String(format: "$%.2f / $%.2f left", rem, m.denominator),
+                    usedPercent: usedPct,
+                    footnote: lower.contains("replenish") ? line : nil
+                ))
+            } else if lower.contains("balance") || lower.contains("credits"),
+                      let amt = singleDollar(line) {
+                balances.append(QuotaBalance(
+                    label: lower.contains("paid") || lower.contains("top") ? "Paid credits" : "Credit balance",
+                    value: String(format: "$%.2f", amt),
+                    usedPercent: nil,
+                    footnote: nil
+                ))
+            }
+        }
+
+        guard !windows.isEmpty || !balances.isEmpty else {
+            return .status(.failed, issue: "No verifiable credit numbers in amp usage")
+        }
+        return ParsedProviderReading(
+            status: .ok,
+            plan: plan,
+            headlineIndex: windows.isEmpty ? nil : 0,
+            windows: windows,
+            balances: balances,
+            notes: notes,
+            measuredAt: now
+        )
+    }
+
+    private static func parseJSON(_ obj: [String: Any], now: Date) -> ParsedProviderReading {
+        let plan = (obj["plan"] as? String) ?? (obj["tier"] as? String) ?? ""
+        var windows: [ParsedProviderWindow] = []
+        var balances: [QuotaBalance] = []
+        if let total = ParserHelpers.finiteDouble(obj["limit"] ?? obj["total"]), total > 0 {
+            let rem = ParserHelpers.finiteDouble(obj["remaining"])
+                ?? ParserHelpers.finiteDouble(obj["used"]).map { max(0, total - $0) }
+            if let r = rem, r >= 0 {
+                let pct = max(0, min(100, (1.0 - min(r, total) / total) * 100.0))
+                windows.append(ParsedProviderWindow(
+                    label: "Credit allowance", shortLabel: "d", period: .day,
+                    usedPercent: pct, resetsAt: ParserHelpers.isoDate(obj["resetsAt"] ?? obj["resets_at"])
+                ))
+                balances.append(QuotaBalance(
+                    label: "Credit allowance",
+                    value: String(format: "$%.2f / $%.2f left", min(r, total), total),
+                    usedPercent: pct
+                ))
+            }
+        }
+        guard !windows.isEmpty || !balances.isEmpty else {
+            return .status(.failed, issue: "No verifiable credit numbers in Amp JSON")
+        }
+        return ParsedProviderReading(status: .ok, plan: plan, headlineIndex: 0, windows: windows, balances: balances, measuredAt: now)
+    }
+
+    private static func dollarRatio(_ line: String) -> (numerator: Double, denominator: Double)? {
+        let pattern = #"\$([0-9]+(?:\.[0-9]{1,2})?)\s*(?:/|of)\s*\$([0-9]+(?:\.[0-9]{1,2})?)"#
+        guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
+              let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let r1 = Range(m.range(at: 1), in: line),
+              let r2 = Range(m.range(at: 2), in: line),
+              let a = Double(line[r1]), let b = Double(line[r2]),
+              a.isFinite, b.isFinite, b > 0, a >= 0, a <= b + 0.01 else { return nil }
+        return (min(a, b), b)
+    }
+
+    private static func singleDollar(_ line: String) -> Double? {
+        guard let re = try? NSRegularExpression(pattern: #"\$([0-9]+(?:\.[0-9]{1,2})?)"#),
+              let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let r = Range(m.range(at: 1), in: line),
+              let val = Double(line[r]), val.isFinite, val >= 0 else { return nil }
+        return val
+    }
+}
+
+// MARK: - OpenRouter parser (`https://openrouter.ai/api/v1/credits` in isolated WebKit session)
+
+/// Parses OpenRouter's credits & usage payload for multi-model tracking (DeepSeek, Qwen, Kimi, GLM, MiniMax, Llama, etc.).
+/// Hard invariants enforced:
+/// - `total_credits <= 0` or missing numbers NEVER report 0% used or available.
+public enum OpenRouterUsageParser {
+    public static func parse(_ d: [String: Any], now: Date = Date()) -> ParsedProviderReading {
+        let payload = (d["data"] as? [String: Any]) ?? d
+        guard let total = ParserHelpers.finiteDouble(payload["total_credits"]),
+              let used = ParserHelpers.finiteDouble(payload["total_usage"]),
+              total > 0, used >= 0 else {
+            return .status(.failed, issue: "OpenRouter reported no prepaid credit pool")
+        }
+        let clampedUsed = min(used, total)
+        let remaining = max(0, total - clampedUsed)
+        let usedPct = max(0, min(100, (clampedUsed / total) * 100.0))
+
+        let window = ParsedProviderWindow(
+            label: "Prepaid credits",
+            shortLabel: "c",
+            period: .other,
+            usedPercent: usedPct,
+            resetsAt: nil
+        )
+        let balance = QuotaBalance(
+            label: "OpenRouter balance",
+            value: String(format: "$%.2f left of $%.2f", remaining, total),
+            usedPercent: usedPct,
+            footnote: "Multi-model prepaid credit pool"
+        )
+        let plan = (d["tier"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Pay-as-you-go"
+        return ParsedProviderReading(
+            status: .ok,
+            plan: plan,
+            headlineIndex: 0,
+            windows: [window],
+            balances: [balance],
+            notes: ["Covers DeepSeek, Qwen, Kimi, GLM, MiniMax, Llama & frontier models"],
+            measuredAt: now
+        )
+    }
+}
+

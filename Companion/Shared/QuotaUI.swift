@@ -225,9 +225,12 @@ enum ProviderPalette {
         case .codex: return Color(red: 0x2F / 255, green: 0xA3 / 255, blue: 0x7C / 255)
         case .gemini, .geminiApp: return Color(red: 0x4A / 255, green: 0x67 / 255, blue: 0xE8 / 255)
         case .grok: return Color(red: 0x5C / 255, green: 0x6B / 255, blue: 0x7E / 255)
+        case .grokBot: return Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255)
         case .copilot: return Color(red: 0x2F / 255, green: 0x6F / 255, blue: 0xEB / 255)
-        case .kiro: return Color(red: 0x7C / 255, green: 0x3A / 255, blue: 0xED / 255)
+        case .kiro: return Color(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255)
+        case .amp: return Color(red: 0xE1 / 255, green: 0x1D / 255, blue: 0x48 / 255)
         case .cursor: return Color(red: 0x0D / 255, green: 0x94 / 255, blue: 0x88 / 255)
+        case .openRouter: return Color(red: 0x4F / 255, green: 0x46 / 255, blue: 0xE5 / 255)
         case .muse: return Color(red: 0x0E / 255, green: 0x67 / 255, blue: 0xDE / 255)
         case .devin: return Color(red: 0x0A / 255, green: 0x7A / 255, blue: 0x89 / 255)
         default: return .accentColor
@@ -240,9 +243,12 @@ enum ProviderPalette {
         case .codex: return "terminal.fill"
         case .gemini, .geminiApp: return "sparkles"
         case .grok: return "bolt.fill"
+        case .grokBot: return "bubble.left.and.exclamationmark.bubble.right.fill"
         case .copilot: return "chevron.left.forwardslash.chevron.right"
         case .kiro: return "wand.and.stars"
+        case .amp: return "bolt.circle.fill"
         case .cursor: return "cube.fill"
+        case .openRouter: return "point.3.connected.trianglepath.dotted"
         case .muse: return "waveform"
         case .devin: return "cpu.fill"
         default: return "circle.grid.2x2.fill"

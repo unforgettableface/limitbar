@@ -25,9 +25,12 @@ enum Ink {
         case .codex: return pair(0x107D5C, 0x5AD2A4)
         case .gemini, .geminiApp: return pair(0x4A54D6, 0x9CA4FF)
         case .grok: return pair(0x3A4A5E, 0xD2DDE9)
+        case .grokBot: return pair(0x6D28D9, 0xC4B5FD)
         case .copilot: return pair(0x2F6FEB, 0x79C0FF)
         case .kiro: return pair(0x7C3AED, 0xB794F4)
+        case .amp: return pair(0xE11D48, 0xFDA4AF)
         case .cursor: return pair(0x0D9488, 0x5EEAD4)
+        case .openRouter: return pair(0x4F46E5, 0xA5B4FC)
         case .muse: return pair(0x0E67DE, 0x76B9FF)
         case .devin: return pair(0x0A7A89, 0x6AD9E6)
         }

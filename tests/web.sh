@@ -106,6 +106,15 @@ pcheck duetpromo-signedout.json "d['read']=='signedOut' and any('expired' in n f
 pcheck duetpromo-staleorg.json "d['read']=='staleOrg'" "cached organization no longer valid → rediscover"
 pcheck duetpromo-ratelimited.json "d['read']=='failed' and any('rate limiting' in n for n in d['notes'])" "429"
 
+# --- Grok Bot (first-party grok.com billing read) ---
+check grokbot grokbot-ok.json "d['state']=='ok' and d['bar']['used']==42 and d['plan']=='SuperGrok' and len(d.get('resetCredits',[]))==1" "weekly %, plan label, banked resets"
+check grokbot grokbot-ok.json "d.get('promoExpiresAt')=='2026-12-15T23:59:59Z' and d.get('subscriptionRenewalAt')=='2026-12-31T00:00:00Z' and d['bar']['resetsAt']=='2026-12-09T00:00:00Z'" "separates quota reset, trial credit expiry, and subscription renewal"
+check grokbot grokbot-pooled.json "d['state']=='failed' and $W==[]" "pooled enterprise allowance without individual limit refuses fake 0% capacity"
+
+# --- OpenRouter (prepaid multi-model credits) ---
+check openrouter openrouter-ok.json "d['state']=='ok' and round(d['bar']['used'])==25 and any('37.50' in e['value'] for e in d.get('extras',[]))" "25% used with 37.50 left of 50.00"
+check openrouter openrouter-zero.json "d['state']=='failed' and $W==[]" "zero total_credits refuses fake 0% available"
+
 # --- no secret-looking strings can come out of a fixture run ---
 if grep -R -l -E 'auth1_[A-Za-z0-9]{10}|eyJ[A-Za-z0-9_-]{20}|Bearer ' "$F" >/dev/null; then echo "FAIL fixtures hold a token-like string"; fail=1; else echo "ok   fixtures hold no token-like strings"; fi
 

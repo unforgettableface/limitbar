@@ -27,7 +27,8 @@ if args.contains("--probe") {
         case .grok: all[v.rawValue] = Fetch.grok()
         case .copilot: all[v.rawValue] = Fetch.copilot()
         case .kiro: all[v.rawValue] = Fetch.kiro()
-        case .cursor, .muse, .devin, .geminiApp:
+        case .amp: all[v.rawValue] = Fetch.amp()
+        case .grokBot, .cursor, .openRouter, .muse, .devin, .geminiApp:
             // Web providers only with `--probe --web` (the plain probe stays the four CLIs, as upstream):
             // only when turned on and signed in here; one hidden fetch each, ≤ 30 s.
             guard args.contains("--web") else { continue }
@@ -97,15 +98,20 @@ if args.contains("--publish-outbox") {
     exit(0)
 }
 
-// `LimitBar --parse-cli <copilot|kiro> <file>`: pure CLI parser check on a fixture file (zero subprocesses).
+// `LimitBar --parse-cli <copilot|kiro|grok|amp> <file>`: pure CLI parser check on a fixture file (zero subprocesses).
 if let i = args.firstIndex(of: "--parse-cli"), i + 2 < args.count,
-   let v = Vendor(rawValue: args[i + 1]), (v == .copilot || v == .kiro) {
+   let v = Vendor(rawValue: args[i + 1]), (v == .copilot || v == .kiro || v == .grok || v == .amp) {
     let now = args.firstIndex(of: "--now").flatMap { j in j + 1 < args.count ? Double(args[j + 1]) : nil }
         .map { Date(timeIntervalSince1970: $0) } ?? Date()
     let raw = (try? Data(contentsOf: URL(fileURLWithPath: args[i + 2]))) ?? Data()
-    let parsed: ParsedProviderReading = v == .copilot
-        ? CopilotUsageParser.parse(raw, now: now)
-        : KiroUsageParser.parse(String(decoding: raw, as: UTF8.self), now: now, timeZone: TimeZone(identifier: "UTC")!)
+    let parsed: ParsedProviderReading
+    switch v {
+    case .copilot: parsed = CopilotUsageParser.parse(raw, now: now)
+    case .kiro: parsed = KiroUsageParser.parse(String(decoding: raw, as: UTF8.self), now: now, timeZone: TimeZone(identifier: "UTC")!)
+    case .grok: parsed = GrokUsageParser.parse(raw, now: now)
+    case .amp: parsed = AmpUsageParser.parse(String(decoding: raw, as: UTF8.self), now: now, timeZone: TimeZone(identifier: "UTC")!)
+    default: parsed = .status(.failed)
+    }
     let snap = Fetch.snapshot(v, from: parsed)
     let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; enc.dateEncodingStrategy = .iso8601
     print(String(decoding: (try? enc.encode(snap)) ?? Data(), as: UTF8.self))

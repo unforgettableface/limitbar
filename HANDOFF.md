@@ -31,11 +31,13 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - iOS/iPadOS/Duo unit & logic suite (`LimitBarCompanionTests`, ad-hoc simulator signing): **23/23 passed, 0 failures** (`CompanionTests` 10/10 including form-factor classification, Duo crease-avoidance, and real-collector overwrite protection; `LiveActivityFreshnessTests` 10/10; `ProStoreTests` 3/3).
   - Baseline iPhone UI tests: **2/2 passed** (`AmbientWidgetsUITests`, `DashboardUITests`).
   - Independent fresh subagent critique completed across all 20 screenshots; round-2 fixes re-captured and visually verified.
+- **Reconciled Mac collector & popular-model providers (`agy/roomies-providers-grokbot-20261227`, `9b63a81`):**
+  - Added **Grok Bot** (`grokbot`), **Sourcegraph Amp** (`amp`), and **OpenRouter** (`openrouter`) across `LimitBarKit`, Mac `LimitBar`, and multiplatform `Companion/Shared/Marks.xcassets` + `BrandMarks.swift`, plus Grok 2.x/Kiro sandbox fixes and 2026 model rates (`deepseek`, `qwen`, `kimi`, `glm`, `minimax`, `llama`, `nemotron`, `grok-heavy`).
 - **Untested / remaining gaps:**
   - All simulator screenshots used offline `-RoomiesScreenshots` fixture data (`Test data`), not live provider web-page comparisons.
   - Host `iOS 27.2` simulator runtime lists `iPhone19,4` as unsupported; native dual-display `iPhone Duo` simulator boot requires `iOS 27.3`. Duo postures were verified via exact-point-frame hardware-spec geometry and unit tests.
-  - Physical test devices were offline during this session, and new bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) require Apple Developer portal provisioning before signed hardware install.
-  - Live `kiro-cli` read (CLI not installed locally), live `cursor.com` WebKit read (interactive sign-in required), and production CloudKit / StoreKit live hardware checks remain pending.
+  - New multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) require Apple Developer portal provisioning before signed hardware install.
+  - Live account reads for `grok`, `kiro-cli`, `amp`, `grokbot`, `cursor`, and `openrouter` await interactive user sign-in.
   - `scripts/leakcheck.sh` still fails on historical commits (pre-existing); `origin/main..HEAD` checked clean.
 
 ## Decisions
@@ -50,9 +52,9 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Next
 
-1. Provision the new multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) in Apple Developer portal, connect paired test devices, and install/read back signed V31 builds (including WatchConnectivity and CloudKit sync checks).
+1. Provision the new multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) in Apple Developer portal, connect paired test devices, and install/read back signed V32 builds (including WatchConnectivity and CloudKit sync checks).
 2. Install the `iOS 27.3` simulator runtime when available to verify native dual-display `iPhone Duo` Cover/Book/Tent transitions and live `UIHingeInteraction` events.
-3. Verify real provider data and optional renewal/promotion dates on hardware; sign in to Cursor under Providers (or install `kiro-cli`) if live verification of those providers is desired.
+3. Sign in to newly installed CLIs (`grok login`, `kiro-cli login`, `amp login`) and web providers (`grokbot`, `cursor`, `openrouter`) under Providers when live verification is desired.
 4. Normal App Store builds must omit `ROOMIES_INTERNAL_TEST`; run StoreKit sandbox purchase/restore/refund checks separately before any public release.
 
 **Build tip:** build outside folders that iCloud syncs and keep DerivedData on external storage (`/Volumes/Seagate/...`) while internal disk free space is tight.

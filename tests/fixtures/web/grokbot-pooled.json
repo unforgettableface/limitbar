@@ -1,0 +1,8 @@
+{
+  "outcome": "ok",
+  "data": {
+    "grokPlanLabel": "Enterprise",
+    "usesPooledEnterpriseAllowance": true,
+    "hasNonZeroIncludedLimit": false
+  }
+}

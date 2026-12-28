@@ -108,11 +108,40 @@ public enum UsageCost {
         }
 
         // --- xAI Grok family ---
-        if m.contains("grok") || v == "grok" {
-            if m.contains("mini") || m.contains("fast") {
+        if m.contains("grok") || v == "grok" || v == "grokbot" {
+            if m.contains("mini") || m.contains("fast") || m.contains("code-fast") {
                 return ModelRates(input: 0.30, cacheWrite: 0.375, cacheRead: 0.075, output: 0.50, blended: 0.38)
             }
+            if m.contains("heavy") {
+                return ModelRates(input: 6.00, cacheWrite: 7.50, cacheRead: 1.50, output: 30.00, blended: 10.00)
+            }
             return ModelRates(input: 3.00, cacheWrite: 3.75, cacheRead: 0.75, output: 15.00, blended: 5.00)
+        }
+
+        // --- Popular open-weights & frontier multi-model families (DeepSeek, Qwen, Kimi, GLM, MiniMax, Llama, Nemotron) ---
+        if m.contains("deepseek") {
+            if m.contains("r1") || m.contains("reasoner") {
+                return ModelRates(input: 0.55, cacheWrite: 0.55, cacheRead: 0.14, output: 2.19, blended: 0.90)
+            }
+            return ModelRates(input: 0.28, cacheWrite: 0.28, cacheRead: 0.07, output: 0.42, blended: 0.32)
+        }
+        if m.contains("qwen") {
+            if m.contains("coder") || m.contains("max") || m.contains("plus") {
+                return ModelRates(input: 0.40, cacheWrite: 0.50, cacheRead: 0.10, output: 1.60, blended: 0.70)
+            }
+            return ModelRates(input: 0.15, cacheWrite: 0.20, cacheRead: 0.04, output: 0.60, blended: 0.25)
+        }
+        if m.contains("kimi") || m.contains("moonshot") {
+            return ModelRates(input: 0.60, cacheWrite: 0.75, cacheRead: 0.15, output: 2.50, blended: 1.00)
+        }
+        if m.contains("glm") || m.contains("zhipu") {
+            return ModelRates(input: 0.50, cacheWrite: 0.60, cacheRead: 0.12, output: 2.00, blended: 0.85)
+        }
+        if m.contains("minimax") || m.contains("mimo") {
+            return ModelRates(input: 0.30, cacheWrite: 0.38, cacheRead: 0.08, output: 1.20, blended: 0.50)
+        }
+        if m.contains("llama") || m.contains("nemotron") {
+            return ModelRates(input: 0.20, cacheWrite: 0.25, cacheRead: 0.05, output: 0.80, blended: 0.35)
         }
 
         // --- Vendor defaults for unknown future model IDs ---
@@ -191,6 +220,18 @@ public enum UsageCost {
             if p.contains("pro+") || p.contains("pro plus") { return PlanValuation(monthly: 60, inferred: false) }
             if p.contains("team") || p.contains("business") { return PlanValuation(monthly: 40, inferred: false) }
             if p.contains("pro") { return PlanValuation(monthly: 20, inferred: false) }
+        }
+        // Grok / Grok Bot plans
+        if v == "grok" || v == "grokbot" {
+            if p.contains("heavy") { return PlanValuation(monthly: 300, inferred: false) }
+            if p.contains("supergrok") || p.contains("super grok") { return PlanValuation(monthly: 30, inferred: false) }
+            if p.contains("premium+") { return PlanValuation(monthly: 40, inferred: false) }
+            if p.contains("pro") || p.contains("bot") { return PlanValuation(monthly: 20, inferred: false) }
+        }
+        // Amp plans
+        if v == "amp" {
+            if p.contains("enterprise") { return PlanValuation(monthly: 40, inferred: false) }
+            if p.contains("pro") || p.contains("team") { return PlanValuation(monthly: 20, inferred: false) }
         }
         if p.contains("ultra") { return PlanValuation(monthly: 250, inferred: false) }
         if p.contains("chatgpt pro") || (v == "codex" && p == "pro") { return PlanValuation(monthly: 200, inferred: false) }

@@ -2,10 +2,13 @@ import Foundation
 
 enum Vendor: String, CaseIterable, Codable {
     case claude, gemini, codex, grok
-    // Prioritized CLI providers: GitHub Copilot (`gh`) and Kiro (`kiro-cli`).
-    case copilot, kiro
+    // Prioritized CLI providers: GitHub Copilot (`gh`), Kiro (`kiro-cli`), and Amp (`amp`).
+    case copilot, kiro, amp
     // Web providers (this fork): read from the vendor's own site in an isolated web session, see Web.swift.
-    case cursor, muse, devin
+    case grokBot = "grokbot"
+    case cursor
+    case openRouter = "openrouter"
+    case muse, devin
     // The consumer Gemini app's own quota (gemini.google.com → Settings → Usage limits). Independent of `gemini`,
     // which is the Antigravity CLI quota: the two are never combined.
     case geminiApp = "geminiapp"
@@ -15,8 +18,8 @@ enum Vendor: String, CaseIterable, Codable {
     enum Kind { case cli, web, shared }
     var kind: Kind {
         switch self {
-        case .claude, .gemini, .codex, .grok, .copilot, .kiro: return .cli
-        case .cursor, .muse, .devin, .geminiApp: return .web
+        case .claude, .gemini, .codex, .grok, .copilot, .kiro, .amp: return .cli
+        case .grokBot, .cursor, .openRouter, .muse, .devin, .geminiApp: return .web
         case .duet: return .shared
         }
     }
@@ -24,32 +27,36 @@ enum Vendor: String, CaseIterable, Codable {
 
     var name: String {
         ["claude": "Claude", "gemini": "Antigravity", "codex": "Codex", "grok": "Grok",
-         "copilot": "Copilot", "kiro": "Kiro", "cursor": "Cursor",
+         "grokbot": "Grok Bot", "copilot": "Copilot", "kiro": "Kiro", "amp": "Amp",
+         "cursor": "Cursor", "openrouter": "OpenRouter",
          "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini"][rawValue]!
     }
     /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out. Web providers have none.
     var cli: String {
         ["claude": "claude", "gemini": "agy", "codex": "codex", "grok": "grok",
-         "copilot": "gh", "kiro": "kiro-cli"][rawValue] ?? ""
+         "copilot": "gh", "kiro": "kiro-cli", "amp": "amp"][rawValue] ?? ""
     }
     var product: String {
         ["claude": "Claude Code", "gemini": "Google Antigravity CLI", "codex": "Codex CLI", "grok": "Grok Build",
-         "copilot": "GitHub Copilot", "kiro": "Kiro CLI", "cursor": "Cursor",
+         "grokbot": "Grok Bot", "copilot": "GitHub Copilot", "kiro": "Kiro CLI", "amp": "Amp CLI",
+         "cursor": "Cursor", "openrouter": "OpenRouter multi-model",
          "muse": "muse.ai", "devin": "Devin", "duet": "Claude plan (shared)",
          "geminiapp": "Gemini app subscription"][rawValue]!
     }
     var loginHint: String {
         ["claude": "run `claude`, then /login", "gemini": "run `agy` once and sign in",
          "codex": "run `codex login`", "grok": "run `grok login`",
-         "copilot": "run `gh auth login`", "kiro": "run `kiro-cli login`",
-         "cursor": "Sign in under Providers",
+         "grokbot": "Sign in under Providers",
+         "copilot": "run `gh auth login`", "kiro": "run `kiro-cli login`", "amp": "run `amp login`",
+         "cursor": "Sign in under Providers", "openrouter": "Sign in under Providers",
          "muse": "Sign in under Providers", "devin": "Sign in under Providers",
          "duet": "sign in to Claude Code", "geminiapp": "Sign in under Providers"][rawValue]!
     }
     /// An SVG in Resources/marks, or an SF Symbol (prefixed "sf:").
     var mark: String {
         ["claude": "claude", "gemini": "gemini", "codex": "openai", "grok": "xai",
-         "copilot": "copilot", "kiro": "kiro", "cursor": "cursor",
+         "grokbot": "grokbot", "copilot": "copilot", "kiro": "kiro", "amp": "amp",
+         "cursor": "cursor", "openrouter": "openrouter",
          "muse": "muse", "devin": "devin", "duet": "claude",
          "geminiapp": "gemini-app"][rawValue]!
     }

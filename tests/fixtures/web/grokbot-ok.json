@@ -1,0 +1,24 @@
+{
+  "outcome": "ok",
+  "data": {
+    "grokPlanLabel": "SuperGrok",
+    "usagePercent": 42,
+    "nextResetTimestampUtc": "2026-12-09T00:00:00Z",
+    "billingCycleEnd": "2026-12-31T00:00:00Z",
+    "hasNonZeroIncludedLimit": true,
+    "isUnified": true,
+    "sandTrialCredits": {
+      "totalCents": 2500,
+      "remainingCents": 1500,
+      "expiresAt": "2026-12-15T23:59:59Z"
+    },
+    "spendLimitUsage": {
+      "usedCents": 400,
+      "limitCents": 2000,
+      "billingCycleEndMs": 1798675200000
+    },
+    "bankedResets": [
+      "2026-12-10T12:00:00Z"
+    ]
+  }
+}

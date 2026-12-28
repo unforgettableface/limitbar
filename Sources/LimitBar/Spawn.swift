@@ -16,7 +16,7 @@ final class Child {
     /// A CLI that prints more than this is not answering a quota question; stop reading.
     static let maxOutput = 4 << 20
 
-    init?(_ argv: [String], env: [String: String], cwd: String = CLI.workDir) {
+    init?(_ argv: [String], env: [String: String], cwd: String = CLI.workDir, mergeStderr: Bool = false) {
         var inPipe: [Int32] = [0, 0], outPipe: [Int32] = [0, 0]
         guard pipe(&inPipe) == 0 else { return nil }
         guard pipe(&outPipe) == 0 else { close(inPipe[0]); close(inPipe[1]); return nil }
@@ -24,7 +24,11 @@ final class Child {
         posix_spawn_file_actions_init(&fa)
         posix_spawn_file_actions_adddup2(&fa, inPipe[0], 0)
         posix_spawn_file_actions_adddup2(&fa, outPipe[1], 1)
-        posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+        if mergeStderr {
+            posix_spawn_file_actions_adddup2(&fa, outPipe[1], 2)
+        } else {
+            posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+        }
         posix_spawn_file_actions_addchdir_np(&fa, cwd)
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
@@ -264,10 +268,11 @@ enum CLI {
 
     /// Run `binary` with `args` to completion under a hard deadline. nil if it could not start or timed out.
     static func run(_ binary: String, _ args: [String], timeout: TimeInterval = 20,
-                    extraEnv: [String: String] = [:], envFor: String? = nil) -> Output? {
+                    extraEnv: [String: String] = [:], envFor: String? = nil, mergeStderr: Bool = false) -> Output? {
         let start = binary == "/usr/bin/sandbox-exec" ? [binary] : launch(binary)
         guard let argv0 = start,
-              let c = Child(argv0 + args, env: env(for: envFor ?? binary).merging(extraEnv) { $1 }) else { return nil }
+              let c = Child(argv0 + args, env: env(for: envFor ?? binary).merging(extraEnv) { $1 },
+                            mergeStderr: mergeStderr) else { return nil }
         c.closeInput()
         let (data, timedOut) = c.readAll(until: Date().addingTimeInterval(timeout))
         if timedOut { c.terminate(); return nil }
