@@ -140,6 +140,20 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         #endif
     }
 
+    /// Porter routes to the existing native sign-in UI only. Never change login state from the URL.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard PorterRoute.parse(url) == .reconnectMuse,
+                  ProviderSettings.enabled(.muse) else { continue }
+            // Do not disturb a healthy session; a stale/expired state needs a current provider read.
+            guard store.snaps[.muse]?.state == .expired ||
+                  store.snaps[.muse]?.state == .signedOut else { continue }
+            MainActor.assumeIsolated {
+                SignInWindow.show(.muse) { [weak self] in self?.store.refreshOne(.muse) }
+            }
+        }
+    }
+
     private func resizeItem() {
         tray.layoutSubtreeIfNeeded()
         item.length = ceil(tray.fittingSize.width)
