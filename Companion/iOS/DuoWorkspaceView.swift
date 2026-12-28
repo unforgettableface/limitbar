@@ -11,7 +11,16 @@ struct DuoCoverWorkspaceView: View {
 
     var onEnterTent: () -> Void
 
-    @State private var page: DashboardView.Page = .limits
+    @State private var page: DashboardView.Page = {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-RoomiesPage"), idx + 1 < args.count,
+           let p = DashboardView.Page(rawValue: args[idx + 1]) {
+            return p
+        }
+        #endif
+        return .limits
+    }()
     @State private var showSettings = false
     @State private var showBanked = false
     @State private var showPaywall = false
@@ -94,6 +103,7 @@ struct DuoCoverWorkspaceView: View {
                             coverProvidersList
                         case .models:
                             ModelIntelligenceView()
+                                .padding(.bottom, 36)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -314,6 +324,7 @@ struct DuoBookWorkspaceView: View {
         return .limits
     }()
     @State private var selectedProviderID: ProviderID?
+    @State private var selectedModelID: String? = nil
     @State private var rightMode: RightLeafMode = .inspector
     @State private var showSettings = false
     @State private var showBanked = false
@@ -436,7 +447,7 @@ struct DuoBookWorkspaceView: View {
                 case .providers:
                     bookProvidersLeft
                 case .models:
-                    ModelIntelligenceView()
+                    ModelIntelligenceView(layoutMode: .compact, externalSelectedModelID: $selectedModelID)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -505,7 +516,11 @@ struct DuoBookWorkspaceView: View {
             case .usage:
                 bookUsageRight
             case .models:
-                Text("Model Intelligence is open on the left").font(.subheadline).foregroundStyle(.secondary)
+                #if DEBUG || ROOMIES_INTERNAL_TEST
+                DuoBookModelsRightLeaf(selectedModelID: $selectedModelID)
+                #else
+                EmptyView()
+                #endif
             case .providers:
                 bookProvidersRight
             }
@@ -901,4 +916,79 @@ private struct DuoQuickAddTarget: Identifiable {
     let name: String
     var id: String { name }
 }
+
+#if DEBUG || ROOMIES_INTERNAL_TEST
+/// Right leaf for unfolded iPhone Duo Book when Model Intelligence is open on the left leaf:
+/// shows live interactive charts and the baseline comparison inspector across the crease-safe spine.
+struct DuoBookModelsRightLeaf: View {
+    @Binding var selectedModelID: String?
+    @ObservedObject private var modelStore = ModelIntelligenceStore.shared
+    @EnvironmentObject private var store: CompanionStore
+    @State private var chartMode: ModelChartMode = .valueFrontier
+    @State private var showCouncilSheet = false
+
+    private var catalogModels: [AAModel] { modelStore.catalog?.models ?? [] }
+    private var rosterModels: [AAModel] {
+        catalogModels.filter { modelStore.preferences.roster.contains($0.id) }
+    }
+    private var baselineModel: AAModel? {
+        modelStore.preferences.effectiveBaselineID(in: modelStore.catalog).flatMap { modelStore.catalog?.model(id: $0) }
+    }
+    private var prioritized: [BenchmarkDescriptor] { modelStore.preferences.visiblePrioritizedBenchmarks }
+    private var primaryQuality: BenchmarkDescriptor {
+        prioritized.first(where: { $0.category == .quality }) ?? .canonical(.intelligence)
+    }
+    private var activeModel: AAModel? {
+        if let id = selectedModelID, let m = modelStore.catalog?.model(id: id) { return m }
+        return baselineModel ?? rosterModels.first ?? catalogModels.first
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                if modelStore.catalog != nil {
+                    ModelIntelligenceChartDeck(
+                        models: rosterModels.isEmpty ? Array(catalogModels.prefix(8)) : rosterModels,
+                        baselineModel: baselineModel,
+                        workload: modelStore.preferences.activeWorkload,
+                        primaryBenchmark: primaryQuality,
+                        prioritizedBenchmarks: prioritized,
+                        mode: $chartMode,
+                        selectedModelID: $selectedModelID,
+                        onInspect: { selectedModelID = $0.id }
+                    )
+                    if let active = activeModel {
+                        ModelDetailInspectorView(
+                            model: active,
+                            modelStore: modelStore,
+                            showsDismiss: false,
+                            onRequestCouncilLink: { _ in showCouncilSheet = true }
+                        )
+                    }
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "chart.xyaxis.line")
+                            .font(.largeTitle)
+                            .foregroundStyle(Color.accentColor)
+                        Text("Two-Leaf Model Intelligence")
+                            .font(.headline)
+                        Text("Connect your free Artificial Analysis key on the left leaf (or preview the demo catalog) to see interactive Pareto frontiers, diminishing-returns reasoning curves, and your personal baseline inspector here.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity)
+                    .phoneGlassCard(cornerRadius: 20)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+        .onAppear { chartMode = modelStore.preferences.defaultChartMode }
+        .onChange(of: chartMode) { _, new in modelStore.preferences.defaultChartMode = new }
+        .sheet(isPresented: $showCouncilSheet) { CouncilSyncSheet(modelStore: modelStore) }
+    }
+}
+#endif
 #endif

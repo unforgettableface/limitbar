@@ -66,6 +66,56 @@ final class CompanionTests: XCTestCase {
         XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.monthlyID))
         XCTAssertTrue(ProConfig.allEntitledProductIDs.contains(ProConfig.yearlyID))
     }
+
+    @MainActor
+    func testModelIntelligenceStorePersistsAcrossReloadAndSurvivesMissingKey() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mi-store-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store1 = ModelIntelligenceStore(overrideDirectory: dir, forceDemo: false)
+        store1.toggleRoster("model-a")
+        store1.toggleRoster("model-b")
+        store1.setBaseline("model-a")
+        store1.toggleFavorite("model-b")
+        store1.toggleBenchmarkHidden("agentic")
+        store1.preferences.defaultChartMode = .reasoningReturns
+        store1.preferences.defaultScope = .value
+        let customW = RepresentativeWorkload(name: "Nightly Suite", runsPerDay: 20, inputTokensPerRun: 50_000, outputTokensPerRun: 4_000)
+        store1.saveWorkload(customW)
+        store1.preferences.comparisons = [.init(name: "Duo", modelIDs: ["model-a", "model-b"], metric: .coding)]
+
+        // Save a cached catalog & Council JSON (n_raw = 0 must keep observedIndex nil)
+        let cat = AACatalog(models: [
+            AAModel(id: "model-a", name: "Alpha (High)", slug: "alpha-high", model_creator: .init(id: "anthropic", name: "Anthropic"),
+                    evaluations: ["artificial_analysis_intelligence_index": 64], pricing: ["price_1m_input_tokens": 4, "price_1m_output_tokens": 20])
+        ], fetchedAt: Date(), indexVersion: 5.1)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode(cat).write(to: dir.appendingPathComponent("catalog.json"))
+
+        let councilURL = dir.appendingPathComponent("council-import.json")
+        try Data("""
+        {"generated_at":"2026-12-27","total_comparisons":0,"leaderboards":{"__global__":{"entries":[{"contestant_id":"claude|alpha|cli","personal_index":50,"index_ci_low":0,"index_ci_high":100,"n_raw":0,"n_eff":0,"gate":"exploratory"}]}}}
+        """.utf8).write(to: councilURL)
+        store1.importCouncil(councilURL)
+
+        // Reload fresh store from disk to verify persistence across relaunches
+        let store2 = ModelIntelligenceStore(overrideDirectory: dir, forceDemo: false)
+        XCTAssertEqual(store2.preferences.roster, Set(["model-a", "model-b"]))
+        XCTAssertEqual(store2.preferences.baselineModelID, "model-a")
+        XCTAssertEqual(store2.preferences.favorites, Set(["model-b"]))
+        XCTAssertTrue(store2.preferences.hiddenBenchmarks.contains("agentic"))
+        XCTAssertEqual(store2.preferences.defaultChartMode, .reasoningReturns)
+        XCTAssertEqual(store2.preferences.defaultScope, .value)
+        XCTAssertEqual(store2.preferences.activeWorkload.name, "Nightly Suite")
+        XCTAssertEqual(store2.preferences.comparisons.first?.name, "Duo")
+        XCTAssertEqual(store2.catalog?.models.count, 1)
+        XCTAssertNil(store2.council?.global.first?.observedIndex)
+
+        // Refresh without key must fail gracefully while preserving cached catalog
+        await store2.refresh()
+        XCTAssertNotNil(store2.issue)
+        XCTAssertEqual(store2.catalog?.models.count, 1)
+    }
 }
 
 /// The Live Activity is redrawn by iOS without the app: its rings must age and reset on their own.

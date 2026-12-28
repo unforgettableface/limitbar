@@ -385,15 +385,18 @@ struct PhoneSegmented<T: Hashable>: View {
             ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
                 let (value, title, symbol) = item
                 let on = idx == activeIdx
-                HStack(spacing: 5) {
+                HStack(spacing: items.count > 4 ? 2.5 : 5) {
                     if let s = symbol {
-                        Image(systemName: s).font(.system(size: font - 1.5, weight: .semibold))
+                        Image(systemName: s).font(.system(size: items.count > 4 ? max(9.5, font - 1.5) : font - 1.5, weight: .semibold))
                     }
-                    Text(title).font(.system(size: font, weight: on ? .semibold : .medium))
+                    Text(title)
+                        .font(.system(size: font, weight: on ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
                 }
                 .foregroundStyle(on ? Color.primary : Color.secondary)
                 .frame(maxWidth: symbol == nil ? nil : .infinity)
-                .padding(.horizontal, symbol == nil ? 12 : 4)
+                .padding(.horizontal, symbol == nil ? 12 : (items.count > 4 ? 2 : 4))
                 .frame(height: height)
                 .contentShape(Rectangle())
                 .anchorPreference(key: PhoneSegmentBoundsKey.self, value: .bounds) { [idx: $0] }

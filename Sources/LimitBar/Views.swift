@@ -162,7 +162,12 @@ struct TrayView: View {
 
 /// Which page and range the panel shows; remembered across launches.
 final class PanelState: ObservableObject {
-    enum Page: String { case limits, usage, providers }
+    enum Page: String {
+        case limits, usage, providers
+        #if DEBUG || ROOMIES_INTERNAL_TEST
+        case models
+        #endif
+    }
     enum Range: String { case today, week }
     enum Look: String, CaseIterable { case clear, glass, solid }
 
@@ -225,10 +230,18 @@ struct PanelView: View {
 
     private var panelContent: some View {
         VStack(spacing: 0) {
-            Segmented(items: [(PanelState.Page.limits, "Limits", "gauge.medium"),
-                              (PanelState.Page.usage, "Usage", "chart.bar.fill"),
-                              (PanelState.Page.providers, "Providers", "switch.2")],
-                      selection: $ui.page, height: 24, font: 12)
+            Segmented(items: {
+                var items: [(PanelState.Page, String, String?)] = [
+                    (PanelState.Page.limits, "Limits", "gauge.medium"),
+                    (PanelState.Page.usage, "Usage", "chart.bar.fill"),
+                    (PanelState.Page.providers, "Providers", "switch.2"),
+                ]
+                #if DEBUG || ROOMIES_INTERNAL_TEST
+                items.append((PanelState.Page.models, "Models", "chart.bar.xaxis"))
+                #endif
+                return items
+            }(),
+                      selection: $ui.page, height: 24, font: 11.5)
                 .padding(EdgeInsets(top: PanelSurface.outerPadding, leading: PanelSurface.outerPadding,
                                     bottom: 8, trailing: PanelSurface.outerPadding))
             // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
@@ -253,6 +266,9 @@ struct PanelView: View {
             switch ui.page {
             case .usage: UsagePage(store: store, usage: usage, ui: ui)
             case .providers: ProvidersPage(store: store, ui: ui)
+            #if DEBUG || ROOMIES_INTERNAL_TEST
+            case .models: ModelsPopoverSection(store: store)
+            #endif
             case .limits: limits
             }
         }

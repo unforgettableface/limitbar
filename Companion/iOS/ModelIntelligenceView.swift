@@ -1,485 +1,1344 @@
 import SwiftUI
 #if DEBUG || ROOMIES_INTERNAL_TEST
 import LimitBarKit
-import Security
 import UniformTypeIdentifiers
 
-private final class PrivateModelFiles {
-    let folder: URL
-    init() {
-        folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PrivateModelIntelligence", isDirectory: true)
-    }
-    func load<T: Decodable>(_ name: String, as _: T.Type) -> T? {
-        guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
-    }
-    func save<T: Encodable>(_ value: T, _ name: String) throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var url = folder
-        var resources = URLResourceValues()
-        resources.isExcludedFromBackup = true
-        try url.setResourceValues(resources)
-        try JSONEncoder().encode(value).write(to: folder.appendingPathComponent(name), options: [.atomic, .completeFileProtection])
-    }
-}
-
-private enum AAKeychain {
-    static var query: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: "Roomies.ArtificialAnalysis.personal",
-         kSecAttrAccount as String: "api-key"]
-    }
-    static func read() -> String? {
-        var q = query
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-    static func set(_ value: String) throws {
-        let data = Data(value.utf8)
-        if value.isEmpty {
-            let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreError.keychain }
-            return
-        }
-        let update = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if update == errSecSuccess { return }
-        guard update == errSecItemNotFound else { throw StoreError.keychain }
-        var q = query
-        q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { throw StoreError.keychain }
-    }
-}
-
-private enum StoreError: LocalizedError {
-    case keychain, missingKey, invalidResponse, http(Int), inconsistent, incomplete
-    var errorDescription: String? {
-        switch self {
-        case .keychain: "Could not update the device Keychain."
-        case .missingKey: "Add your free Artificial Analysis API key first."
-        case .invalidResponse: "Unexpected server response."
-        case .http(401): "The key was rejected. Check your free API key."
-        case .http(429): "Free API quota reached. Try again after the reset."
-        case .http(let status): "Artificial Analysis returned HTTP \(status)."
-        case .inconsistent: "Catalog changed during pagination. Previous data retained."
-        case .incomplete: "Catalog pagination was incomplete. Previous data retained."
-        }
-    }
-}
-
-@MainActor private final class ModelIntelligenceStore: ObservableObject {
-    static let shared = ModelIntelligenceStore()
-    private let files = PrivateModelFiles()
-    @Published var preferences = ModelIntelligencePreferences() {
-        didSet { do { try files.save(preferences, "preferences.json") } catch { issue = "Could not save preferences: \(error.localizedDescription)" } }
-    }
-    @Published private(set) var catalog: AACatalog?
-    @Published private(set) var council: CouncilBenchmarkReport?
-    @Published private(set) var configured = false
-    @Published private(set) var refreshing = false
-    @Published private(set) var quotaRemaining: Int?
-    @Published private(set) var quotaReset: Date?
-    @Published var issue: String?
-    private var lastAttempt: Date?
-    private init() {
-        preferences = files.load("preferences.json", as: ModelIntelligencePreferences.self) ?? .init()
-        catalog = files.load("catalog.json", as: AACatalog.self)
-        council = files.load("council.json", as: CouncilBenchmarkReport.self)
-        configured = AAKeychain.read() != nil
-    }
-    func assignKey(_ key: String) {
-        do {
-            try AAKeychain.set(key.trimmingCharacters(in: .whitespacesAndNewlines))
-            configured = AAKeychain.read() != nil
-            quotaRemaining = nil; quotaReset = nil; issue = nil
-        } catch { issue = error.localizedDescription }
-    }
-    func refresh() async {
-        guard !refreshing else { return }
-        issue = nil
-        guard let key = AAKeychain.read() else { issue = StoreError.missingKey.localizedDescription; return }
-        if quotaRemaining == 0, let reset = quotaReset, reset > .now {
-            issue = "Daily quota resets \(reset.formatted())."; return
-        }
-        if let lastAttempt, Date().timeIntervalSince(lastAttempt) < 60 {
-            issue = "Wait one minute between refreshes."; return
-        }
-        lastAttempt = .now
-        refreshing = true
-        defer { refreshing = false }
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 25
-        config.httpCookieStorage = nil
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        do {
-            var models: [String: AAModel] = [:]
-            var version: Double?
-            var total: Int?
-            for page in 1...20 {
-                var request = URLRequest(url: URL(string: "https://artificialanalysis.ai/api/v2/language/models/free?page=\(page)")!)
-                request.setValue(key, forHTTPHeaderField: "x-api-key")
-                let (data, response) = try await session.data(for: request)
-                guard let http = response as? HTTPURLResponse else { throw StoreError.invalidResponse }
-                quotaRemaining = http.value(forHTTPHeaderField: "X-RateLimit-Remaining").flatMap(Int.init)
-                quotaReset = http.value(forHTTPHeaderField: "X-RateLimit-Reset").flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
-                guard http.statusCode == 200 else { throw StoreError.http(http.statusCode) }
-                let result = try JSONDecoder().decode(AAFreePage.self, from: data)
-                guard result.pagination.page == page, result.pagination.total_pages >= page,
-                      version == nil || version == result.intelligence_index_version,
-                      total == nil || total == result.pagination.total_pages else { throw StoreError.inconsistent }
-                version = result.intelligence_index_version
-                total = result.pagination.total_pages
-                for model in result.data {
-                    guard models[model.id] == nil else { throw StoreError.inconsistent }
-                    models[model.id] = model
-                }
-                if !result.pagination.has_more {
-                    guard page == total, !models.isEmpty else { throw StoreError.incomplete }
-                    let snapshot = AACatalog(models: models.values.sorted { $0.id < $1.id }, fetchedAt: .now, indexVersion: result.intelligence_index_version)
-                    try files.save(snapshot, "catalog.json")
-                    catalog = snapshot
-                    return
-                }
-                if quotaRemaining == 0 { throw StoreError.http(429) }
-            }
-            throw StoreError.incomplete
-        } catch { issue = error.localizedDescription }
-    }
-    func importCouncil(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let report = try JSONDecoder().decode(CouncilBenchmarkReport.self, from: Data(contentsOf: url))
-            guard report.leaderboards["__global__"] != nil else { throw StoreError.invalidResponse }
-            try files.save(report, "council.json")
-            council = report
-            issue = nil
-        } catch { issue = "Council import: \(error.localizedDescription)" }
-    }
-    func toggleRoster(_ id: String) {
-        if preferences.roster.contains(id) { preferences.roster.remove(id) } else { preferences.roster.insert(id) }
-    }
-    func toggleWatch(_ id: String) {
-        if preferences.watchlist.contains(id) { preferences.watchlist.remove(id) } else { preferences.watchlist.insert(id) }
-    }
-}
-
 struct ModelIntelligenceView: View {
-    private enum Filter: String, CaseIterable { case roster = "Roster", watch = "Watchlist", all = "Discover", releases = "Releases", compare = "Compare" }
+    enum LayoutMode { case compact, splitWide }
+
+    var layoutMode: LayoutMode = .compact
+    var externalSelectedModelID: Binding<String?>? = nil
+
     @StateObject private var modelStore = ModelIntelligenceStore.shared
     @EnvironmentObject private var roomies: CompanionStore
-    @State private var filter: Filter = .all
-    @State private var metric: IntelligenceMetric = .intelligence
+
+    @State private var scope: ModelWorkspaceScope = .overview
+    @State private var initializedScope = false
+    @State private var chartMode: ModelChartMode = .valueFrontier
+    @State private var sortMetricID: String = IntelligenceMetric.intelligence.rawValue
     @State private var query = ""
+    @State private var creatorFilter: String? = nil
+    @State private var variantsOnly = false
+    @State private var watchlistOnly = false
     @State private var selection: Set<String> = []
-    @State private var keyEntry = ""
+    @State private var internalSelectedID: String? = nil
+    @State private var inspectedModel: AAModel? = nil
+
     @State private var showKey = false
-    @State private var showCouncil = false
-    @State private var showSave = false
-    @State private var saveName = ""
-    @State private var showSaved = false
-    @State private var showRosters = false
-    @State private var saveRoster = false
-    @State private var rosterName = ""
-    @State private var linkModel: AAModel?
-    private var catalog: [AAModel] { modelStore.catalog?.models ?? [] }
-    private var displayed: [AAModel] {
-        var result = catalog.filter { model in
-            switch filter {
-            case .roster: modelStore.preferences.roster.contains(model.id)
-            case .watch: modelStore.preferences.watchlist.contains(model.id)
-            case .compare: selection.contains(model.id)
-            case .releases: model.release_date != nil
-            case .all: true
-            }
-        }
-        if !query.isEmpty { result = result.filter { "\($0.name) \($0.model_creator.name) \($0.slug)".localizedCaseInsensitiveContains(query) } }
-        if filter == .releases { return result.sorted { ($0.release_date ?? "") > ($1.release_date ?? "") } }
-        return modelStore.catalog?.sorted(result, metric: metric) ?? []
+    @State private var keyEntry = ""
+    @State private var showPersonalize = false
+    @State private var showCouncilSync = false
+    @State private var showWorkloads = false
+    @State private var showSnapshots = false
+    @State private var showSaveComparison = false
+    @State private var saveCompName = ""
+    @State private var showSavedComparisons = false
+    @State private var showSaveRoster = false
+    @State private var saveRosterName = ""
+    @State private var showSavedRosters = false
+    @State private var showBelowFrontier = false
+    @State private var quickPickedIDs: Set<String> = []
+    @State private var quickBaselineID: String? = nil
+    @State private var linkModel: AAModel? = nil
+
+    private var selectedModelIDBinding: Binding<String?> {
+        externalSelectedModelID ?? $internalSelectedID
     }
-    private func formatted(_ value: Double?) -> String {
-        guard let value else { return "—" }
-        return value.formatted(.number.precision(.fractionLength(0...4)))
+
+    private var catalogModels: [AAModel] { modelStore.catalog?.models ?? [] }
+    private var prioritized: [BenchmarkDescriptor] { modelStore.preferences.visiblePrioritizedBenchmarks }
+    private var primaryQualityBenchmark: BenchmarkDescriptor {
+        prioritized.first(where: { $0.category == .quality }) ?? prioritized.first ?? .canonical(.intelligence)
+    }
+    private var activeSortDescriptor: BenchmarkDescriptor {
+        BenchmarkDescriptor.resolve(sortMetricID)
+    }
+    private var baselineModel: AAModel? {
+        modelStore.preferences.effectiveBaselineID(in: modelStore.catalog).flatMap { modelStore.catalog?.model(id: $0) }
+    }
+    private var rosterModels: [AAModel] {
+        let base = catalogModels.filter { modelStore.preferences.roster.contains($0.id) }
+        let sorted = modelStore.catalog?.sorted(base, benchmarkID: sortMetricID) ?? base
+        return sorted.sorted { a, b in
+            let af = modelStore.preferences.favorites.contains(a.id) || baselineModel?.id == a.id
+            let bf = modelStore.preferences.favorites.contains(b.id) || baselineModel?.id == b.id
+            if af != bf { return af }
+            return false
+        }
+    }
+    private var creators: [String] {
+        Array(Set(catalogModels.map(\.model_creator.name))).sorted()
+    }
+    private var roomiesBridge: RoomiesModelBridge {
+        let macSilent = roomies.macIsSilent && roomies.snapshot.hasRealData
+        return RoomiesModelBridge(readings: roomies.intelligenceReadings, now: roomies.now, macSilent: macSilent)
+    }
+    private var activeInspectedModel: AAModel? {
+        if let id = selectedModelIDBinding.wrappedValue, let m = modelStore.catalog?.model(id: id) {
+            return m
+        }
+        return baselineModel ?? rosterModels.first ?? catalogModels.first
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Model Intelligence").font(.title2.bold())
-                    if let cache = modelStore.catalog {
-                        Text("AA v\(cache.indexVersion.formatted()) · \(cache.fetchedAt.formatted(.relative(presentation: .named)))\(Date().timeIntervalSince(cache.fetchedAt) > 86400 ? " · Stale" : "")")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else { Text("Personal workspace").font(.caption).foregroundStyle(.secondary) }
+        GeometryReader { geo in
+            let inlineInspector = (layoutMode == .splitWide && modelStore.catalog != nil && geo.size.width >= 760)
+            if inlineInspector {
+                HStack(alignment: .top, spacing: 14) {
+                    mainColumn(inlineInspector: true)
+                        .frame(maxWidth: .infinity)
+                    if let active = activeInspectedModel {
+                        ModelDetailInspectorView(
+                            model: active,
+                            modelStore: modelStore,
+                            showsDismiss: false,
+                            onRequestCouncilLink: { linkModel = $0 }
+                        )
+                        .frame(width: 340)
+                        .padding(.top, 10)
+                    }
                 }
-                Spacer()
-                if modelStore.refreshing { ProgressView() }
-                Button { Task { await modelStore.refresh() } } label: { Image(systemName: "arrow.clockwise").font(.title3) }
-                    .disabled(modelStore.refreshing || !modelStore.configured).accessibilityLabel("Refresh catalog")
-                Menu {
-                    Button("API key", systemImage: "key") { showKey = true }
-                    Button("Import Council report", systemImage: "square.and.arrow.down") { showCouncil = true }
-                    Button("Saved comparisons", systemImage: "bookmark") { showSaved = true }
-                    Button("Saved rosters", systemImage: "person.2") { showRosters = true }
-                } label: { Image(systemName: "ellipsis.circle").font(.title3) }
-                .accessibilityLabel("Model settings")
-            }
-            .padding(.horizontal, 16)
-            if let issue = modelStore.issue {
-                Text(issue).font(.caption).foregroundStyle(.orange).padding(.horizontal, 16)
-            }
-            if modelStore.catalog == nil {
-                Spacer()
-                VStack(spacing: 14) {
-                    Image(systemName: "chart.bar.xaxis").font(.system(size: 42)).foregroundStyle(.secondary)
-                    Text("Your models, side by side").font(.headline)
-                    Text("Connect the free API to select exact model and reasoning variants, save a roster, and compare new releases.").font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if !modelStore.configured { Button("Add free API key") { showKey = true }.buttonStyle(.borderedProminent) }
-                    else { Button("Load catalog") { Task { await modelStore.refresh() } }.buttonStyle(.borderedProminent) }
-                    Link("Get a free API key", destination: URL(string: "https://artificialanalysis.ai/data-api")!)
-                }.padding(24)
-                Spacer()
+                .padding(.horizontal, 14)
             } else {
-                Picker("Collection", selection: $filter) {
-                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).padding(.horizontal, 12)
-                HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Search models", text: $query).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Menu {
-                        Picker("Sort metric", selection: $metric) {
-                            ForEach(IntelligenceMetric.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }
-                    } label: {
-                        Label(metric.title, systemImage: "arrow.up.arrow.down").font(.caption.weight(.semibold))
-                    }
-                }.padding(10).phoneGlassCard(cornerRadius: 14).padding(.horizontal, 12)
-                if filter == .compare {
-                    HStack {
-                        Button("Add roster") { selection.formUnion(modelStore.preferences.roster) }
-                        Spacer()
-                        Button("Save") { saveName = ""; showSave = true }.disabled(selection.isEmpty)
-                        Button("Clear") { selection.removeAll() }.disabled(selection.isEmpty)
-                    }.font(.caption.weight(.medium)).padding(.horizontal, 16)
-                } else if !selection.isEmpty {
-                    Button("Compare \(selection.count) selected", systemImage: "chart.bar.xaxis") { filter = .compare; query = "" }
-                        .buttonStyle(.bordered).font(.caption)
-                }
-                if filter == .roster {
-                    HStack {
-                        Button("Saved rosters") { showRosters = true }
-                        Spacer()
-                        Button("Save roster") { rosterName = ""; saveRoster = true }.disabled(modelStore.preferences.roster.isEmpty)
-                    }.font(.caption.weight(.medium)).padding(.horizontal, 16)
-                }
-                if filter == .roster && modelStore.preferences.roster.isEmpty {
-                    Text("Choose the exact variants you have access to in Discover. Tracked providers: \(roomies.trackedReadings.map { $0.quota.name }.joined(separator: ", "))")
-                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16)
-                }
-                if filter == .releases {
-                    Text("Newest first · Δ vs best known roster model; positive is better").font(.caption2).foregroundStyle(.secondary)
-                }
-                ScrollView {
-                    LazyVStack(spacing: 9) {
-                        if filter == .compare && !displayed.isEmpty { comparisonMatrix }
-                        if displayed.isEmpty { Text("No matching models").foregroundStyle(.secondary).padding(24) }
-                        ForEach(displayed) { model in modelRow(model) }
-                        if filter == .compare {
-                            let missing = selection.subtracting(Set(catalog.map(\.id)))
-                            if !missing.isEmpty { Text("\(missing.count) selected model IDs are absent from the current catalog.").font(.caption).foregroundStyle(.secondary) }
-                        }
-                    }.padding(.horizontal, 12).padding(.bottom, 60)
-                }
-            }
-            HStack {
-                Link("Data: Artificial Analysis", destination: URL(string: "https://artificialanalysis.ai")!)
-                Spacer()
-                if let remaining = modelStore.quotaRemaining { Text("\(remaining) requests left") }
-            }.font(.caption2).padding(.horizontal, 16).padding(.bottom, 8)
-        }
-        .padding(.top, 10)
-        .sheet(isPresented: $showKey) {
-            NavigationStack {
-                Form {
-                    Section("Private device key") {
-                        SecureField(modelStore.configured ? "Replace API key" : "Paste API key", text: $keyEntry)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("Save key") {
-                            modelStore.assignKey(keyEntry); keyEntry = ""; showKey = false
-                        }.disabled(keyEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if modelStore.configured { Button("Remove key", role: .destructive) { modelStore.assignKey(""); showKey = false } }
-                    }
-                    Section { Link("Create free key", destination: URL(string: "https://artificialanalysis.ai/data-api")!) }
-                    footerText
-                }.navigationTitle("Artificial Analysis").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { keyEntry = ""; showKey = false } } }
+                mainColumn(inlineInspector: false)
             }
         }
-        .fileImporter(isPresented: $showCouncil, allowedContentTypes: [.json]) { result in
-            switch result { case .success(let url): modelStore.importCouncil(url); case .failure(let error): modelStore.issue = error.localizedDescription }
+        .onAppear {
+            if !initializedScope {
+                initializedScope = true
+                scope = modelStore.preferences.defaultScope
+                chartMode = modelStore.preferences.defaultChartMode
+                sortMetricID = modelStore.preferences.defaultSortMetricID
+                if selectedModelIDBinding.wrappedValue == nil {
+                    selectedModelIDBinding.wrappedValue = baselineModel?.id ?? rosterModels.first?.id
+                }
+            }
+            Task { await modelStore.syncCouncilIfAvailable(force: false) }
         }
-        .alert("Save comparison", isPresented: $showSave) {
-            TextField("Name", text: $saveName)
+        .onChange(of: chartMode) { _, new in modelStore.preferences.defaultChartMode = new }
+        .onChange(of: sortMetricID) { _, new in modelStore.preferences.defaultSortMetricID = new }
+        .onChange(of: scope) { _, new in modelStore.preferences.defaultScope = new }
+        .sheet(item: $inspectedModel) { model in
+            ModelDetailInspectorView(
+                model: model,
+                modelStore: modelStore,
+                showsDismiss: true,
+                onDismiss: { inspectedModel = nil },
+                onRequestCouncilLink: { target in
+                    inspectedModel = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { linkModel = target }
+                }
+            )
+            .environmentObject(roomies)
+        }
+        .sheet(isPresented: $showKey) { apiKeySheet }
+        .sheet(isPresented: $showPersonalize) { PersonalizeBenchmarksSheet(modelStore: modelStore) }
+        .sheet(isPresented: $showCouncilSync) { CouncilSyncSheet(modelStore: modelStore) }
+        .sheet(isPresented: $showWorkloads) { WorkloadEditorSheet(modelStore: modelStore) }
+        .sheet(isPresented: $showSnapshots) { SnapshotHistorySheet(modelStore: modelStore) }
+        .sheet(isPresented: $showSavedRosters) { savedRostersSheet }
+        .sheet(isPresented: $showSavedComparisons) { savedComparisonsSheet }
+        .sheet(item: $linkModel) { model in councilLinkSheet(model) }
+        .alert("Save comparison", isPresented: $showSaveComparison) {
+            TextField("Name", text: $saveCompName)
             Button("Save") {
-                let title = saveName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !title.isEmpty { modelStore.preferences.comparisons.append(.init(name: title, modelIDs: selection, metric: metric)) }
+                let title = saveCompName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !title.isEmpty {
+                    let metric = IntelligenceMetric(rawValue: sortMetricID) ?? .intelligence
+                    modelStore.preferences.comparisons.append(
+                        .init(name: title, modelIDs: selection, metric: metric, benchmarkIDs: prioritized.map(\.id))
+                    )
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
-        .alert("Save roster", isPresented: $saveRoster) {
-            TextField("Name", text: $rosterName)
+        .alert("Save roster", isPresented: $showSaveRoster) {
+            TextField("Name", text: $saveRosterName)
             Button("Save") {
-                let title = rosterName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = saveRosterName.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !title.isEmpty {
                     var items = modelStore.preferences.savedRosters ?? []
-                    items.append(.init(name: title, modelIDs: modelStore.preferences.roster))
+                    items.append(.init(name: title, modelIDs: modelStore.preferences.roster, baselineModelID: modelStore.preferences.baselineModelID))
                     modelStore.preferences.savedRosters = items
                 }
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(isPresented: $showRosters) {
-            NavigationStack {
-                List {
-                    ForEach(modelStore.preferences.savedRosters ?? []) { saved in
-                        Button {
-                            modelStore.preferences.roster = saved.modelIDs
-                            filter = .roster; query = ""; showRosters = false
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(saved.name)
-                                Text("\(saved.modelIDs.count) variants").font(.caption).foregroundStyle(.secondary)
-                            }
+    }
+
+    // MARK: - Main Column
+
+    private func mainColumn(inlineInspector: Bool) -> some View {
+        VStack(spacing: 10) {
+            headerBar(inlineInspector: inlineInspector)
+            if let issue = modelStore.issue {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text(issue).lineLimit(2)
+                    Spacer()
+                }
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .phoneGlassCard(cornerRadius: 12)
+                .padding(.horizontal, inlineInspector ? 0 : 12)
+            }
+
+            if modelStore.catalog == nil {
+                onboardingView(inlineInspector: inlineInspector)
+            } else if modelStore.preferences.roster.isEmpty && scope == .overview {
+                quickRosterBuilder(inlineInspector: inlineInspector)
+            } else {
+                scopeBar(inlineInspector: inlineInspector)
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        switch scope {
+                        case .overview: overviewSection(inlineInspector: inlineInspector)
+                        case .compare: compareSection(inlineInspector: inlineInspector)
+                        case .releases: releasesSection(inlineInspector: inlineInspector)
+                        case .value: valueSection(inlineInspector: inlineInspector)
+                        case .discover: discoverSection(inlineInspector: inlineInspector)
                         }
-                    }.onDelete { offsets in
-                        var items = modelStore.preferences.savedRosters ?? []
-                        items.remove(atOffsets: offsets)
-                        modelStore.preferences.savedRosters = items
+                        Color.clear.frame(height: 54)
                     }
-                }.navigationTitle("Saved rosters").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showRosters = false } } }
+                    .padding(.horizontal, inlineInspector ? 0 : 12)
+                    .padding(.bottom, 12)
+                }
             }
+
+            footerAttribution(inlineInspector: inlineInspector)
         }
-        .sheet(isPresented: $showSaved) {
-            NavigationStack {
-                List {
-                    ForEach(modelStore.preferences.comparisons) { saved in
+        .padding(.top, 8)
+    }
+
+    // MARK: - Header & Provenance
+
+    private func headerBar(inlineInspector: Bool) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Model Intelligence")
+                    .font(.title3.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                HStack(spacing: 5) {
+                    if let cache = modelStore.catalog {
+                        let freshness = modelStore.isOfflineCached ? "Offline cache" : (modelStore.isStale ? "Stale" : cache.fetchedAt.formatted(.relative(presentation: .named)))
+                        Text("AA v\(cache.indexVersion.formatted()) · \(freshness)")
+                            .foregroundStyle((modelStore.isOfflineCached || modelStore.isStale) ? Color.orange : Color.secondary)
+                    } else {
+                        Text("Personal workspace").foregroundStyle(.secondary)
+                    }
+                    if modelStore.isDemoCatalog {
+                        Text("Test data")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                    } else if let council = modelStore.council {
+                        Text("· Council \(council.total_comparisons)")
+                            .foregroundStyle(.indigo)
+                    }
+                }
+                .font(.caption2)
+                .lineLimit(1)
+            }
+            Spacer()
+            Button { showPersonalize = true } label: {
+                Image(systemName: "slider.horizontal.3").font(.subheadline.weight(.semibold))
+                    .frame(width: 32, height: 32)
+            }
+            .buttonStyle(.bordered)
+            .clipShape(Circle())
+            .accessibilityLabel("Customize benchmarks and baseline")
+            .accessibilityIdentifier("models-customize-button")
+
+            if modelStore.refreshing {
+                ProgressView().frame(width: 32, height: 32)
+            } else {
+                Button { Task { await modelStore.refresh() } } label: {
+                    Image(systemName: "arrow.clockwise").font(.subheadline.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Circle())
+                .disabled(!modelStore.configured && !modelStore.isDemoCatalog)
+                .accessibilityLabel("Refresh catalog")
+            }
+
+            Menu {
+                Button("API key", systemImage: "key") { showKey = true }
+                Button("Council evidence & sync", systemImage: "person.badge.shield.checkmark") { showCouncilSync = true }
+                Button("Workloads", systemImage: "dial.medium") { showWorkloads = true }
+                Button("Saved rosters", systemImage: "person.2") { showSavedRosters = true }
+                Button("Saved comparisons", systemImage: "bookmark") { showSavedComparisons = true }
+                Button("Snapshot history", systemImage: "clock.arrow.circlepath") { showSnapshots = true }
+                #if DEBUG
+                Divider()
+                if modelStore.isDemoCatalog {
+                    Button("Exit demo catalog", systemImage: "xmark.circle") { modelStore.exitDemoCatalog() }
+                } else {
+                    Button("Preview demo catalog", systemImage: "sparkles.rectangle.stack") { modelStore.activateDemoCatalog() }
+                }
+                #endif
+            } label: {
+                Image(systemName: "ellipsis.circle").font(.title3)
+            }
+            .accessibilityLabel("Model settings")
+        }
+        .padding(.horizontal, inlineInspector ? 0 : 14)
+    }
+
+    // MARK: - Onboarding & Quick Roster Builder
+
+    private func onboardingView(inlineInspector: Bool) -> some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.system(size: 46, weight: .light))
+                    .foregroundStyle(Color.accentColor)
+                Text("Your personal model dashboard")
+                    .font(.title3.weight(.bold))
+                Text("Connect Artificial Analysis’s free API to compare the exact model & reasoning variants you use, estimate API workload costs, track new releases against your roster, and pair them with your Council evidence.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                VStack(spacing: 10) {
+                    if !modelStore.configured {
+                        Button("Add free API key", systemImage: "key.fill") { showKey = true }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Load catalog", systemImage: "arrow.down.circle.fill") { Task { await modelStore.refresh() } }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    Link("Get a free API key at artificialanalysis.ai", destination: URL(string: "https://artificialanalysis.ai/data-api")!)
+                        .font(.caption.weight(.medium))
+                    #if DEBUG
+                    Button("Explore with demo catalog") { modelStore.activateDemoCatalog() }
+                        .buttonStyle(.bordered)
+                        .font(.caption)
+                    #endif
+                }
+            }
+            .padding(24)
+            .phoneGlassCard(cornerRadius: 24)
+            .padding(.horizontal, inlineInspector ? 0 : 16)
+            .padding(.top, 28)
+        }
+    }
+
+    private func quickRosterBuilder(inlineInspector: Bool) -> some View {
+        let trackedProviders = Set(roomies.trackedReadings.map(\.id))
+        let suggested = catalogModels.filter { m in
+            guard let pid = ModelBrandStyle.providerID(for: m) else { return false }
+            return trackedProviders.contains(pid)
+        }.prefix(16)
+        let pool = suggested.isEmpty ? Array(catalogModels.prefix(16)) : Array(suggested)
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Pick your models in seconds")
+                        .font(.headline)
+                    Text("Select the exact variants you use or have access to. You can adjust benchmarks, baseline, and watchlist anytime.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                LazyVStack(spacing: 8) {
+                    ForEach(pool) { m in
+                        let picked = quickPickedIDs.contains(m.id)
+                        let isBase = quickBaselineID == m.id
                         Button {
-                            selection = saved.modelIDs; metric = saved.metric; filter = .compare; query = ""; showSaved = false
-                        } label: { VStack(alignment: .leading) { Text(saved.name); Text("\(saved.modelIDs.count) variants · \(saved.metric.title)").font(.caption).foregroundStyle(.secondary) } }
-                    }.onDelete { modelStore.preferences.comparisons.remove(atOffsets: $0) }
-                }.navigationTitle("Saved comparisons").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSaved = false } } }
-            }
-        }
-        .sheet(item: $linkModel) { model in
-            NavigationStack {
-                List {
-                    if let report = modelStore.council {
-                        Section("Council report · \(report.total_comparisons) comparisons") {
-                            Text(report.generated_at).font(.caption)
-                            Button("Unlink", role: .destructive) { modelStore.preferences.councilLinks.removeValue(forKey: model.id); linkModel = nil }
-                            ForEach(report.global) { entry in
-                                Button {
-                                    modelStore.preferences.councilLinks[model.id] = entry.id; linkModel = nil
-                                } label: {
-                                    VStack(alignment: .leading) {
-                                        Text(entry.id).font(.subheadline)
-                                        Text("\(entry.gate) · \(entry.n_raw) signals · \(formatted(entry.observedIndex))").font(.caption).foregroundStyle(.secondary)
-                                    }
+                            if picked {
+                                quickPickedIDs.remove(m.id)
+                                if quickBaselineID == m.id { quickBaselineID = quickPickedIDs.first }
+                            } else {
+                                quickPickedIDs.insert(m.id)
+                                if quickBaselineID == nil { quickBaselineID = m.id }
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(picked ? Color.accentColor : .secondary)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(m.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                                    Text(m.model_creator.name).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if isBase {
+                                    Text("Baseline")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(Color.accentColor)
+                                } else {
+                                    Text(ModelBrandStyle.formatValue(m.value(for: primaryQualityBenchmark.id), descriptor: primaryQualityBenchmark))
+                                        .font(.subheadline.monospacedDigit())
+                                        .foregroundStyle(.secondary)
                                 }
                             }
+                            .padding(11)
+                            .phoneGlassCard(cornerRadius: 14)
                         }
-                    } else { Text("Import a Council benchmark JSON report from Model settings first.") }
-                }.navigationTitle("Link Council identity").toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { linkModel = nil } } }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                HStack {
+                    Button("Browse all \(catalogModels.count)") { scope = .discover }
+                        .buttonStyle(.bordered)
+                    Spacer()
+                    Button("Build Dashboard (\(quickPickedIDs.count))") {
+                        modelStore.applyQuickRoster(quickPickedIDs, baseline: quickBaselineID)
+                        scope = .overview
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(quickPickedIDs.isEmpty)
+                }
+            }
+            .padding(.horizontal, inlineInspector ? 0 : 12)
+        }
+    }
+
+    // MARK: - Scope Bar
+
+    private func scopeBar(inlineInspector: Bool) -> some View {
+        let upgradeCount = modelStore.diffReport.map { $0.frontierUpgrades.count + $0.valueAlternatives.count } ?? 0
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(ModelWorkspaceScope.allCases) { item in
+                    let active = scope == item
+                    Button {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) { scope = item }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: item.symbol).font(.system(size: 10.5, weight: .semibold))
+                            Text(item.title).font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            if item == .releases && upgradeCount > 0 {
+                                Text("\(upgradeCount)")
+                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                    .padding(.horizontal, 4.5)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(active ? Color.accentColor : Color.green.opacity(0.25)))
+                                    .foregroundStyle(active ? Color.white : Color.green)
+                            }
+                        }
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 6.5)
+                        .foregroundStyle(active ? Color.primary : Color.secondary)
+                        .background(Capsule().fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05)))
+                        .overlay(Capsule().strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.white.opacity(0.16), lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("models-scope-\(item.rawValue)")
+                }
+            }
+            .padding(.horizontal, inlineInspector ? 0 : 12)
+        }
+    }
+
+    // MARK: - 1. Overview (Immediate Personalized Decision Dashboard)
+
+    @ViewBuilder
+    private func overviewSection(inlineInspector: Bool) -> some View {
+        let bridge = roomiesBridge
+        let readyNow = modelStore.catalog.flatMap { bridge.bestAvailableNow(in: $0, preferences: modelStore.preferences) }
+        let diff = modelStore.diffReport
+
+        // Ready-now recommendation card linking live Roomies quota + roster quality
+        if let rec = readyNow {
+            HStack(spacing: 10) {
+                if let pid = rec.context.providerID {
+                    RoomVendorMark(id: pid, size: 22)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(rec.preferredModelIsConstrained ? "SWITCH RECOMMENDED" : "BEST READY IN YOUR ROSTER")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(rec.preferredModelIsConstrained ? Color.orange : Color.green)
+                    Text(rec.model.name)
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if let rem = rec.context.bindingRemainingPercent {
+                            Text("\(QuotaFormat.percent(rem)) left")
+                                .foregroundStyle(.green)
+                        }
+                        if let reason = rec.constrainedReason {
+                            Text("· \(reason)").foregroundStyle(.orange)
+                        } else if let score = rec.model.value(for: primaryQualityBenchmark.id) {
+                            Text("· \(primaryQualityBenchmark.shortTitle) \(ModelBrandStyle.formatValue(score, descriptor: primaryQualityBenchmark))")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button("Inspect") { selectOrInspect(rec.model, inlineInspector: inlineInspector) }
+                    .font(.caption2.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(12)
+            .phoneGlassCard(cornerRadius: 16)
+        }
+
+        // Living Diff Digest Banner (only when meaningful updates haven't been dismissed)
+        if let diff, diff.hasMeaningfulChanges, !modelStore.preferences.acknowledgedDigestIDs.contains(diff.digestID) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Since your last snapshot", systemImage: "sparkles")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(Color.accentColor)
+                    Spacer()
+                    Button("See all") { scope = .releases }
+                        .font(.caption2.weight(.semibold))
+                    Button { modelStore.acknowledgeDigest(diff.digestID) } label: {
+                        Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text(digestSummaryText(diff))
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+            }
+            .padding(12)
+            .phoneGlassCard(cornerRadius: 16)
+        }
+
+        // Interactive Native Swift Chart Deck (omitted on Duo Book left leaf where right leaf hosts the deck)
+        if externalSelectedModelID == nil {
+            ModelIntelligenceChartDeck(
+                models: rosterModels,
+                baselineModel: baselineModel,
+                workload: modelStore.preferences.activeWorkload,
+                primaryBenchmark: primaryQualityBenchmark,
+                prioritizedBenchmarks: prioritized,
+                mode: $chartMode,
+                selectedModelID: selectedModelIDBinding,
+                onInspect: { selectOrInspect($0, inlineInspector: inlineInspector) }
+            )
+        }
+
+        // Roster header & sort menu
+        HStack {
+            Text("Your Roster (\(rosterModels.count))")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Save") { saveRosterName = ""; showSaveRoster = true }
+                .font(.caption.weight(.medium))
+            Menu {
+                ForEach(prioritized) { desc in
+                    Button {
+                        sortMetricID = desc.id
+                    } label: {
+                        Label(desc.title, systemImage: sortMetricID == desc.id ? "checkmark" : "")
+                    }
+                }
+            } label: {
+                Label(activeSortDescriptor.shortTitle, systemImage: "arrow.up.arrow.down")
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .padding(.horizontal, 4)
+
+        ForEach(rosterModels) { model in
+            modelCard(model, bridge: bridge, compactContext: false, inlineInspector: inlineInspector)
+        }
+    }
+
+    // MARK: - 2. Compare (Saved & Ad-Hoc Multi-Variant Matrix)
+
+    @ViewBuilder
+    private func compareSection(inlineInspector: Bool) -> some View {
+        let compared = (modelStore.catalog?.sorted(catalogModels.filter { selection.contains($0.id) }, benchmarkID: sortMetricID) ?? [])
+
+        HStack(spacing: 10) {
+            Button("Add Roster") { selection.formUnion(modelStore.preferences.roster) }
+                .buttonStyle(.bordered)
+            Button("Saved") { showSavedComparisons = true }
+                .buttonStyle(.bordered)
+            Spacer()
+            Button("Save") { saveCompName = ""; showSaveComparison = true }
+                .disabled(selection.isEmpty)
+            Button("Clear") { selection.removeAll() }
+                .disabled(selection.isEmpty)
+        }
+        .font(.caption.weight(.semibold))
+
+        if compared.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "rectangle.split.2x1").font(.title).foregroundStyle(.secondary)
+                Text("No models selected to compare").font(.subheadline.weight(.semibold))
+                Text("Tap Add Roster, pick a saved comparison, or check variants in Catalog.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button("Load my roster") { selection.formUnion(modelStore.preferences.roster) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity)
+            .phoneGlassCard(cornerRadius: 18)
+        } else {
+            comparisonMatrixCard(models: compared)
+            let bridge = roomiesBridge
+            ForEach(compared) { m in modelCard(m, bridge: bridge, compactContext: true, inlineInspector: inlineInspector) }
+        }
+    }
+
+    private func comparisonMatrixCard(models: [AAModel]) -> some View {
+        let cols = prioritized + [.canonical(.inputPrice), .canonical(.outputPrice)].filter { c in
+            !prioritized.contains(where: { $0.id == c.id })
+        }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Side-by-side Matrix")
+                .font(.headline)
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Metric").font(.caption.bold()).frame(height: 44, alignment: .bottomLeading)
+                    ForEach(cols) { desc in
+                        let rowLabel = desc.unit == "pts" ? desc.shortTitle : "\(desc.shortTitle) (\(desc.unit))"
+                        Text(rowLabel)
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(height: 30, alignment: .leading)
+                    }
+                    Divider().frame(height: 8)
+                    Text("Council")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.indigo)
+                        .frame(height: 28, alignment: .leading)
+                }
+                .frame(width: 82, alignment: .leading)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(models) { m in
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(m.name)
+                                    .font(.caption2.weight(.bold))
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(width: 108, height: 44, alignment: .bottomLeading)
+                                ForEach(cols) { desc in
+                                    let val = m.value(for: desc.id)
+                                    let isBest = isRowBest(value: val, in: models, descriptor: desc)
+                                    Text(ModelBrandStyle.formatValue(val, descriptor: desc))
+                                        .font(.caption.monospacedDigit().weight(isBest ? .bold : .regular))
+                                        .foregroundStyle(isBest ? Color.green : (val == nil ? Color.secondary : Color.primary))
+                                        .frame(width: 108, height: 30, alignment: .leading)
+                                }
+                                Divider().frame(width: 108, height: 8)
+                                Text(councilSummaryShort(for: m))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.indigo)
+                                    .lineLimit(1)
+                                    .frame(width: 108, height: 28, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+            Text("Green marks the leader in each row. — means unavailable, never zero. Council scores are kept separate.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .phoneGlassCard(cornerRadius: 18)
+    }
+
+    // MARK: - 3. Releases ("Worth Your Attention?" Living Radar)
+
+    @ViewBuilder
+    private func releasesSection(inlineInspector: Bool) -> some View {
+        let diff = modelStore.diffReport
+        if let diff {
+            if let shift = diff.methodologyChanged {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+                        .foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AA methodology updated: v\(shift.fromVersion.formatted()) → v\(shift.toVersion.formatted())")
+                            .font(.subheadline.weight(.bold))
+                        Text("Cross-version score shifts reflect the updated index definition, not necessarily model regressions.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 16)
+            }
+
+            if !diff.priceChanges.isEmpty {
+                let groupedOrder: [(id: String, model: AAModel, changes: [ModelPriceChange])] = {
+                    var seen: [String: Int] = [:]
+                    var out: [(String, AAModel, [ModelPriceChange])] = []
+                    for ch in diff.priceChanges {
+                        if let idx = seen[ch.model.id] {
+                            out[idx].2.append(ch)
+                        } else {
+                            seen[ch.model.id] = out.count
+                            out.append((ch.model.id, ch.model, [ch]))
+                        }
+                    }
+                    return out
+                }()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Pricing Changes").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(groupedOrder.prefix(5), id: \.id) { group in
+                        let inScope = group.changes.contains(where: \.isInUserScope)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(group.model.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                Spacer()
+                                if inScope {
+                                    Text("On your list").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                                }
+                            }
+                            Text(group.changes.map { ch in
+                                let short = ch.metric == .inputPrice ? "In" : (ch.metric == .outputPrice ? "Out" : ch.metric.shortTitle)
+                                return "\(short) \(ModelBrandStyle.formatPrice(ch.oldPrice)) → \(ModelBrandStyle.formatPrice(ch.newPrice))"
+                            }.joined(separator: "  ·  "))
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(group.changes.allSatisfy(\.isDrop) ? Color.green : Color.orange)
+                        }
+                    }
+                }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 16)
+            }
+
+            releaseGroup(title: "Beats Your Roster", color: .green, items: diff.frontierUpgrades, inlineInspector: inlineInspector)
+            releaseGroup(title: "Smarter Value / Speed Alternatives", color: .accentColor, items: diff.valueAlternatives, inlineInspector: inlineInspector)
+            releaseGroup(title: "New Variants of Models You Use", color: .indigo, items: diff.familyVariants, inlineInspector: inlineInspector)
+
+            if !diff.belowFrontier.isEmpty {
+                DisclosureGroup(isExpanded: $showBelowFrontier) {
+                    VStack(spacing: 8) {
+                        ForEach(diff.belowFrontier) { item in
+                            releaseCard(item, accent: .secondary, inlineInspector: inlineInspector)
+                        }
+                    }
+                    .padding(.top, 8)
+                } label: {
+                    Text("Other recent releases below your frontier (\(diff.belowFrontier.count))")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 16)
+            }
+        } else {
+            Text("Load a catalog to evaluate new releases against your roster.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func releaseGroup(title: String, color: Color, items: [ReleaseEvaluation], inlineInspector: Bool) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("\(title) (\(items.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                    .padding(.horizontal, 4)
+                ForEach(items) { item in
+                    releaseCard(item, accent: color, inlineInspector: inlineInspector)
+                }
             }
         }
     }
 
-    private var comparisonMatrix: some View {
+    private func releaseCard(_ eval: ReleaseEvaluation, accent: Color, inlineInspector: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Side-by-side").font(.headline)
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Metric").font(.caption.bold()).frame(height: 46)
-                    ForEach(IntelligenceMetric.allCases, id: \.self) { item in
-                        Text(item.title).font(.caption2).frame(height: 30, alignment: .leading)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(eval.model.name).font(.subheadline.weight(.bold))
+                        if eval.isNewlyAddedToCatalog {
+                            Text("NEW").font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.green.opacity(0.16)))
+                                .foregroundStyle(.green)
+                        }
                     }
-                }.frame(width: 86, alignment: .leading)
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 8) {
-                        ForEach(displayed) { model in
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(model.name).font(.caption.weight(.semibold)).lineLimit(3).frame(height: 46, alignment: .topLeading)
-                                ForEach(IntelligenceMetric.allCases, id: \.self) { item in
-                                    Text(formatted(model.value(item)))
-                                        .font(.caption.monospacedDigit())
-                                        .frame(height: 30, alignment: .leading)
-                                }
-                            }.frame(width: 105, alignment: .leading)
+                    Text("\(eval.model.model_creator.name) · \(eval.model.release_date ?? "Unknown date")")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(eval.headlineReason)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .multilineTextAlignment(.trailing)
+            }
+            HStack(spacing: 10) {
+                ForEach(prioritized.prefix(3)) { desc in
+                    let val = eval.model.value(for: desc.id)
+                    let delta = eval.deltasVsBaseline[desc.id]
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(desc.shortTitle).font(.system(size: 9.5)).foregroundStyle(.secondary)
+                        HStack(spacing: 3) {
+                            Text(ModelBrandStyle.formatValue(val, descriptor: desc))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                            if let d = delta, abs(d) > 0.05 {
+                                Text(ModelBrandStyle.formatDelta(d, descriptor: desc))
+                                    .font(.system(size: 9.5).monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(d > 0 ? Color.green : Color.orange)
+                            }
+                        }
+                    }
+                }
+                Spacer()
+                if baselineModel != nil {
+                    Text("Δ vs base").font(.system(size: 9)).foregroundStyle(.secondary)
+                }
+                Button { modelStore.toggleRoster(eval.model.id) } label: {
+                    Image(systemName: modelStore.preferences.roster.contains(eval.model.id) ? "checkmark.circle.fill" : "plus.circle")
+                }
+                Button { selectOrInspect(eval.model, inlineInspector: inlineInspector) } label: {
+                    Image(systemName: "info.circle")
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(12)
+        .phoneGlassCard(cornerRadius: 16)
+    }
+
+    // MARK: - 4. Value (Workload Cost Estimator vs Active Roomies Subscriptions)
+
+    @ViewBuilder
+    private func valueSection(inlineInspector: Bool) -> some View {
+        let workload = modelStore.preferences.activeWorkload
+        let scopeModels = Array(Set(rosterModels.map(\.id)).union(modelStore.preferences.watchlist))
+            .compactMap { modelStore.catalog?.model(id: $0) }
+
+        // Representative Workload Picker Card
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Representative Workload")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(workload.name)
+                        .font(.headline)
+                    Text(workload.summary)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Edit", systemImage: "slider.horizontal.3") { showWorkloads = true }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(modelStore.preferences.workloads) { w in
+                        let active = w.id == workload.id
+                        Button {
+                            modelStore.preferences.selectedWorkloadID = w.id
+                        } label: {
+                            Text(w.name)
+                                .font(.caption.weight(active ? .semibold : .medium))
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Capsule().fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05)))
+                                .foregroundStyle(active ? Color.primary : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .phoneGlassCard(cornerRadius: 18)
+
+        // Estimated API Cost Bar Chart
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Estimated Monthly API Cost (List Prices)")
+                .font(.headline)
+            Text("If you ran this workload purely via API token billing. Flat-rate subscriptions are separated below.")
+                .font(.caption2).foregroundStyle(.secondary)
+            WorkloadCostBarChart(models: scopeModels, workload: workload, onSelect: { selectOrInspect($0, inlineInspector: inlineInspector) })
+        }
+        .padding(14)
+        .phoneGlassCard(cornerRadius: 18)
+
+        // Clear Separation: Actual Roomies Subscriptions & Logged Usage
+        let macSilent = roomies.macIsSilent && roomies.snapshot.hasRealData
+        let subs = AmbientIntelligence.subscriptionIntelligence(readings: roomies.intelligenceReadings, banked: [], now: roomies.now, macSilent: macSilent)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Your Active Roomies Subscriptions")
+                    .font(.headline)
+                Spacer()
+                if subs.knownMonthlySpendUSD > 0 {
+                    Text("$\(Int(subs.knownMonthlySpendUSD))/mo")
+                        .font(.subheadline.monospacedDigit().weight(.bold))
+                }
+            }
+            Text("Included flat-rate allowances and actual logged usage are tracked separately from AA API token prices.")
+                .font(.caption2).foregroundStyle(.secondary)
+            ForEach(roomies.trackedReadings.prefix(8)) { r in
+                let synced = SyncedUsageSummary.from(balances: r.quota.balances)
+                let val = UsageCost.planValuation(vendorRaw: r.id.rawValue, plan: r.quota.plan ?? "")
+                HStack {
+                    RoomVendorMark(id: r.id, size: 17)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(r.quota.name).font(.caption.weight(.semibold))
+                        Text(r.quota.plan ?? "Plan unknown").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 1) {
+                        if let val, !val.isFreeQuota {
+                            Text("$\(Int(val.monthly))/mo flat").font(.caption2.monospacedDigit().weight(.semibold))
+                        }
+                        if let synced {
+                            Text("7d actual: \(UsageCost.formatWholeUSD(synced.weekUSD)) est.")
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
                 }
             }
-            Text("— means unavailable, not zero. Token prices are API prices, not subscription fees.").font(.caption2).foregroundStyle(.secondary)
-        }.padding(12).phoneGlassCard(cornerRadius: 16)
+        }
+        .padding(14)
+        .phoneGlassCard(cornerRadius: 18)
     }
-    private var footerText: some View {
-        Text("Internal personal use only. The key stays in this device's Keychain; catalog and comparisons are local and excluded from backup. Free tier: up to 100 requests per 24-hour window. API token prices are not subscription fees.").font(.caption).foregroundStyle(.secondary)
-    }
-    private func modelRow(_ model: AAModel) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.name).font(.subheadline.weight(.semibold))
-                    Text("\(model.model_creator.name) · \(model.release_date ?? "Release unknown")").font(.caption2).foregroundStyle(.secondary)
+
+    // MARK: - 5. Discover / Catalog
+
+    @ViewBuilder
+    private func discoverSection(inlineInspector: Bool) -> some View {
+        let filtered = filteredCatalog()
+        let bridge = roomiesBridge
+
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search models or creators", text: $query)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .autocorrectionDisabled()
+            Menu {
+                ForEach(modelStore.catalog?.availableBenchmarks() ?? []) { desc in
+                    Button {
+                        sortMetricID = desc.id
+                    } label: {
+                        Label(desc.title, systemImage: sortMetricID == desc.id ? "checkmark" : "")
+                    }
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(formatted(model.value(metric))).font(.title3.monospacedDigit().weight(.semibold))
-                    Text(metric.title).font(.caption2).foregroundStyle(.secondary)
-                }
+            } label: {
+                Label(activeSortDescriptor.shortTitle, systemImage: "arrow.up.arrow.down")
+                    .font(.caption.weight(.semibold))
             }
-            if filter == .compare {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], alignment: .leading) {
-                    ForEach(IntelligenceMetric.allCases.filter { $0 != metric }, id: \.self) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(formatted(model.value(item))).font(.subheadline.monospacedDigit())
-                            Text(item.title).font(.caption2).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .phoneGlassCard(cornerRadius: 14)
+
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                filterChip("Watchlist", active: watchlistOnly) { watchlistOnly.toggle() }
+                filterChip("Reasoning tiers", active: variantsOnly) { variantsOnly.toggle() }
+                filterChip("All creators", active: creatorFilter == nil) { creatorFilter = nil }
+                ForEach(creators, id: \.self) { creator in
+                    filterChip(creator, active: creatorFilter == creator) {
+                        creatorFilter = (creatorFilter == creator) ? nil : creator
                     }
                 }
             }
-            if filter == .releases, let delta = modelStore.catalog?.rosterDelta(for: model, roster: modelStore.preferences.roster, metric: metric) {
-                Text("Δ \(delta > 0 ? "+" : "")\(formatted(delta)) vs roster best").font(.caption.weight(.medium)).foregroundStyle(delta > 0 ? Color.green : Color.secondary)
+        }
+
+        if filtered.isEmpty {
+            Text("No matching models").font(.subheadline).foregroundStyle(.secondary).padding(24)
+        } else {
+            ForEach(filtered) { model in
+                modelCard(model, bridge: bridge, compactContext: false, inlineInspector: inlineInspector)
             }
-            if let link = modelStore.preferences.councilLinks[model.id] {
-                if let entry = modelStore.council?.global.first(where: { $0.id == link }) {
-                    Text("Council preference: \(formatted(entry.observedIndex)) · \(entry.gate) · n=\(formatted(entry.n_eff)) effective")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if entry.observedIndex != nil { Text("95% CI \(formatted(entry.index_ci_low))–\(formatted(entry.index_ci_high))").font(.caption2).foregroundStyle(.secondary) }
-                } else { Text("Council: linked identity not in latest report").font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func filteredCatalog() -> [AAModel] {
+        var list = catalogModels
+        if watchlistOnly { list = list.filter { modelStore.preferences.watchlist.contains($0.id) } }
+        if variantsOnly { list = list.filter { $0.reasoningVariant.isDistinctVariant } }
+        if let creatorFilter { list = list.filter { $0.model_creator.name == creatorFilter } }
+        if !query.isEmpty {
+            list = list.filter { "\($0.name) \($0.model_creator.name) \($0.slug)".localizedCaseInsensitiveContains(query) }
+        }
+        return modelStore.catalog?.sorted(list, benchmarkID: sortMetricID) ?? list
+    }
+
+    // MARK: - Model Row Card
+
+    private func modelCard(_ model: AAModel, bridge: RoomiesModelBridge, compactContext: Bool, inlineInspector: Bool) -> some View {
+        let isBase = baselineModel?.id == model.id
+        let isFav = modelStore.preferences.favorites.contains(model.id)
+        let inRoster = modelStore.preferences.roster.contains(model.id)
+        let inWatch = modelStore.preferences.watchlist.contains(model.id)
+        let inCompare = selection.contains(model.id)
+        let rCtx = bridge.context(for: model, preferences: modelStore.preferences)
+        let cost = WorkloadCostEstimator.estimate(for: model, workload: modelStore.preferences.activeWorkload)
+        let isSelected = selectedModelIDBinding.wrappedValue == model.id
+        let link = modelStore.preferences.councilLinks[model.id]
+        let councilEntry = link.flatMap { id in modelStore.council?.global.first(where: { $0.id == id }) }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                if let pid = rCtx.providerID ?? ModelBrandStyle.providerID(for: model) {
+                    RoomVendorMark(id: pid, size: 18)
+                } else {
+                    Circle().fill(ModelBrandStyle.color(for: model)).frame(width: 14, height: 14).padding(.top, 3)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(model.name)
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(2)
+                        if isBase {
+                            Text("BASE")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.accentColor.opacity(0.16)))
+                        } else if isFav {
+                            Image(systemName: "heart.fill").font(.caption2).foregroundStyle(.pink)
+                        }
+                    }
+                    HStack(spacing: 5) {
+                        Text(model.model_creator.name)
+                        if let tier = model.reasoningVariant.variantLabel {
+                            Text("· \(tier)")
+                        }
+                        if let cost {
+                            Text("· \(ModelBrandStyle.formatMonthlyUSD(cost.monthlyUSD))")
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(ModelBrandStyle.formatValue(model.value(for: activeSortDescriptor.id), descriptor: activeSortDescriptor))
+                        .font(.title3.monospacedDigit().weight(.bold))
+                    Text(activeSortDescriptor.shortTitle)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
             }
-            HStack(spacing: 18) {
+
+            // Prioritized benchmarks compact grid
+            if !compactContext {
+                HStack(spacing: 12) {
+                    ForEach(prioritized.filter { $0.id != activeSortDescriptor.id }.prefix(3)) { desc in
+                        let val = model.value(for: desc.id)
+                        let delta = (baselineModel != nil && !isBase)
+                            ? AACatalog.directionalDelta(model: model, vs: baselineModel!, benchmarkID: desc.id)
+                            : nil
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 3) {
+                                Text(ModelBrandStyle.formatValue(val, descriptor: desc))
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                if let d = delta, abs(d) > 0.05 {
+                                    Text(ModelBrandStyle.formatDelta(d, descriptor: desc))
+                                        .font(.system(size: 9).monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(d > 0 ? Color.green : Color.orange)
+                                }
+                            }
+                            Text(desc.shortTitle)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+
+            // Roomies Quota Strip
+            if let pName = rCtx.providerName, let rem = rCtx.bindingRemainingPercent, let state = rCtx.poolState {
+                let tint: Color = state == .verifiedReady ? .green : (state == .verifiedLow ? .orange : (state == .verifiedExhausted ? .red : .secondary))
+                HStack(spacing: 5) {
+                    Circle().fill(tint).frame(width: 6, height: 6)
+                    Text("\(pName) \(QuotaFormat.percent(rem)) left" + (rCtx.resetCountdown.map { " · resets \($0)" } ?? ""))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(tint == .green ? Color.secondary : tint)
+                    if rCtx.isIncludedInActivePlan {
+                        Text("· Plan incl.").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+
+            // Separate Council Evidence Strip
+            if let link {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.badge.shield.checkmark").font(.caption2).foregroundStyle(.indigo)
+                    if let entry = councilEntry {
+                        if let obs = entry.observedIndex {
+                            Text("Council \(obs.formatted(.number.precision(.fractionLength(0...1)))) · \(entry.gateTier.label) · \(entry.n_raw) votes (n_eff \(entry.n_eff.formatted(.number.precision(.fractionLength(0...1)))))")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.indigo)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        } else {
+                            Text("Council linked · 0 comparisons yet")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Council: \(link) not in report").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+
+            // Action row
+            HStack(spacing: 14) {
                 Button { modelStore.toggleRoster(model.id) } label: {
-                    Label("Roster", systemImage: modelStore.preferences.roster.contains(model.id) ? "checkmark.circle.fill" : "plus.circle")
-                }.accessibilityLabel(modelStore.preferences.roster.contains(model.id) ? "Remove from roster" : "Add to roster")
+                    Label("Roster", systemImage: inRoster ? "checkmark.circle.fill" : "plus.circle")
+                        .foregroundStyle(inRoster ? Color.green : Color.secondary)
+                }
                 Button { modelStore.toggleWatch(model.id) } label: {
-                    Image(systemName: modelStore.preferences.watchlist.contains(model.id) ? "star.fill" : "star")
-                }.accessibilityLabel(modelStore.preferences.watchlist.contains(model.id) ? "Remove from watchlist" : "Add to watchlist")
+                    Image(systemName: inWatch ? "star.fill" : "star")
+                        .foregroundStyle(inWatch ? Color.orange : Color.secondary)
+                }
                 Button {
-                    if selection.contains(model.id) { selection.remove(model.id) } else { selection.insert(model.id) }
-                } label: { Image(systemName: selection.contains(model.id) ? "checkmark.square.fill" : "square") }
-                .accessibilityLabel(selection.contains(model.id) ? "Remove from comparison" : "Add to comparison")
+                    if inCompare { selection.remove(model.id) } else { selection.insert(model.id) }
+                } label: {
+                    Image(systemName: inCompare ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(inCompare ? Color.accentColor : Color.secondary)
+                }
                 Spacer()
-                Button { linkModel = model } label: { Image(systemName: "link") }.accessibilityLabel("Link Council identity")
-            }.font(.caption.weight(.medium)).buttonStyle(.plain)
-        }.padding(13).phoneGlassCard(cornerRadius: 16)
+                Button { linkModel = model } label: {
+                    Image(systemName: "link")
+                        .foregroundStyle(link != nil ? Color.indigo : Color.secondary)
+                }
+                Button { selectOrInspect(model, inlineInspector: inlineInspector) } label: {
+                    Image(systemName: "chevron.right.circle")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .buttonStyle(.plain)
+        }
+        .padding(12)
+        .phoneGlassCard(cornerRadius: 16)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(((inlineInspector || externalSelectedModelID != nil) && isSelected) ? Color.accentColor.opacity(0.85) : Color.clear, lineWidth: 1.5)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { selectOrInspect(model, inlineInspector: inlineInspector) }
+    }
+
+    // MARK: - Helpers & Sheets
+
+    private func selectOrInspect(_ model: AAModel, inlineInspector: Bool) {
+        selectedModelIDBinding.wrappedValue = model.id
+        if !inlineInspector && externalSelectedModelID == nil {
+            inspectedModel = model
+        }
+    }
+
+    private func filterChip(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption2.weight(active ? .bold : .medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(active ? Color.accentColor.opacity(0.20) : Color.primary.opacity(0.05)))
+                .foregroundStyle(active ? Color.primary : Color.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func isRowBest(value: Double?, in models: [AAModel], descriptor: BenchmarkDescriptor) -> Bool {
+        guard let value else { return false }
+        let vals = models.compactMap { $0.value(for: descriptor.id) }
+        guard vals.count > 1, let best = descriptor.lowerIsBetter ? vals.min() : vals.max() else { return false }
+        return abs(value - best) < 0.0001
+    }
+
+    private func digestSummaryText(_ diff: CatalogDiffReport) -> String {
+        var bullets: [String] = []
+        if let m = diff.methodologyChanged {
+            bullets.append("AA methodology updated v\(m.fromVersion.formatted()) → v\(m.toVersion.formatted())")
+        }
+        if !diff.frontierUpgrades.isEmpty {
+            bullets.append("\(diff.frontierUpgrades.count) new release\(diff.frontierUpgrades.count == 1 ? "" : "s") beat your roster")
+        }
+        if !diff.valueAlternatives.isEmpty {
+            bullets.append("\(diff.valueAlternatives.count) faster/cheaper alternative\(diff.valueAlternatives.count == 1 ? "" : "s")")
+        }
+        let drops = diff.priceChanges.filter { $0.isInUserScope && $0.isDrop }.count
+        if drops > 0 {
+            bullets.append("\(drops) price drop\(drops == 1 ? "" : "s") on your models")
+        }
+        return bullets.joined(separator: " · ")
+    }
+
+    private func councilSummaryShort(for model: AAModel) -> String {
+        guard let link = modelStore.preferences.councilLinks[model.id] else { return "—" }
+        guard let entry = modelStore.council?.global.first(where: { $0.id == link }),
+              let obs = entry.observedIndex else { return "0 votes" }
+        return "\(obs.formatted(.number.precision(.fractionLength(0...1)))) (n=\(entry.n_raw))"
+    }
+
+    private func footerAttribution(inlineInspector: Bool) -> some View {
+        HStack {
+            Link("Data: Artificial Analysis", destination: URL(string: "https://artificialanalysis.ai")!)
+            Spacer()
+            if let remaining = modelStore.quotaRemaining {
+                Text("\(remaining) API calls left")
+            } else if modelStore.isDemoCatalog {
+                Text("Demo catalog · not live data")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, inlineInspector ? 0 : 14)
+        .padding(.bottom, 6)
+    }
+
+    private var apiKeySheet: some View {
+        NavigationStack {
+            Form {
+                Section("Private device key") {
+                    SecureField(modelStore.configured ? "Replace API key" : "Paste API key", text: $keyEntry)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    Button("Save key") {
+                        modelStore.assignKey(keyEntry)
+                        keyEntry = ""
+                        showKey = false
+                    }
+                    .disabled(keyEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if modelStore.configured {
+                        Button("Remove key", role: .destructive) {
+                            modelStore.assignKey("")
+                            showKey = false
+                        }
+                    }
+                }
+                Section {
+                    Link("Create free key", destination: URL(string: "https://artificialanalysis.ai/data-api")!)
+                }
+                Section {
+                    Text("Internal personal use only. Stored exclusively in this device's Keychain (WhenUnlockedThisDeviceOnly). Catalog & preferences stay local and excluded from backup. Free tier: up to 100 requests per 24h window. API prices are never conflated with subscription fees.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Artificial Analysis")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { keyEntry = ""; showKey = false }
+                }
+            }
+        }
+    }
+
+    private var savedRostersSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(modelStore.preferences.savedRosters ?? []) { saved in
+                    Button {
+                        modelStore.preferences.roster = saved.modelIDs
+                        if let b = saved.baselineModelID { modelStore.preferences.baselineModelID = b }
+                        scope = .overview
+                        showSavedRosters = false
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(saved.name)
+                            Text("\(saved.modelIDs.count) variants").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    var items = modelStore.preferences.savedRosters ?? []
+                    items.remove(atOffsets: offsets)
+                    modelStore.preferences.savedRosters = items
+                }
+            }
+            .navigationTitle("Saved Rosters")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSavedRosters = false } } }
+        }
+    }
+
+    private var savedComparisonsSheet: some View {
+        NavigationStack {
+            List {
+                ForEach(modelStore.preferences.comparisons) { saved in
+                    Button {
+                        selection = saved.modelIDs
+                        sortMetricID = saved.metric.rawValue
+                        scope = .compare
+                        showSavedComparisons = false
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(saved.name)
+                            Text("\(saved.modelIDs.count) variants · \(saved.metric.title)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { modelStore.preferences.comparisons.remove(atOffsets: $0) }
+            }
+            .navigationTitle("Saved Comparisons")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSavedComparisons = false } } }
+        }
+    }
+
+    private func councilLinkSheet(_ model: AAModel) -> some View {
+        let hint = model.model_creator.name.lowercased()
+        let entries = (modelStore.council?.global ?? []).sorted { a, b in
+            let am = a.id.lowercased().contains(hint.prefix(5))
+            let bm = b.id.lowercased().contains(hint.prefix(5))
+            if am != bm { return am }
+            return a.id < b.id
+        }
+
+        return NavigationStack {
+            List {
+                if let report = modelStore.council {
+                    Section("Council · \(report.total_comparisons) comparisons") {
+                        Text("Pick the exact contestant matching \(model.name). Never guessed automatically.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Unlink", role: .destructive) {
+                            modelStore.preferences.councilLinks.removeValue(forKey: model.id)
+                            linkModel = nil
+                        }
+                        ForEach(entries) { entry in
+                            Button {
+                                modelStore.preferences.councilLinks[model.id] = entry.id
+                                linkModel = nil
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.id).font(.subheadline)
+                                    let scoreText = entry.observedIndex.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "no score yet"
+                                    Text("\(entry.gateTier.label) · \(entry.n_raw) signals · \(scoreText)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text("Import or sync a Council benchmark report first from the ⋯ menu.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Link Council Identity")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { linkModel = nil } } }
+        }
     }
 }
 #else
-struct ModelIntelligenceView: View { var body: some View { EmptyView() } }
+struct ModelIntelligenceView: View {
+    enum LayoutMode { case compact, splitWide }
+    var layoutMode: LayoutMode = .compact
+    var externalSelectedModelID: Binding<String?>? = nil
+    var body: some View { EmptyView() }
+}
 #endif

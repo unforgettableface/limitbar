@@ -198,6 +198,7 @@ targets:
       - path: Shared/SampleData.swift
       - path: Shared/ScreenshotData.swift
       - path: Shared/CompanionStore.swift
+      - path: Shared/ModelIntelligenceStore.swift
       - path: Shared/ProStore.swift
       - path: Shared/AcknowledgementsView.swift
     dependencies:

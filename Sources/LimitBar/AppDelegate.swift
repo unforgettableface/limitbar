@@ -120,6 +120,23 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
                 self?.clicked()
             }
         }
+        #if DEBUG || ROOMIES_INTERNAL_TEST
+        if let idx = CommandLine.arguments.firstIndex(of: "--snapshot-models-window"),
+           idx + 1 < CommandLine.arguments.count {
+            let outPath = CommandLine.arguments[idx + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                ModelIntelligenceMacWindow.shared.snapshotPNG(limitBarStore: self.store, to: outPath)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--open-models-window") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                ModelIntelligenceMacWindow.shared.show(limitBarStore: self.store)
+            }
+        }
+        #endif
         #endif
     }
 

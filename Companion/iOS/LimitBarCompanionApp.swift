@@ -48,8 +48,18 @@ struct LimitBarCompanionApp: App {
         WindowGroup {
             AdaptiveRootView()
                 .environmentObject(store)
-                .task { if !isUnitTesting { await store.sync(reason: "launch") } }
-                .task { if !isUnitTesting { await ProStore.shared.start() } }
+                .task {
+                    #if DEBUG
+                    if ScreenshotData.isOn { return }
+                    #endif
+                    if !isUnitTesting { await store.sync(reason: "launch") }
+                }
+                .task {
+                    #if DEBUG
+                    if ScreenshotData.isOn { return }
+                    #endif
+                    if !isUnitTesting { await ProStore.shared.start() }
+                }
         }
         .onChange(of: phase) { _, p in
             store.isSceneActive = (p == .active)

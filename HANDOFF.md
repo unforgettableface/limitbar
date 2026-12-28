@@ -2,12 +2,28 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## Model Intelligence owner-test branch (December 27, 2026)
+## Model Intelligence V32 owner-test lineage (December 27, 2026)
 
-- `jose/model-intelligence-20261227`, base canonical V31 `0fe5d40`; feature source `d04d8d4` (core `73a501e`). No pricing or bundle-identity shipping changes touched.
-- Internal/Debug-only Models tab on iPhone, iPad and Duo: free paginated AA catalog, private device Keychain, local named rosters/watchlist/comparisons, exact stable IDs, release comparisons, explicit Council JSON identity links, missing values preserved. Real AA data and credentials must never enter Git or commercial releases.
-- Final core suite: 107/107 tests passed; final arm64 iOS simulator build succeeded. Source-only independent critique completed and refinements applied. Simulator runtime capture not confirmed; live AA key, physical signed owner build, and real Council scores remain unverified. Do not install over a newer signed build until reconciled.
-- Next: verify final build, inspect setup/catalog on dedicated simulator, then owner-test with free key and private Council export. No paid plan or API calls required for build.
+- **Branch & version:** `jose/model-intelligence-20261227` reconciled into **V32 (32)** over V31 `0fe5d40`, provider marks `9b63a81` (`aa166a2`), Pro pricing `a010d86` (`fbbec57`), and `ea5df93`. Mac app version remains `1.1.0`.
+- **Blank screenshot root cause fixed:** Original `ea5df93` captures fired before cold Debug dylibs loaded (blind `sleep 5` hit `UILaunchScreen`), and unsigned builds stripped Simulator Keychain entitlements (`-34018`). Fixed with ad-hoc simulator signing and render-wait UI tests; zero-side-effect `ModelIntelligenceStore.init()` improves startup responsiveness.
+- **Personal-use gating:** Model Intelligence UI, official free Artificial Analysis API client, and Council evidence sync remain gated behind `#if DEBUG || ROOMIES_INTERNAL_TEST` (never enabled in public App Store builds). Pure `LimitBarKit` models/engines stay unconditionally compiled and tested.
+- **What shipped in V32:**
+  - **Personalization:** persistent rosters, saved rosters & comparisons, distinct reasoning variants, reorderable/hideable/prioritized benchmarks (including dynamic AA evaluation keys), baseline model highlighting, favorites, sorts, chart modes, scopes, and fast onboarding (`Quick Roster Builder`).
+  - **Multiplatform visual design:** 1-tap `Models` tab across iPhone (Light & Dark), iPad Command Deck (responsive inline inspector above `760pt` width, full-width single column + modal sheet below), iPhone Duo (`Cover` `466×678 pt`, crease-safe 2-leaf `Book` `951×669 pt` with roster on left and charts + inspector on right), Vision Pro (`VisionModelsTabView`), and macOS (`ModelIntelligenceMacWindow` `1040×740` + popover summary).
+  - **Living intelligence & cost/value clarity:** AA free API (`https://artificialanalysis.ai/api/v2/language/models/free`) with Keychain `WhenUnlockedThisDeviceOnly` storage, backup-excluded local snapshots, offline cache resilience, methodology shift (`v5 → v5.1`) alerts, grouped pricing changes, release verdicts against the user's roster, editable representative workloads with Input/Output cost bars, and clear separation between API list prices and Roomies flat-rate subscriptions / logged usage. Missing values always display `—` (never `0`).
+  - **Personalized Council evidence:** separate from AA scores, exposing `n_raw`, `n_eff`, CI, and gate tier (`n_raw == 0` stays `observedIndex == nil`, never `50.0`). Auto-sync supports security-scoped file bookmark, authorized `/preferences?mode=equal`, and local macOS `council benchmark --json` CLI.
+- **Verification passed (V32):**
+  - SwiftPM (`swift test`): **115/115** tests across 19 suites passed.
+  - All 5 Xcode schemes built green: `LimitBarCompanion`, `LimitBarWatch`, `LimitBarVision`, `LimitBarTV`, `LimitBarSync`.
+  - Companion tests: `CompanionTests` **11/11** (including persistence & missing-key resilience), `LiveActivityFreshnessTests` **10/10**, `ProStoreTests` 2/3 (`testPurchaseRestoreAndRefundLifecycle` stalled once in simulator `SKTestSession`).
+  - UI & capture suites: `ModelIntelligenceUITests` **3/3 passed** on iPhone/Duo (including `testPreferencesPersistAcrossRelaunch`) and **1/1 passed** on iPad portrait. Live AA endpoint returned clean `HTTP/2 401` without a key; local Council JSON/CLI decoded cleanly with `n_raw == 0` guard verified.
+  - Independent visual critique ran across 17 screenshots; consequential layout, chart legend, Compare unit, Pricing Changes grouping, Council `n_raw`/`n_eff`, Duo Book deduplication, Duo Cover clearance, and Mac X-axis fixes were applied and re-verified.
+  - Signed Release owner-test `V32 (32)` (`ROOMIES_INTERNAL_TEST`) built and read back on paired test hardware (2 phones launched and read back; tablet installed and read back while locked).
+- **Untested / remaining follow-ups:**
+  - All rendered screenshots used offline fixture data (`Test data` / `Demo catalog`), not a live AA API key.
+  - `iphone-04-overview-reasoning` captured mid-spring-transition under `sleep(1)`; Compare matrix row label repeats `tok/s (tok/s)`; iPad landscape inline inspector (`>= 760pt`) awaits physical rotation check (simulator rotation returned a rotated portrait buffer).
+  - Pre-existing `scripts/leakcheck.sh` history items remain untouched; `origin/main..HEAD` checked clean.
+- **Cleanup:** Disposable QA simulator removed; pre-existing user simulators untouched; temporary scratch/derived build directories removed after preserving evidence archives externally.
 
 ## State (December 27, 2026)
 

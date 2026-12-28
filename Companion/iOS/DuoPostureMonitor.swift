@@ -133,6 +133,7 @@ struct AdaptiveRootView: View {
                     let shape: UnevenRoundedRectangle = formFactor == .duoCover
                         ? UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: 8, bottomTrailingRadius: 44, topTrailingRadius: 44, style: .continuous)
                         : UnevenRoundedRectangle(topLeadingRadius: 44, bottomLeadingRadius: 44, bottomTrailingRadius: 44, topTrailingRadius: 44, style: .continuous)
+                    let fitScale = min(1.0, min((geo.size.width - 16) / targetSize.width, (geo.size.height - 16) / targetSize.height))
 
                     ZStack {
                         Color(red: 0.03, green: 0.04, blue: 0.07)
@@ -161,6 +162,7 @@ struct AdaptiveRootView: View {
                         .clipShape(shape)
                         .overlay(shape.strokeBorder(Color.white.opacity(0.22), lineWidth: 1.5))
                         .shadow(color: Color.black.opacity(0.55), radius: 28, y: 12)
+                        .scaleEffect(fitScale)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 } else {

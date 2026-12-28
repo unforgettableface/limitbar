@@ -269,7 +269,7 @@ struct PadWorkspaceView: View {
                     case .providers:
                         padProvidersView
                     case .models:
-                        ModelIntelligenceView()
+                        ModelIntelligenceView(layoutMode: .splitWide)
                     }
                 }
             }

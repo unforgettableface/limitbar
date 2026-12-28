@@ -1,0 +1,672 @@
+#if DEBUG || ROOMIES_INTERNAL_TEST
+import LimitBarKit
+import SwiftUI
+
+// MARK: - Shared Model Detail & Baseline Inspector (Modal Sheet on iPhone, Pinned Pane on iPad/Duo Book)
+
+struct ModelDetailInspectorView: View {
+    let model: AAModel
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @EnvironmentObject var roomies: CompanionStore
+    var showsDismiss: Bool = true
+    var onDismiss: (() -> Void)? = nil
+    var onRequestCouncilLink: (AAModel) -> Void
+
+    private var catalog: AACatalog? { modelStore.catalog }
+    private var baseline: AAModel? {
+        modelStore.preferences.effectiveBaselineID(in: catalog).flatMap { catalog?.model(id: $0) }
+    }
+    private var isBaseline: Bool { baseline?.id == model.id }
+    private var isFavorite: Bool { modelStore.preferences.favorites.contains(model.id) }
+    private var inRoster: Bool { modelStore.preferences.roster.contains(model.id) }
+    private var inWatchlist: Bool { modelStore.preferences.watchlist.contains(model.id) }
+
+    var body: some View {
+        let macSilent = roomies.macIsSilent && roomies.snapshot.hasRealData
+        let bridge = RoomiesModelBridge(readings: roomies.intelligenceReadings, now: roomies.now, macSilent: macSilent)
+        let rCtx = bridge.context(for: model, preferences: modelStore.preferences)
+        let workload = modelStore.preferences.activeWorkload
+        let cost = WorkloadCostEstimator.estimate(for: model, workload: workload)
+        let councilLink = modelStore.preferences.councilLinks[model.id]
+        let councilGlobal = councilLink.flatMap { id in modelStore.council?.global.first(where: { $0.id == id }) }
+        let councilCategories = councilLink.map { id in modelStore.council?.categoryEntries(for: id) ?? [] } ?? []
+        let allBenchmarks = catalog?.availableBenchmarks() ?? IntelligenceMetric.allCases.map(BenchmarkDescriptor.canonical)
+        let prevSnap = catalog.flatMap { modelStore.history.previous(before: $0) }
+        let prevModel = prevSnap?.model(id: model.id)
+        let methodologyShifted = (prevSnap != nil && catalog != nil && prevSnap!.indexVersion != catalog!.indexVersion)
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                // Header card
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
+                        if let pid = rCtx.providerID ?? ModelBrandStyle.providerID(for: model) {
+                            RoomVendorMark(id: pid, size: 24)
+                        } else {
+                            Circle().fill(ModelBrandStyle.color(for: model)).frame(width: 20, height: 20)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.name)
+                                .font(.headline)
+                            Text("\(model.model_creator.name) · \(model.release_date ?? "Release date unknown")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if showsDismiss {
+                            Button { onDismiss?() } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        if isBaseline {
+                            statusPill("BASELINE", color: .accentColor)
+                        }
+                        if let tier = model.reasoningVariant.variantLabel {
+                            statusPill(tier, color: .secondary)
+                        }
+                        if let access = modelStore.preferences.accessOverrides[model.id] {
+                            statusPill(access.title, color: .teal)
+                        }
+                    }
+
+                    // Primary quick actions
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        Button { modelStore.toggleRoster(model.id) } label: {
+                            Label(inRoster ? "In Roster" : "Add to Roster", systemImage: inRoster ? "checkmark.circle.fill" : "plus.circle")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(inRoster ? .green : .accentColor)
+
+                        Button { modelStore.setBaseline(model.id) } label: {
+                            Label(isBaseline ? "Baseline" : "Set Baseline", systemImage: isBaseline ? "scope" : "target")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isBaseline)
+
+                        Button { modelStore.toggleFavorite(model.id) } label: {
+                            Label(isFavorite ? "Favorited" : "Favorite", systemImage: isFavorite ? "heart.fill" : "heart")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(isFavorite ? .pink : .secondary)
+
+                        Button { modelStore.toggleWatch(model.id) } label: {
+                            Label(inWatchlist ? "Watching" : "Watchlist", systemImage: inWatchlist ? "star.fill" : "star")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(inWatchlist ? .orange : .secondary)
+                    }
+                }
+                .padding(14)
+                .phoneGlassCard(cornerRadius: 18)
+
+                // Roomies subscription & live quota card
+                if let pName = rCtx.providerName {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Roomies Access · \(pName)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if let state = rCtx.poolState {
+                                let label: String = switch state {
+                                case .verifiedReady: "Ready"
+                                case .verifiedLow: "Low"
+                                case .verifiedExhausted: "Exhausted"
+                                case .staleUnverified: "Stale"
+                                case .unknownUnavailable: "Unavailable"
+                                }
+                                let color: Color = switch state {
+                                case .verifiedReady: .green
+                                case .verifiedLow: .orange
+                                case .verifiedExhausted: .red
+                                default: .secondary
+                                }
+                                statusPill(label, color: color)
+                            }
+                        }
+                        HStack(spacing: 12) {
+                            if let rem = rCtx.bindingRemainingPercent {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("\(QuotaFormat.percent(rem)) left")
+                                        .font(.title3.monospacedDigit().weight(.bold))
+                                    Text(rCtx.bindingWindowLabel ?? "Pool")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if let plan = rCtx.planSummary {
+                                VStack(alignment: .trailing, spacing: 1) {
+                                    Text(plan).font(.subheadline.weight(.semibold))
+                                    if let mo = rCtx.planMonthlyUSD {
+                                        Text("Flat plan · $\(Int(mo))/mo")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        if let cd = rCtx.resetCountdown {
+                            Text("Resets in \(cd)").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        if let actualUSD = rCtx.weekActualUsageUSD {
+                            Text("Roomies 7-day actual logged usage: \(UsageCost.formatWholeUSD(actualUSD)) est. (distinct from API pricing)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(14)
+                    .phoneGlassCard(cornerRadius: 18)
+                }
+
+                // Council personal evidence (explicitly separated from AA scores)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Your Council Evidence", systemImage: "person.badge.shield.checkmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.indigo)
+                        Spacer()
+                        Button(councilLink == nil ? "Link" : "Change") {
+                            onRequestCouncilLink(model)
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+                    if let link = councilLink {
+                        if let entry = councilGlobal {
+                            if let obs = entry.observedIndex {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(obs.formatted(.number.precision(.fractionLength(0...1))))
+                                        .font(.title2.monospacedDigit().weight(.bold))
+                                        .foregroundStyle(.indigo)
+                                    Text("personal index")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    Spacer()
+                                    statusPill(entry.gateTier.label, color: entry.gateTier == .verified ? .green : .indigo)
+                                }
+                                Text("95% CI \(entry.index_ci_low.formatted(.number.precision(.fractionLength(0...1))))–\(entry.index_ci_high.formatted(.number.precision(.fractionLength(0...1)))) · \(entry.n_raw) votes (\(entry.n_eff.formatted(.number.precision(.fractionLength(0...1)))) eff.)")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                if let w = entry.wins, let l = entry.losses {
+                                    let t = entry.ties ?? 0
+                                    Text("Record: \(w)W / \(l)L / \(t)T" + (entry.ecao_usd.map { String(format: " · ECAO $%.2f", $0) } ?? ""))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                if !councilCategories.isEmpty {
+                                    Divider().opacity(0.4)
+                                    ForEach(councilCategories, id: \.category) { item in
+                                        HStack {
+                                            Text(item.category).font(.caption2).foregroundStyle(.secondary)
+                                            Spacer()
+                                            Text(item.entry.observedIndex.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—")
+                                                .font(.caption.monospacedDigit().weight(.semibold))
+                                            Text("(\(item.entry.n_raw))").font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            } else {
+                                Text("Linked to \(link) · 0 personal comparisons recorded yet. No personal score shown.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("Linked to \(link) — absent from current Council report.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Not linked to a Council contestant yet. Explicit mapping ensures reasoning variants never mix.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Kept separate from Artificial Analysis benchmarks.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .phoneGlassCard(cornerRadius: 18)
+
+                // Workload API Cost Estimate
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("API Cost · \(workload.name)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if let cost {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(ModelBrandStyle.formatMonthlyUSD(cost.monthlyUSD))
+                                    .font(.title3.monospacedDigit().weight(.bold))
+                                Text("est. API spend / month")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(String(format: "$%.4f / run", cost.perRunUSD))
+                                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                                Text(String(format: "$%.2f / day", cost.dailyUSD))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack(spacing: 12) {
+                            Text("Input: \(ModelBrandStyle.formatPrice(model.value(.inputPrice)))/1M")
+                            Text("Output: \(ModelBrandStyle.formatPrice(model.value(.outputPrice)))/1M")
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    } else {
+                        Text("Unavailable — missing AA input or output token pricing. Never fabricated or assumed $0.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(14)
+                .phoneGlassCard(cornerRadius: 18)
+
+                // Full Benchmark Table vs Baseline & Previous Snapshot
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Artificial Analysis Metrics")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if methodologyShifted, let prevSnap, let catalog {
+                            Text("v\(prevSnap.indexVersion.formatted())→v\(catalog.indexVersion.formatted())")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    ForEach(allBenchmarks) { desc in
+                        let val = model.value(for: desc.id)
+                        let deltaBase = (baseline != nil && !isBaseline)
+                            ? AACatalog.directionalDelta(model: model, vs: baseline!, benchmarkID: desc.id)
+                            : nil
+                        let snapDelta = prevModel.flatMap { old in
+                            AACatalog.directionalDelta(model: model, vs: old, benchmarkID: desc.id)
+                        }
+                        HStack {
+                            Text(desc.title)
+                                .font(.caption)
+                                .foregroundStyle(modelStore.preferences.hiddenBenchmarks.contains(desc.id) ? .tertiary : .primary)
+                            Spacer()
+                            if let d = deltaBase, abs(d) > 0.05 {
+                                Text(ModelBrandStyle.formatDelta(d, descriptor: desc))
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(d > 0 ? Color.green : Color.orange)
+                            }
+                            if let sd = snapDelta, abs(sd) > 0.05 {
+                                Text(methodologyShifted ? "Δ\(sd > 0 ? "+" : "")\(sd.formatted(.number.precision(.fractionLength(0...1))))*" : "(\(sd > 0 ? "+" : "")\(sd.formatted(.number.precision(.fractionLength(0...1)))))")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(methodologyShifted ? Color.orange : Color.secondary)
+                            }
+                            Text(ModelBrandStyle.formatValue(val, descriptor: desc))
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .frame(minWidth: 50, alignment: .trailing)
+                        }
+                        .padding(.vertical, 1)
+                    }
+                    if methodologyShifted {
+                        Text("* Methodology version changed between snapshots — treat deltas as cross-version, not same-scale regressions.")
+                            .font(.caption2).foregroundStyle(.orange)
+                    }
+                    Text("— means unavailable from AA, not zero.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                }
+                .padding(14)
+                .phoneGlassCard(cornerRadius: 18)
+
+                // Access override & Provider Link
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Personal Metadata").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Picker("Access type", selection: Binding(
+                        get: { modelStore.preferences.accessOverrides[model.id] ?? .evaluating },
+                        set: { modelStore.preferences.accessOverrides[model.id] = $0 }
+                    )) {
+                        ForEach(ModelAccessKind.allCases) { kind in
+                            Text(kind.title).tag(kind)
+                        }
+                    }
+                    .font(.caption)
+                }
+                .padding(14)
+                .phoneGlassCard(cornerRadius: 18)
+            }
+            .padding(showsDismiss ? 16 : 0)
+        }
+    }
+
+    private func statusPill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(color.opacity(0.14)))
+    }
+}
+
+// MARK: - Personalize & Benchmarks Sheet
+
+struct PersonalizeBenchmarksSheet: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @Environment(\.dismiss) private var dismiss
+
+    private var rosterModels: [AAModel] {
+        (modelStore.catalog?.models ?? []).filter { modelStore.preferences.roster.contains($0.id) }
+            .sorted { $0.name < $1.name }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Baseline Model") {
+                    if rosterModels.isEmpty {
+                        Text("Add models to your roster first to choose a baseline.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Picker("Reference baseline", selection: Binding(
+                            get: { modelStore.preferences.baselineModelID ?? "" },
+                            set: { modelStore.preferences.baselineModelID = $0.isEmpty ? nil : $0 }
+                        )) {
+                            Text("None").tag("")
+                            ForEach(rosterModels) { m in
+                                Text(m.name).tag(m.id)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Picker("Default overview chart", selection: $modelStore.preferences.defaultChartMode) {
+                        ForEach(ModelChartMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode.symbol).tag(mode)
+                        }
+                    }
+                    Picker("Default sort metric", selection: $modelStore.preferences.defaultSortMetricID) {
+                        ForEach(modelStore.preferences.visiblePrioritizedBenchmarks) { desc in
+                            Text(desc.title).tag(desc.id)
+                        }
+                    }
+                    Picker("Default tab on open", selection: $modelStore.preferences.defaultScope) {
+                        ForEach(ModelWorkspaceScope.allCases) { scope in
+                            Text(scope.title).tag(scope)
+                        }
+                    }
+                } header: {
+                    Text("Saved Workspace Defaults")
+                }
+
+                Section {
+                    ForEach(modelStore.preferences.prioritizedBenchmarks, id: \.self) { id in
+                        let desc = BenchmarkDescriptor.resolve(id)
+                        let hidden = modelStore.preferences.hiddenBenchmarks.contains(id)
+                        HStack {
+                            Image(systemName: hidden ? "eye.slash" : "eye.fill")
+                                .foregroundStyle(hidden ? Color.secondary : Color.accentColor)
+                                .frame(width: 20)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(desc.title)
+                                    .font(.subheadline.weight(hidden ? .regular : .semibold))
+                                    .foregroundStyle(hidden ? .secondary : .primary)
+                                Text(desc.category.title + (desc.isDynamic ? " · catalog evaluation" : ""))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(hidden ? "Show" : "Hide") {
+                                modelStore.toggleBenchmarkHidden(id)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .onMove { source, destination in
+                        modelStore.moveBenchmarks(from: source, to: destination)
+                    }
+                } header: {
+                    Text("Benchmarks That Matter (Drag to Reorder)")
+                } footer: {
+                    Text("The top visible quality benchmark drives charts, deltas, and Ready Now recommendations.")
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Personalize")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onAppear { modelStore.ensureAllBenchmarksInPriorityList() }
+        }
+    }
+}
+
+// MARK: - Council Sync & Import Sheet
+
+struct CouncilSyncSheet: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var endpointDraft = ""
+    @State private var tokenDraft = ""
+    @State private var showImporter = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Current Personal Evidence") {
+                    if let report = modelStore.council {
+                        LabeledContent("Comparisons", value: "\(report.total_comparisons)")
+                        LabeledContent("Contestants", value: "\(report.global.count)")
+                        LabeledContent("Categories", value: "\(max(1, report.categories.count))")
+                        LabeledContent("Generated", value: report.generated_at)
+                        if let last = modelStore.lastCouncilSyncDate {
+                            LabeledContent("Last synced", value: last.formatted(.relative(presentation: .named)))
+                        }
+                    } else {
+                        Text("No Council report loaded yet.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("Import & Auto-Reload JSON") {
+                    Button("Import Council benchmark JSON", systemImage: "square.and.arrow.down") {
+                        showImporter = true
+                    }
+                    if modelStore.hasCouncilBookmark {
+                        HStack {
+                            Label("Auto-reload bookmark active", systemImage: "checkmark.circle.fill")
+                                .font(.caption).foregroundStyle(.green)
+                            Spacer()
+                            Button("Clear", role: .destructive) { modelStore.clearCouncilBookmark() }
+                                .font(.caption)
+                        }
+                    }
+                    if ModelIntelligenceStore.hasLocalMacCouncilRuntime {
+                        Button("Sync from local Mac Council CLI", systemImage: "arrow.triangle.2.circlepath") {
+                            Task { await modelStore.syncCouncilIfAvailable(force: true) }
+                        }
+                    }
+                }
+
+                Section {
+                    TextField("https://your-council-host", text: $endpointDraft)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    SecureField(modelStore.councilTokenConfigured ? "Replace Bearer token (optional)" : "Bearer token (optional)", text: $tokenDraft)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    HStack {
+                        Button("Save & Sync") {
+                            let clean = endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            modelStore.preferences.councilEndpointURL = clean.isEmpty ? nil : clean
+                            if !tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                modelStore.assignCouncilToken(tokenDraft)
+                                tokenDraft = ""
+                            }
+                            Task { await modelStore.syncCouncilIfAvailable(force: true) }
+                        }
+                        Spacer()
+                        if modelStore.councilSyncing { ProgressView() }
+                    }
+                    if modelStore.councilTokenConfigured {
+                        Button("Remove saved token", role: .destructive) { modelStore.assignCouncilToken("") }
+                    }
+                } header: {
+                    Text("Authorized Council Host Sync (Optional)")
+                } footer: {
+                    Text("Reads GET /preferences?mode=equal strictly read-only. Never sends prompts or merges Council votes into Artificial Analysis benchmarks.")
+                }
+            }
+            .navigationTitle("Council Evidence")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onAppear { endpointDraft = modelStore.preferences.councilEndpointURL ?? "" }
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+                switch result {
+                case .success(let url): modelStore.importCouncil(url)
+                case .failure(let error): modelStore.issue = error.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Representative Workload Editor Sheet
+
+struct WorkloadEditorSheet: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var runsPerDay = 40.0
+    @State private var inputTokens = 35_000
+    @State private var outputTokens = 4_000
+    @State private var editingID: UUID?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Saved Workloads") {
+                    ForEach(modelStore.preferences.workloads) { w in
+                        Button {
+                            editingID = w.id
+                            name = w.name
+                            runsPerDay = w.runsPerDay
+                            inputTokens = w.inputTokensPerRun
+                            outputTokens = w.outputTokensPerRun
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(w.name).foregroundStyle(.primary)
+                                    Text(w.summary).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if modelStore.preferences.selectedWorkloadID == w.id {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                        }
+                    }
+                    .onDelete { offsets in
+                        for idx in offsets {
+                            let id = modelStore.preferences.workloads[idx].id
+                            modelStore.deleteWorkload(id: id)
+                        }
+                    }
+                }
+
+                Section(editingID == nil ? "Add Workload" : "Edit Workload") {
+                    TextField("Name (e.g., PR Review Batch)", text: $name)
+                    Stepper("Runs/day: \(Int(runsPerDay))", value: $runsPerDay, in: 1...2000, step: 5)
+                    Stepper("Input tok/run: \(UsageCost.compactTokenCount(inputTokens))", value: $inputTokens, in: 500...500_000, step: 2_500)
+                    Stepper("Output tok/run: \(UsageCost.compactTokenCount(outputTokens))", value: $outputTokens, in: 100...100_000, step: 500)
+                    HStack {
+                        Button(editingID == nil ? "Save New Workload" : "Update Workload") {
+                            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return }
+                            let w = RepresentativeWorkload(
+                                id: editingID ?? UUID(),
+                                name: trimmed,
+                                runsPerDay: runsPerDay,
+                                inputTokensPerRun: inputTokens,
+                                outputTokensPerRun: outputTokens
+                            )
+                            modelStore.saveWorkload(w)
+                            editingID = nil
+                            name = ""
+                        }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if editingID != nil {
+                            Spacer()
+                            Button("Cancel Edit") { editingID = nil; name = "" }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Workloads")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Snapshot History Sheet
+
+struct SnapshotHistorySheet: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if modelStore.history.snapshots.isEmpty {
+                    Text("No snapshots recorded yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(modelStore.history.snapshots.reversed().enumerated()), id: \.offset) { idx, snap in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text("AA v\(snap.indexVersion.formatted())")
+                                    .font(.headline)
+                                if idx == 0 {
+                                    Text("LATEST")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.green.opacity(0.16)))
+                                        .foregroundStyle(.green)
+                                }
+                                Spacer()
+                                Text("\(snap.models.count) models")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(snap.fetchedAt.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Snapshot History")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+#endif

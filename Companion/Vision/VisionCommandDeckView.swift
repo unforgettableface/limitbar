@@ -1,3 +1,4 @@
+import Charts
 import LimitBarKit
 import RealityKit
 import StoreKit
@@ -6,7 +7,12 @@ import SwiftUI
 // MARK: - Primary Spatial Command Deck
 
 struct VisionCommandDeckView: View {
-    enum Tab: String, Hashable { case limits, pulse, usage, providers }
+    enum Tab: String, Hashable {
+        case limits, pulse, usage, providers
+        #if DEBUG || ROOMIES_INTERNAL_TEST
+        case models
+        #endif
+    }
 
     @EnvironmentObject private var store: CompanionStore
     @ObservedObject private var pro = ProStore.shared
@@ -60,6 +66,12 @@ struct VisionCommandDeckView: View {
             providersTab
                 .tabItem { Label("Providers", systemImage: "switch.2") }
                 .tag(Tab.providers)
+
+            #if DEBUG || ROOMIES_INTERNAL_TEST
+            VisionModelsTabView()
+                .tabItem { Label("Models", systemImage: "chart.bar.xaxis") }
+                .tag(Tab.models)
+            #endif
         }
         .glassBackgroundEffect()
         .sheet(isPresented: $showPaywall) {
@@ -723,6 +735,177 @@ struct VisionQuotaVolumeView: View {
         }
     }
 }
+
+#if DEBUG || ROOMIES_INTERNAL_TEST
+/// Spatial Model Intelligence tab for visionOS Command Deck (personal/internal builds only).
+struct VisionModelsTabView: View {
+    @StateObject private var modelStore = ModelIntelligenceStore.shared
+    @EnvironmentObject private var store: CompanionStore
+    @State private var chartMode: ModelChartMode = .valueFrontier
+    @State private var showKey = false
+    @State private var keyDraft = ""
+
+    private var rosterModels: [AAModel] {
+        (modelStore.catalog?.models ?? []).filter { modelStore.preferences.roster.contains($0.id) }
+    }
+    private var primaryQuality: BenchmarkDescriptor {
+        modelStore.preferences.visiblePrioritizedBenchmarks.first(where: { $0.category == .quality }) ?? .canonical(.intelligence)
+    }
+    private struct SpatialChartPoint: Identifiable {
+        var id: String { model.id }
+        let model: AAModel
+        let x: Double
+        let y: Double
+    }
+
+    private var chartPoints: [SpatialChartPoint] {
+        var out: [SpatialChartPoint] = []
+        for m in rosterModels {
+            let xVal: Double? = chartMode == .valueFrontier
+                ? WorkloadCostEstimator.estimate(for: m, workload: modelStore.preferences.activeWorkload)?.monthlyUSD
+                : m.value(.speed)
+            guard let xv = xVal, let yv = m.value(for: primaryQuality.id) else { continue }
+            out.append(SpatialChartPoint(model: m, x: xv, y: yv))
+        }
+        return out
+    }
+
+    private var baseline: AAModel? {
+        modelStore.preferences.effectiveBaselineID(in: modelStore.catalog).flatMap { modelStore.catalog?.model(id: $0) }
+    }
+
+    var body: some View {
+        let macSilent = store.macIsSilent && store.snapshot.hasRealData
+        let bridge = RoomiesModelBridge(readings: store.intelligenceReadings, now: store.now, macSilent: macSilent)
+        let ready = modelStore.catalog.flatMap { bridge.bestAvailableNow(in: $0, preferences: modelStore.preferences) }
+
+        VStack(spacing: 16) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
+                        Text("Model Intelligence").font(.title.bold())
+                        if modelStore.isDemoCatalog {
+                            Text("Test data")
+                                .font(.caption.bold())
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Capsule().fill(Color.orange.opacity(0.18)))
+                        }
+                    }
+                    if let cat = modelStore.catalog {
+                        Text("AA v\(cat.indexVersion.formatted()) · \(cat.fetchedAt.formatted(.relative(presentation: .named)))")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Text("Personal workspace").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if let ready {
+                    HStack(spacing: 6) {
+                        if let pid = ready.context.providerID { RoomVendorMark(id: pid, size: 18) }
+                        Text("Ready: \(ready.model.name)").font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Capsule().fill(Color.green.opacity(0.18)))
+                }
+                Button("API Key", systemImage: "key") { showKey = true }
+                Button("Refresh", systemImage: "arrow.clockwise") { Task { await modelStore.refresh() } }
+                    .disabled(modelStore.refreshing || (!modelStore.configured && !modelStore.isDemoCatalog))
+            }
+            .padding(18)
+            .glassBackgroundEffect()
+
+            if modelStore.catalog == nil {
+                VStack(spacing: 14) {
+                    Image(systemName: "chart.xyaxis.line").font(.system(size: 48)).foregroundStyle(.secondary)
+                    Text("Connect your free Artificial Analysis key to compare roster models in space.")
+                        .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        Button("Add API Key") { showKey = true }.buttonStyle(.borderedProminent)
+                        #if DEBUG
+                        Button("Preview Demo Catalog") { modelStore.activateDemoCatalog() }.buttonStyle(.bordered)
+                        #endif
+                    }
+                }
+                .padding(32)
+                .glassBackgroundEffect()
+            } else {
+                HStack(alignment: .top, spacing: 18) {
+                    // Spatial Chart Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        Picker("Chart", selection: $chartMode) {
+                            ForEach([ModelChartMode.valueFrontier, .speedVsIntelligence], id: \.self) { m in
+                                Text(m.title).tag(m)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        Chart(chartPoints) { item in
+                            PointMark(
+                                x: .value(chartMode == .valueFrontier ? "Monthly API $" : "tok/s", item.x),
+                                y: .value(primaryQuality.shortTitle, item.y)
+                            )
+                            .symbol(baseline?.id == item.model.id ? .diamond : .circle)
+                            .symbolSize(140)
+                            .annotation(position: .top) {
+                                Text(item.model.reasoningVariant.variantLabel.map { "\(item.model.reasoningVariant.familyTitle) (\($0))" } ?? item.model.name)
+                                    .font(.caption2).lineLimit(1)
+                            }
+                        }
+                        .frame(minHeight: 280)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
+                    .glassBackgroundEffect()
+
+                    // Spatial Roster Column
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            ForEach(rosterModels) { m in
+                                let rCtx = bridge.context(for: m, preferences: modelStore.preferences)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        Text(m.name).font(.headline).lineLimit(1)
+                                        Spacer()
+                                        Text(m.value(for: primaryQuality.id).map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—")
+                                            .font(.title3.monospacedDigit().bold())
+                                    }
+                                    HStack(spacing: 8) {
+                                        Text(m.model_creator.name)
+                                        if let rem = rCtx.bindingRemainingPercent {
+                                            Text("· \(QuotaFormat.percent(rem)) left").foregroundStyle(.green)
+                                        }
+                                        Spacer()
+                                        if let est = WorkloadCostEstimator.estimate(for: m, workload: modelStore.preferences.activeWorkload) {
+                                            Text(String(format: "$%.1f/mo", est.monthlyUSD))
+                                        }
+                                    }
+                                    .font(.caption).foregroundStyle(.secondary)
+                                }
+                                .padding(14)
+                                .glassBackgroundEffect()
+                            }
+                        }
+                    }
+                    .frame(width: 360)
+                }
+            }
+        }
+        .padding(20)
+        .sheet(isPresented: $showKey) {
+            NavigationStack {
+                Form {
+                    SecureField("Artificial Analysis free API key", text: $keyDraft)
+                    Button("Save Key") {
+                        modelStore.assignKey(keyDraft); keyDraft = ""; showKey = false
+                    }.disabled(keyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .navigationTitle("API Key")
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showKey = false } } }
+            }
+        }
+    }
+}
+#endif
 
 #if canImport(UIKit)
 private typealias PlatformColor = UIColor
