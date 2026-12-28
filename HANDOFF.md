@@ -6,7 +6,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 - `jose/model-intelligence-20261227`, base canonical V31 `0fe5d40`; feature source `d04d8d4` (core `73a501e`). No pricing or bundle-identity shipping changes touched.
 - Internal/Debug-only Models tab on iPhone, iPad and Duo: free paginated AA catalog, private device Keychain, local named rosters/watchlist/comparisons, exact stable IDs, release comparisons, explicit Council JSON identity links, missing values preserved. Real AA data and credentials must never enter Git or commercial releases.
-- First focused core tests (3/3) and iOS simulator build passed before final refinements. Final build and full-suite verification pending; do not promote or install over a newer signed build until verified. Source-only independent critique completed and refinements applied.
+- Final core suite: 107/107 tests passed; final arm64 iOS simulator build succeeded. Source-only independent critique completed and refinements applied. Simulator runtime capture not confirmed; live AA key, physical signed owner build, and real Council scores remain unverified. Do not install over a newer signed build until reconciled.
 - Next: verify final build, inspect setup/catalog on dedicated simulator, then owner-test with free key and private Council export. No paid plan or API calls required for build.
 
 ## State (December 27, 2026)
