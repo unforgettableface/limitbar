@@ -15,6 +15,9 @@ let package = Package(
         // CloudKit transport. Only for the team-signed companion targets (Companion/): never linked into the
         // ad-hoc signed menu bar app, which has no iCloud entitlement.
         .library(name: "LimitBarCloud", targets: ["LimitBarCloud"]),
+        // Porter: universal challenge-driven authentication broker library & MCP/CLI binary.
+        .library(name: "PorterKit", targets: ["PorterKit"]),
+        .executable(name: "porter", targets: ["PorterCLI"]),
     ],
     targets: [
         .target(
@@ -32,11 +35,26 @@ let package = Package(
             path: "Sources/LimitBar",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "PorterKit",
+            dependencies: ["LimitBarKit"],
+            path: "Sources/PorterKit"
+        ),
+        .executableTarget(
+            name: "PorterCLI",
+            dependencies: ["PorterKit"],
+            path: "Sources/PorterCLI"
+        ),
         .testTarget(name: "LimitBarCloudTests", dependencies: ["LimitBarCloud"], path: "tests/LimitBarCloudTests"),
         .testTarget(
             name: "LimitBarKitTests",
             dependencies: ["LimitBarKit"],
             path: "tests/LimitBarKitTests"
+        ),
+        .testTarget(
+            name: "PorterKitTests",
+            dependencies: ["PorterKit"],
+            path: "tests/PorterKitTests"
         ),
     ]
 )

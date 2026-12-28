@@ -585,14 +585,29 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     private let window: NSWindow
     private let web: WKWebView
     private let onClose: () -> Void
+    private var autoCloseOnVerify: Bool
     private var seen = Set<String>()       // Duet discovery: redacted request paths the claude.ai page itself made
     private var pages = Set<String>()
     private var poll: Timer?
+    private var verifyTimer: Timer?
+    private var verifyDebounce: Timer?
+    private var lastVerifyProbe = Date.distantPast
+    private var verifyInFlight = false
+    private var probeVerified = false
 
-    static func show(_ v: Vendor, onClose: @escaping () -> Void) {
-        if let w = open[v] { w.window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+    static func show(_ v: Vendor, autoCloseOnVerify: Bool = false, onClose: @escaping () -> Void) {
+        if let w = open[v] {
+            if autoCloseOnVerify {
+                w.autoCloseOnVerify = true
+                w.startAutoVerifyTimerIfNeeded()
+                w.scheduleVerifyProbe()
+            }
+            w.window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
         guard let url = Site.signIn(v), let store = WebFetcher.dataStore(v) else { return }
-        let s = SignInWindow(v, store: store, onClose: onClose)
+        let s = SignInWindow(v, store: store, autoCloseOnVerify: autoCloseOnVerify, onClose: onClose)
         open[v] = s
         s.web.load(URLRequest(url: url))
         s.window.center()
@@ -611,8 +626,8 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         WKWebsiteDataStore.remove(forIdentifier: id) { _ in DispatchQueue.main.async { done() } }
     }
 
-    private init(_ v: Vendor, store: WKWebsiteDataStore, onClose: @escaping () -> Void) {
-        vendor = v; self.onClose = onClose
+    private init(_ v: Vendor, store: WKWebsiteDataStore, autoCloseOnVerify: Bool, onClose: @escaping () -> Void) {
+        vendor = v; self.autoCloseOnVerify = autoCloseOnVerify; self.onClose = onClose
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = store
         // Some identity providers refuse embedded views without a browser-style product token.
@@ -632,6 +647,55 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
                 MainActor.assumeIsolated { self?.collect(nil) }
             }
         }
+        startAutoVerifyTimerIfNeeded()
+    }
+
+    private func startAutoVerifyTimerIfNeeded() {
+        guard autoCloseOnVerify, verifyTimer == nil else { return }
+        verifyTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runAutoVerifyProbe() }
+        }
+    }
+
+    private func scheduleVerifyProbe() {
+        guard autoCloseOnVerify else { return }
+        verifyDebounce?.invalidate()
+        verifyDebounce = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runAutoVerifyProbe() }
+        }
+    }
+
+    /// Probes the vendor's isolated session once the sign-in window settles on the first-party origin.
+    /// Automatically closes the Porter-opened window only after an authoritative `.ok` read succeeds.
+    private func runAutoVerifyProbe() {
+        guard autoCloseOnVerify, Self.open[vendor] === self, !verifyInFlight else { return }
+        guard Site.isFirstParty(web.url, vendor) else { return }
+        guard Date().timeIntervalSince(lastVerifyProbe) >= 4.5 else { return }
+        verifyInFlight = true
+        lastVerifyProbe = Date()
+        let finishProbe: (Bool) -> Void = { [weak self] verified in
+            guard let self = self else { return }
+            self.verifyInFlight = false
+            guard verified, self.autoCloseOnVerify, Self.open[self.vendor] === self else { return }
+            self.probeVerified = true
+            self.window.close()
+        }
+        if vendor == .duet {
+            let org = ProviderSettings.duetOrg
+            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""],
+                           anchor: org == nil ? URL(string: "https://claude.ai/new") : nil, timeout: 25) { env in
+                if case .ok = WebParse.duetPromo(env) { finishProbe(true) } else { finishProbe(false) }
+            }
+        } else {
+            WebFetcher.run(vendor, timeout: 25) { [vendor] env in
+                finishProbe(WebParse.snapshot(vendor, env).0.state == .ok)
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === web, autoCloseOnVerify, Site.isFirstParty(webView.url, vendor) else { return }
+        scheduleVerifyProbe()
     }
 
     private func collect(_ done: (() -> Void)?) {
@@ -689,13 +753,17 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
 
     func windowWillClose(_ notification: Notification) {
         poll?.invalidate(); poll = nil
+        verifyTimer?.invalidate(); verifyTimer = nil
+        verifyDebounce?.invalidate(); verifyDebounce = nil
         for (v, w) in popups { v.stopLoading(); w.orderOut(nil); w.contentView = nil }
         popups = [:]
         if vendor == .duet || vendor == .geminiApp { let me = self; collect { me.saveDiscovery() } }
         web.stopLoading()
         Self.open[vendor] = nil
-        ProviderSettings.setSignedIn(vendor, true)
-        ProviderSettings.setEnabled(vendor, true)
+        if !autoCloseOnVerify || probeVerified {
+            ProviderSettings.setSignedIn(vendor, true)
+            ProviderSettings.setEnabled(vendor, true)
+        }
         onClose()
     }
 }

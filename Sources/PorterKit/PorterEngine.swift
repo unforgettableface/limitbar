@@ -1,0 +1,2544 @@
+import Foundation
+import LimitBarKit
+#if os(macOS)
+import AppKit
+#endif
+
+public struct AuthenticateRequest: Codable, Sendable, Equatable {
+    public var callerAgent: String
+    public var destination: String
+    public var appBundleID: String?
+    public var accountAlias: String?
+    public var intent: AuthIntent
+    public var idempotencyKey: String?
+    public var waitForHumanSeconds: Int
+    public var otpTimeoutSeconds: Int
+
+    public init(
+        callerAgent: String = "agent",
+        destination: String,
+        appBundleID: String? = nil,
+        accountAlias: String? = nil,
+        intent: AuthIntent = .authenticate,
+        idempotencyKey: String? = nil,
+        waitForHumanSeconds: Int = 0,
+        otpTimeoutSeconds: Int = 90
+    ) {
+        self.callerAgent = callerAgent
+        self.destination = destination
+        self.appBundleID = appBundleID
+        self.accountAlias = accountAlias
+        self.intent = intent
+        self.idempotencyKey = idempotencyKey
+        self.waitForHumanSeconds = waitForHumanSeconds
+        self.otpTimeoutSeconds = otpTimeoutSeconds
+    }
+}
+
+public struct PendingChallengeState: Codable, Sendable, Equatable {
+    public var sessionID: String
+    public var receiptID: String
+    public var callerAgent: String
+    public var capabilityID: String
+    public var destination: String
+    public var appBundleID: String?
+    public var accountAlias: String?
+    public var accountCommitment: String?
+    public var preTriggerEmailMessageIDs: [String]
+    public var preTriggerMessagesRowID: Int64?
+    public var intent: AuthIntent
+    public var status: AuthSessionStatus
+    public var challengeKind: ChallengeKind
+    public var grantClassification: GrantClassification
+    public var requestedScopes: [String]
+    public var providerOrigin: String?
+    public var preparedHumanStep: String?
+    public var trackedSurfaces: [TrackedSurface]
+    public var challengesObserved: [ChallengeKind]
+    public var devicePollURL: String?
+    public var deviceVerifyURL: String?
+    public var deviceKeychainService: String?
+    public var devicePollInterval: Int
+    public var startedAt: String
+    public var updatedAt: String
+    public var resumeToken: String?
+    public var resumeExpiresAt: String?
+    public var readback: ReadbackProof?
+    public var refusalReason: RefusalReason?
+}
+
+public struct ResumeVerificationResult: Codable, Sendable, Equatable {
+    public var valid: Bool
+    public var sessionID: String?
+    public var destination: String?
+    public var callerAgent: String?
+    public var readback: ReadbackProof?
+    public var reason: String?
+}
+
+/// Unified challenge-driven authentication broker engine.
+/// Coordinates surface observation, classification, OS-preferred sign-in, OTP binding,
+/// device authorization, human-step preparation & automatic resume, Keychain storage, and readback.
+public actor PorterEngine {
+    public let vault: PorterVault
+    public let otpBroker: OTPBroker
+    private let surfaceDriver: SurfaceDriverProtocol?
+    private let emailSource: OTPSourceProtocol?
+    private let messagesSource: OTPSourceProtocol?
+    private let deviceClient: DeviceAuthClientProtocol?
+    private let roomiesAdapter: RoomiesAdapterProtocol?
+
+    private var activeDestinationLocks: [String: String] = [:] // dest|acct -> sessionID
+    private var idempotencyResults: [String: ScopedAuthResult] = [:]
+    private var cancelledSessions: Set<String> = []
+    private var backgroundPollers: [String: Task<Void, Never>] = [:]
+
+    public init(
+        vault: PorterVault,
+        otpBroker: OTPBroker,
+        surfaceDriver: SurfaceDriverProtocol? = nil,
+        emailSource: OTPSourceProtocol? = nil,
+        messagesSource: OTPSourceProtocol? = nil,
+        deviceClient: DeviceAuthClientProtocol? = nil,
+        roomiesAdapter: RoomiesAdapterProtocol? = nil
+    ) {
+        self.vault = vault
+        self.otpBroker = otpBroker
+        self.surfaceDriver = surfaceDriver
+        self.emailSource = emailSource
+        self.messagesSource = messagesSource
+        self.deviceClient = deviceClient
+        self.roomiesAdapter = roomiesAdapter
+    }
+
+    #if os(macOS)
+    public static func makeLive(baseDirectory: URL = PorterVault.defaultBaseDirectory()) async -> PorterEngine {
+        let keychain = MacOSKeychainStore()
+        let vault = PorterVault(baseDirectory: baseDirectory, keychain: keychain)
+        let salt = await vault.salt
+        let ledger = FileConsumedCodeLedgerStore(fileURL: baseDirectory.appendingPathComponent("consumed-codes.json"))
+        let broker = OTPBroker(salt: salt, ledgerStore: ledger)
+        return PorterEngine(
+            vault: vault,
+            otpBroker: broker,
+            surfaceDriver: CuaAccessibilityAdapter(),
+            emailSource: EmailOTPLiveSource(),
+            messagesSource: MessagesOTPLiveSource(),
+            deviceClient: LiveDeviceAuthClient(),
+            roomiesAdapter: RoomiesLiveAdapter()
+        )
+    }
+    #endif
+
+    // MARK: - 1. Inspect Active Surface & Classify State
+
+    public func inspect(
+        destination: String,
+        appBundleID: String? = nil,
+        accountAlias: String? = nil,
+        explicitObservation: SurfaceObservation? = nil
+    ) async -> ActiveSurfaceContext {
+        let capability = ProviderCapabilityRegistry.resolve(destination: destination, appBundleID: appBundleID)
+        let expectedCommitment = accountAlias != nil ? await vault.resolveAccountCommitment(alias: accountAlias!) : nil
+
+        // Native Roomies fast-path status readback
+        if case .roomiesReconnect(let vendor) = capability.preferredMechanism,
+           explicitObservation == nil,
+           let roomies = roomiesAdapter {
+            let reading = await roomies.readStatus(vendor: vendor)
+            let status: AuthSessionStatus = reading.state == "ok" ? .authenticated : .challengeActive
+            let kind: ChallengeKind = reading.state == "ok" ? .existingSession : .existingSession
+            return ActiveSurfaceContext(
+                appBundleID: "io.github.dancik.limitbar",
+                appName: "Roomies",
+                windowTitle: "Roomies (\(vendor.rawValue))",
+                destinationOrigin: capability.allowedOrigins.first ?? destination,
+                detectedAccountCommitment: expectedCommitment,
+                authState: status,
+                challengeKind: kind,
+                grantClassification: .existingSessionRecovery
+            )
+        }
+
+        let obs: SurfaceObservation
+        if let explicit = explicitObservation {
+            obs = await enrichDetectedAccount(explicit)
+        } else if let driver = surfaceDriver {
+            obs = await enrichDetectedAccount(await driver.inspectActiveSurface(appBundleID: appBundleID, destination: destination))
+        } else {
+            obs = SurfaceObservation(
+                appBundleID: appBundleID ?? "unknown",
+                appName: capability.displayName,
+                urlOrigin: capability.allowedOrigins.first
+            )
+        }
+
+        let ledger = await vault.grantLedger()
+        let decision = ChallengeClassifier.classify(
+            observation: obs,
+            capability: capability,
+            grantLedger: ledger,
+            expectedAccountCommitment: expectedCommitment
+        )
+        return ActiveSurfaceContext(
+            appBundleID: obs.appBundleID,
+            appName: obs.appName,
+            pid: obs.pid,
+            windowID: obs.windowID,
+            windowTitle: PorterRedactor.redact(obs.windowTitle),
+            destinationOrigin: obs.urlOrigin ?? capability.allowedOrigins.first ?? destination,
+            detectedAccountCommitment: obs.detectedAccountCommitment,
+            detectedAccountMask: obs.detectedAccountMask,
+            authState: decision.authState,
+            challengeKind: decision.challengeKind,
+            grantClassification: decision.grantClassification,
+            refusalReason: decision.refusalReason,
+            requestedScopes: obs.requestedScopes
+        )
+    }
+
+    // MARK: - 2. Challenge-Driven Authenticate
+
+    public func authenticate(_ req: AuthenticateRequest) async -> ScopedAuthResult {
+        if let idem = req.idempotencyKey, !idem.isEmpty, let prior = idempotencyResults[idem] {
+            return prior
+        }
+
+        let now = Date()
+        let sessionID = "prt_ses_\(PorterVault.randomHex(bytes: 8))"
+        let receiptID = "prt_rcpt_\(PorterVault.randomHex(bytes: 8))"
+        let capability = ProviderCapabilityRegistry.resolve(destination: req.destination, appBundleID: req.appBundleID)
+        if capability.allowedOrigins.isEmpty {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .untrustedOrigin,
+                startedAt: now
+            )
+        }
+        let expectedCommitment = req.accountAlias != nil ? await vault.resolveAccountCommitment(alias: req.accountAlias!) : nil
+        let lockKey = "\(capability.id)|\(expectedCommitment ?? "default")"
+
+        // Refuse competing concurrent authentication on the same (destination, account) across tasks & processes.
+        if activeDestinationLocks[lockKey] != nil || !acquireCrossProcessLock(lockKey: lockKey, sessionID: sessionID) {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .competingRequest,
+                startedAt: now
+            )
+        }
+        activeDestinationLocks[lockKey] = sessionID
+
+        let result: ScopedAuthResult
+        switch capability.preferredMechanism {
+        case .roomiesReconnect(let vendor):
+            result = await runRoomiesRecovery(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                vendor: vendor,
+                startedAt: now
+            )
+            activeDestinationLocks.removeValue(forKey: lockKey)
+
+        case .deviceAuthorization(let spec):
+            result = await runDeviceAuthorization(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                spec: spec,
+                expectedCommitment: expectedCommitment,
+                startedAt: now
+            )
+            if result.status != .humanRequired {
+                activeDestinationLocks.removeValue(forKey: lockKey)
+            }
+
+        case .webSurface(let loginURL):
+            #if os(macOS)
+            if (capability.preferSystemBrowserAutofill || capability.preferCleanBrowserWindow || req.appBundleID == "com.google.Chrome") && surfaceDriver is CuaAccessibilityAdapter {
+                result = await runTrackedBrowserChallengeLoop(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    loginURL: loginURL,
+                    incognito: capability.preferCleanBrowserWindow,
+                    expectedCommitment: expectedCommitment,
+                    startedAt: now
+                )
+            } else if (req.appBundleID == nil || req.appBundleID == "local.porter.webkit") && surfaceDriver is CuaAccessibilityAdapter {
+                result = await runIsolatedWebSurfaceFlow(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    loginURL: loginURL,
+                    expectedCommitment: expectedCommitment,
+                    startedAt: now
+                )
+            } else {
+                result = await runGenericChallengeLoop(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    expectedCommitment: expectedCommitment,
+                    startedAt: now
+                )
+            }
+            #else
+            result = await runGenericChallengeLoop(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                expectedCommitment: expectedCommitment,
+                startedAt: now
+            )
+            #endif
+            if result.status != .humanRequired {
+                activeDestinationLocks.removeValue(forKey: lockKey)
+            }
+
+        case .nativeAccessibility:
+            result = await runGenericChallengeLoop(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                expectedCommitment: expectedCommitment,
+                startedAt: now
+            )
+            if result.status != .humanRequired {
+                activeDestinationLocks.removeValue(forKey: lockKey)
+            }
+        }
+
+        if let idem = req.idempotencyKey, !idem.isEmpty {
+            idempotencyResults[idem] = result
+        }
+        return result
+    }
+
+    // MARK: - 2A. Roomies Session Recovery
+
+    private func runRoomiesRecovery(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        vendor: PorterWebVendor,
+        startedAt: Date
+    ) async -> ScopedAuthResult {
+        guard let roomies = roomiesAdapter else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .existingSessionRecovery,
+                challenges: [.existingSession],
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt
+            )
+        }
+
+        let before = await roomies.readStatus(vendor: vendor)
+        if before.state == "ok", req.intent == .recoverSession {
+            let readback = ReadbackProof(
+                verified: true,
+                surface: "roomies_state_web",
+                statusSummary: "Existing Roomies \(vendor.rawValue) session already healthy",
+                measuredAt: before.measuredAt,
+                previousMeasuredAt: before.measuredAt,
+                metadata: ["vendor": vendor.rawValue, "state": "ok", "reused_existing": "true"]
+            )
+            return await finalizeAuthenticated(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                challengeKind: .existingSession,
+                grantClassification: .existingSessionRecovery,
+                challenges: [.existingSession],
+                readback: readback,
+                cleanedUp: [],
+                startedAt: startedAt
+            )
+        }
+
+        do {
+            try await roomies.triggerReconnect(vendor: vendor)
+        } catch let reason as RefusalReason {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .existingSessionRecovery,
+                challenges: [.existingSession],
+                reason: reason,
+                startedAt: startedAt
+            )
+        } catch {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .existingSessionRecovery,
+                challenges: [.existingSession],
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt
+            )
+        }
+
+        let readback = await roomies.waitForFreshReadback(
+            vendor: vendor,
+            previousMeasuredAt: before.measuredAt,
+            timeout: TimeInterval(max(req.otpTimeoutSeconds, 45))
+        )
+        if readback.verified {
+            return await finalizeAuthenticated(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                challengeKind: .existingSession,
+                grantClassification: .existingSessionRecovery,
+                challenges: [.existingSession],
+                readback: readback,
+                cleanedUp: ["roomies_signin_window:\(vendor.rawValue)"],
+                startedAt: startedAt
+            )
+        }
+        return await finalizeFailure(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            grantClassification: .existingSessionRecovery,
+            challenges: [.existingSession],
+            reason: .readbackFailed,
+            readback: readback,
+            startedAt: startedAt
+        )
+    }
+
+    // MARK: - 2B. Generic RFC 8628 / Device Authorization Flow (e.g. Public Paper + GitHub)
+
+    private func runDeviceAuthorization(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        spec: DeviceAuthSpec,
+        expectedCommitment: String?,
+        startedAt: Date
+    ) async -> ScopedAuthResult {
+        guard let client = deviceClient, let driver = surfaceDriver else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .newAccessGrant,
+                challenges: [.oauthDeviceAuthorization],
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt
+            )
+        }
+
+        // Fast-path: check if an existing Keychain credential already passes live readback!
+        if req.intent == .recoverSession,
+           let existingToken = await vault.loadServiceCredential(service: spec.keychainService) {
+            let probe = await client.verifyAuthenticatedReadback(
+                url: spec.verifyURL,
+                bearerToken: existingToken,
+                expectedField: "tokens"
+            )
+            if probe.verified {
+                return await finalizeAuthenticated(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    challengeKind: .existingSession,
+                    grantClassification: .existingSessionRecovery,
+                    challenges: [.existingSession],
+                    readback: probe,
+                    cleanedUp: [],
+                    startedAt: startedAt
+                )
+            }
+        }
+
+        var tracked: [TrackedSurface] = []
+        var challengesObserved: [ChallengeKind] = [.oauthDeviceAuthorization]
+        var knownSecrets: [String] = []
+
+        do {
+            let initResp = try await client.initiate(url: spec.initiateURL)
+            knownSecrets.append(initResp.deviceCode)
+            knownSecrets.append(initResp.userCode)
+
+            let verifyOrigin = ProviderCapability.normalizeOrigin(initResp.verificationURI)
+            guard spec.allowedVerificationOrigins.map({ ProviderCapability.normalizeOrigin($0) }).contains(verifyOrigin) else {
+                throw RefusalReason.untrustedOrigin
+            }
+
+            // Store ephemeral device_code ONLY in Keychain so cross-process owner-approve/resume works with zero plaintext on disk.
+            try await vault.storeServiceCredential(
+                initResp.deviceCode,
+                service: "local.porter.ephemeral.device",
+                account: sessionID
+            )
+
+            let tab = try await driver.openBrowserTab(url: initResp.verificationURI)
+            tracked.append(tab)
+
+            // Wait briefly for verification page to settle, then observe & classify.
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+
+            var obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+            let ledger = await vault.grantLedger()
+            var decision = ChallengeClassifier.classify(
+                observation: obs,
+                capability: capability,
+                grantLedger: ledger,
+                expectedAccountCommitment: expectedCommitment,
+                intent: req.intent
+            )
+
+            // Bounded multi-step device activation loop (handles pre-confirmation "Continue as <user>" and user_code entry).
+            var userCodeEntered = false
+            for _ in 0..<4 {
+                if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                if decision.authState == .failed, let reason = decision.refusalReason {
+                    throw reason
+                }
+                if decision.authState == .humanRequired {
+                    return await pauseForHumanApproval(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        spec: spec,
+                        obs: obs,
+                        decision: decision,
+                        tracked: tracked,
+                        challenges: challengesObserved,
+                        accountCommitment: expectedCommitment,
+                        interval: initResp.interval,
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+                guard decision.challengeKind == .oauthDeviceAuthorization else { break }
+                let hasWebFlag = obs.elements.contains(where: \.inWebContent)
+                let pageFields = obs.elements.filter { el in
+                    let isInput = el.role == "AXTextField" || el.role == "AXSecureTextField" || el.role == "AXTextArea"
+                    let l = el.label.lowercased()
+                    return isInput && el.enabled
+                        && (!hasWebFlag || el.inWebContent)
+                        && !l.contains("address and search") && !l.contains("search or type")
+                }
+                if pageFields.isEmpty {
+                    // Account confirmation step (e.g. GitHub "Continue as <account>") before showing code inputs.
+                    try await driver.clickButton(observation: obs, labelKeywords: ["continue", "next", "confirm"])
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                } else if !userCodeEntered {
+                    _ = try await driver.fillField(observation: obs, roleHint: "code", value: initResp.userCode)
+                    userCodeEntered = true
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                    try await driver.clickButton(observation: obs, labelKeywords: ["continue", "submit", "next"])
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                } else {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                }
+                if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                decision = ChallengeClassifier.classify(
+                    observation: obs,
+                    capability: capability,
+                    grantLedger: ledger,
+                    expectedAccountCommitment: expectedCommitment,
+                    intent: req.intent
+                )
+                if !challengesObserved.contains(decision.challengeKind) {
+                    challengesObserved.append(decision.challengeKind)
+                }
+            }
+
+            // Check whether consent screen is a new_access_grant / scope_enlargement vs existing approved grant.
+            if decision.authState == .humanRequired || decision.grantClassification == .newAccessGrant || decision.grantClassification == .scopeEnlargement {
+                return await pauseForHumanApproval(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    spec: spec,
+                    obs: obs,
+                    decision: decision,
+                    tracked: tracked,
+                    challenges: challengesObserved,
+                    accountCommitment: expectedCommitment,
+                    interval: initResp.interval,
+                    startedAt: startedAt,
+                    knownSecrets: knownSecrets
+                )
+            }
+
+            // Existing approved grant: click Authorize and poll device token endpoint.
+            if decision.challengeKind == .oauthConsentGrant && decision.grantClassification == .existingSessionRecovery {
+                try await driver.clickButton(observation: obs, labelKeywords: ["authorize", "allow", "approve"])
+            }
+
+            return await pollDeviceTokenAndFinalize(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                spec: spec,
+                deviceCode: initResp.deviceCode,
+                interval: initResp.interval,
+                grantClassification: decision.grantClassification,
+                challenges: challengesObserved,
+                tracked: tracked,
+                startedAt: startedAt,
+                maxWaitSeconds: max(req.waitForHumanSeconds, 60),
+                knownSecrets: knownSecrets
+            )
+        } catch let reason as RefusalReason {
+            await cleanupSurfaces(tracked)
+            vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .newAccessGrant,
+                challenges: challengesObserved,
+                reason: reason,
+                cleanedUp: tracked.map(\.identifier),
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        } catch {
+            await cleanupSurfaces(tracked)
+            vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .newAccessGrant,
+                challenges: challengesObserved,
+                reason: .readbackFailed,
+                cleanedUp: tracked.map(\.identifier),
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        }
+    }
+
+    private func pauseForHumanApproval(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        spec: DeviceAuthSpec?,
+        obs: SurfaceObservation,
+        decision: ClassificationDecision,
+        tracked: [TrackedSurface],
+        challenges: [ChallengeKind],
+        accountCommitment: String?,
+        interval: Int,
+        startedAt: Date,
+        knownSecrets: [String],
+        preTriggerEmailMessageIDs: [String] = [],
+        preTriggerMessagesRowID: Int64? = nil
+    ) async -> ScopedAuthResult {
+        let now = Date()
+        let step = PorterRedactor.redact(
+            decision.preparedHumanStep
+                ?? "Approve the prepared authorization step for \(capability.displayName) in \(obs.appName); Porter will resume automatically."
+        )
+        let state = PendingChallengeState(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            callerAgent: req.callerAgent,
+            capabilityID: capability.id,
+            destination: capability.allowedOrigins.first ?? req.destination,
+            appBundleID: req.appBundleID ?? obs.appBundleID,
+            accountAlias: req.accountAlias,
+            accountCommitment: accountCommitment ?? obs.detectedAccountCommitment,
+            preTriggerEmailMessageIDs: preTriggerEmailMessageIDs,
+            preTriggerMessagesRowID: preTriggerMessagesRowID,
+            intent: req.intent,
+            status: .humanRequired,
+            challengeKind: decision.challengeKind,
+            grantClassification: decision.grantClassification,
+            requestedScopes: obs.requestedScopes,
+            providerOrigin: obs.urlOrigin,
+            preparedHumanStep: step,
+            trackedSurfaces: tracked,
+            challengesObserved: challenges,
+            devicePollURL: spec?.tokenPollURL,
+            deviceVerifyURL: spec?.verifyURL,
+            deviceKeychainService: spec?.keychainService,
+            devicePollInterval: max(interval, 2),
+            startedAt: PorterDateFormat.iso8601(startedAt),
+            updatedAt: PorterDateFormat.iso8601(now),
+            refusalReason: decision.refusalReason
+        )
+        savePendingState(state)
+
+        let receipt = PorterReceipt(
+            receiptID: receiptID,
+            sessionID: sessionID,
+            callerAgent: req.callerAgent,
+            appBundleID: state.appBundleID,
+            destination: state.destination,
+            intent: req.intent,
+            grantClassification: decision.grantClassification,
+            challengesObserved: challenges,
+            status: .humanRequired,
+            refusalReason: decision.refusalReason,
+            preparedHumanStep: step,
+            cleanedUpSurfaces: [],
+            startedAt: PorterDateFormat.iso8601(startedAt),
+            finishedAt: PorterDateFormat.iso8601(now)
+        )
+        try? await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+
+        // Start automatic background resume watcher for device auth if waitForHumanSeconds > 0.
+        if let spec, req.waitForHumanSeconds > 0 {
+            startBackgroundDeviceWatcher(sessionID: sessionID, spec: spec, capability: capability, maxWait: req.waitForHumanSeconds)
+        }
+
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: .humanRequired,
+            challengeKind: decision.challengeKind,
+            grantClassification: decision.grantClassification,
+            appBundleID: state.appBundleID,
+            destination: state.destination,
+            accountMatch: expectedAccountMatchLabel(expected: accountCommitment, detected: obs.detectedAccountCommitment),
+            preparedHumanStep: step,
+            receiptID: receiptID,
+            refusalReason: decision.refusalReason
+        )
+    }
+
+    private func startBackgroundDeviceWatcher(
+        sessionID: String,
+        spec: DeviceAuthSpec,
+        capability: ProviderCapability,
+        maxWait: Int
+    ) {
+        backgroundPollers[sessionID]?.cancel()
+        backgroundPollers[sessionID] = Task { [weak self] in
+            guard let self else { return }
+            _ = await self.resumePendingDeviceAuth(sessionID: sessionID, maxWaitSeconds: maxWait)
+        }
+    }
+
+    /// Resumes polling a prepared human-approval device flow and finalizes automatically once approved.
+    public func resumePendingDeviceAuth(sessionID: String, maxWaitSeconds: Int = 60) async -> ScopedAuthResult? {
+        guard let state = loadPendingState(sessionID: sessionID),
+              let pollURL = state.devicePollURL,
+              let verifyURL = state.deviceVerifyURL,
+              let keychainService = state.deviceKeychainService,
+              let deviceCode = await vault.loadServiceCredential(service: "local.porter.ephemeral.device", account: sessionID) else {
+            return nil
+        }
+        let capability = ProviderCapabilityRegistry.resolve(destination: state.destination, appBundleID: state.appBundleID)
+        let spec = DeviceAuthSpec(
+            initiateURL: "",
+            tokenPollURL: pollURL,
+            verifyURL: verifyURL,
+            allowedVerificationOrigins: [state.providerOrigin ?? "https://github.com"],
+            keychainService: keychainService
+        )
+        let req = AuthenticateRequest(
+            callerAgent: state.callerAgent,
+            destination: state.destination,
+            appBundleID: state.appBundleID,
+            intent: state.intent
+        )
+        let started = PorterDateFormat.parseISO8601(state.startedAt) ?? Date()
+        return await pollDeviceTokenAndFinalize(
+            sessionID: sessionID,
+            receiptID: state.receiptID,
+            req: req,
+            capability: capability,
+            spec: spec,
+            deviceCode: deviceCode,
+            interval: state.devicePollInterval,
+            grantClassification: state.grantClassification,
+            challenges: state.challengesObserved,
+            tracked: state.trackedSurfaces,
+            startedAt: started,
+            maxWaitSeconds: maxWaitSeconds,
+            knownSecrets: [deviceCode]
+        )
+    }
+
+    private func pollDeviceTokenAndFinalize(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        spec: DeviceAuthSpec,
+        deviceCode: String,
+        interval: Int,
+        grantClassification: GrantClassification,
+        challenges: [ChallengeKind],
+        tracked: [TrackedSurface],
+        startedAt: Date,
+        maxWaitSeconds: Int,
+        knownSecrets: [String]
+    ) async -> ScopedAuthResult {
+        guard let client = deviceClient else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: grantClassification,
+                challenges: challenges,
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt
+            )
+        }
+        var secrets = knownSecrets
+        var sleepSec = max(interval, 1)
+        let deadline = Date().addingTimeInterval(TimeInterval(max(maxWaitSeconds, 5)))
+        while Date() < deadline {
+            if cancelledSessions.contains(sessionID) {
+                await cleanupSurfaces(tracked)
+                vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: grantClassification,
+                    challenges: challenges,
+                    reason: .cancelled,
+                    cleanedUp: tracked.map(\.identifier),
+                    startedAt: startedAt,
+                    knownSecrets: secrets
+                )
+            }
+            if let poll = try? await client.pollToken(url: spec.tokenPollURL, deviceCode: deviceCode) {
+                switch poll {
+                case .pending:
+                    break
+                case .slowDown:
+                    sleepSec += 3
+                case .approved(let token):
+                    secrets.append(token)
+                    try? await vault.storeServiceCredential(token, service: spec.keychainService)
+                    vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
+                    let readback = await client.verifyAuthenticatedReadback(
+                        url: spec.verifyURL,
+                        bearerToken: token,
+                        expectedField: "tokens"
+                    )
+                    await cleanupSurfaces(tracked)
+                    deletePendingState(sessionID: sessionID)
+                    if readback.verified {
+                        return await finalizeAuthenticated(
+                            sessionID: sessionID,
+                            receiptID: receiptID,
+                            req: req,
+                            capability: capability,
+                            challengeKind: .oauthDeviceAuthorization,
+                            grantClassification: grantClassification,
+                            challenges: challenges,
+                            readback: readback,
+                            cleanedUp: tracked.map(\.identifier),
+                            startedAt: startedAt,
+                            knownSecrets: secrets
+                        )
+                    }
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: grantClassification,
+                        challenges: challenges,
+                        reason: .readbackFailed,
+                        readback: readback,
+                        cleanedUp: tracked.map(\.identifier),
+                        startedAt: startedAt,
+                        knownSecrets: secrets
+                    )
+                case .expiredOrDenied:
+                    await cleanupSurfaces(tracked)
+                    vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: grantClassification,
+                        challenges: challenges,
+                        reason: .readbackFailed,
+                        cleanedUp: tracked.map(\.identifier),
+                        startedAt: startedAt,
+                        knownSecrets: secrets
+                    )
+                }
+            }
+            try? await Task.sleep(nanoseconds: UInt64(sleepSec) * 1_000_000_000)
+        }
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: .humanRequired,
+            challengeKind: .oauthConsentGrant,
+            grantClassification: grantClassification,
+            appBundleID: req.appBundleID,
+            destination: capability.allowedOrigins.first ?? req.destination,
+            accountMatch: "pending_approval",
+            preparedHumanStep: "Awaiting owner approval in prepared browser window.",
+            receiptID: receiptID,
+            refusalReason: .newAccessGrantRequiresHuman
+        )
+    }
+
+    // MARK: - 2C. Generic Challenge-Driven OTP / Surface Loop
+
+    #if os(macOS)
+    private func runIsolatedWebSurfaceFlow(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        loginURL: String,
+        expectedCommitment: String?,
+        startedAt: Date
+    ) async -> ScopedAuthResult {
+        guard let url = URL(string: loginURL) else {
+            return await finalizeFailure(
+                sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                grantClassification: .routineVerification, challenges: [],
+                reason: .untrustedOrigin, startedAt: startedAt
+            )
+        }
+        let window = await MainActor.run { () -> PorterWebAuthWindow in
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            app.finishLaunching()
+            return PorterWebAuthWindow(title: "Porter — \(capability.displayName)", allowedOrigins: capability.allowedOrigins, ephemeral: true)
+        }
+        let surfaceName = "webkit_window:\(capability.id):\(sessionID)"
+        var challengesObserved: [ChallengeKind] = []
+        var knownSecrets: [String] = []
+        var preTriggerEmailBaseline: (rowID: Int64?, messageIDs: Set<String>)?
+        var preTriggerMsgBaseline: (rowID: Int64?, messageIDs: Set<String>)?
+        var emailSubmitted = false
+        var otpChannelUsed: OTPChannel?
+        var armedCommitment: (msg: String, code: String)?
+
+        let cleanupWindow: () async -> Void = {
+            await MainActor.run { window.closeAndCleanup() }
+        }
+
+        await window.showAndLoad(url)
+        await window.pumpEvents(seconds: 1.5)
+
+        for _ in 0..<8 {
+            if cancelledSessions.contains(sessionID) {
+                await cleanupWindow()
+                return await finalizeFailure(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    grantClassification: .routineVerification, challenges: challengesObserved,
+                    reason: .cancelled, cleanedUp: [surfaceName], startedAt: startedAt, knownSecrets: knownSecrets
+                )
+            }
+
+            let obs = await window.observeSurface()
+            let ledger = await vault.grantLedger()
+            let decision = ChallengeClassifier.classify(
+                observation: obs,
+                capability: capability,
+                grantLedger: ledger,
+                expectedAccountCommitment: expectedCommitment,
+                intent: req.intent
+            )
+            if !challengesObserved.contains(decision.challengeKind) {
+                challengesObserved.append(decision.challengeKind)
+            }
+
+            // First-party JSON readback for known web surfaces (e.g. Vercel /api/v2/user).
+            if decision.authState == .authenticated || (capability.id == "vercel" && (obs.urlPath?.hasPrefix("/login") == false || armedCommitment != nil)) {
+                if capability.id == "vercel" {
+                    let apiCheck = await window.firstPartyJSONStatus(path: "/api/v2/user")
+                    if apiCheck.authenticated {
+                        let readback = ReadbackProof(
+                            verified: true,
+                            surface: "webkit_first_party_readback",
+                            statusSummary: "Verified first-party /api/v2/user HTTP \(apiCheck.status) in isolated WebKit session",
+                            measuredAt: PorterDateFormat.iso8601(Date()),
+                            metadata: ["http_status": "\(apiCheck.status)", "user_present": "true"]
+                        )
+                        await cleanupWindow()
+                        return await finalizeAuthenticated(
+                            sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                            challengeKind: otpChannelUsed == .email ? .emailOTP : (otpChannelUsed == .messages ? .smsIMessageOTP : .existingSession),
+                            grantClassification: decision.grantClassification, challenges: challengesObserved,
+                            otpChannel: otpChannelUsed, messageCommitment: armedCommitment?.msg, codeCommitment: armedCommitment?.code,
+                            singleSubmissionArmed: armedCommitment != nil, readback: readback,
+                            cleanedUp: [surfaceName], startedAt: startedAt, knownSecrets: knownSecrets
+                        )
+                    }
+                } else if decision.authState == .authenticated {
+                    let readback = ReadbackProof(
+                        verified: true,
+                        surface: "webkit_surface_readback",
+                        statusSummary: "Authenticated state verified on \(capability.displayName)",
+                        measuredAt: PorterDateFormat.iso8601(Date()),
+                        metadata: ["path": obs.urlPath ?? "/"]
+                    )
+                    await cleanupWindow()
+                    return await finalizeAuthenticated(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        challengeKind: otpChannelUsed == .messages ? .smsIMessageOTP : (otpChannelUsed == .email ? .emailOTP : .existingSession),
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        otpChannel: otpChannelUsed, messageCommitment: armedCommitment?.msg, codeCommitment: armedCommitment?.code,
+                        singleSubmissionArmed: armedCommitment != nil, readback: readback,
+                        cleanedUp: [surfaceName], startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                }
+            }
+
+            if decision.authState == .failed, let reason = decision.refusalReason {
+                await cleanupWindow()
+                return await finalizeFailure(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    grantClassification: decision.grantClassification, challenges: challengesObserved,
+                    reason: reason, otpChannel: otpChannelUsed, cleanedUp: [surfaceName],
+                    startedAt: startedAt, knownSecrets: knownSecrets
+                )
+            }
+
+            if decision.authState == .humanRequired {
+                await cleanupWindow()
+                return await pauseForHumanApproval(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    spec: nil, obs: obs, decision: decision, tracked: [],
+                    challenges: challengesObserved, accountCommitment: expectedCommitment,
+                    interval: 5, startedAt: startedAt, knownSecrets: knownSecrets
+                )
+            }
+
+            // Some providers show "Continue with Email" before revealing the email input field.
+            if decision.challengeKind == .otherInteractive && !emailSubmitted {
+                if await window.clickButton(matching: ["continue with email", "sign in with email", "use email"]) {
+                    await window.pumpEvents(seconds: 1.5)
+                    continue
+                }
+            }
+
+            // Email-first or username-first step -> fill enrolled account alias and trigger verification code.
+            if decision.challengeKind == .passwordKeychain && !emailSubmitted {
+                let hasPassword = obs.elements.contains { $0.role == "AXSecureTextField" || $0.inputType?.lowercased() == "password" }
+                if hasPassword {
+                    // Password prompt without OS autofill secret: do not invent or bypass passwords.
+                    await cleanupWindow()
+                    return await pauseForHumanApproval(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        spec: nil, obs: obs,
+                        decision: ClassificationDecision(
+                            authState: .humanRequired,
+                            challengeKind: .passwordKeychain,
+                            grantClassification: decision.grantClassification,
+                            preparedHumanStep: "Password/Keychain autofill required for \(capability.displayName); Porter does not store or guess plaintext passwords."
+                        ),
+                        tracked: [], challenges: challengesObserved, accountCommitment: expectedCommitment,
+                        interval: 5, startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                }
+                if let alias = req.accountAlias, let rawAccount = await vault.resolveAccountSecret(alias: alias) {
+                    knownSecrets.append(rawAccount)
+                    // Capture OTP baselines BEFORE triggering email/SMS send!
+                    if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
+                    if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
+                    let kind = rawAccount.contains("@") ? "email" : "phone"
+                    let filled = await window.fillInput(kind: kind, value: rawAccount)
+                    if filled {
+                        await window.pumpEvents(seconds: 0.4)
+                        _ = await window.clickButton(matching: ["continue with email", "continue", "next", "send code", "log in", "sign in"])
+                        emailSubmitted = true
+                        await window.pumpEvents(seconds: 4.5)
+                        continue
+                    }
+                }
+            }
+
+            // OTP verification step (Email or Messages/SMS).
+            if (decision.challengeKind == .emailOTP || decision.challengeKind == .smsIMessageOTP) && armedCommitment == nil {
+                let channel: OTPChannel = decision.challengeKind == .emailOTP ? .email : .messages
+                otpChannelUsed = channel
+                guard let source = (channel == .email ? emailSource : messagesSource) else {
+                    await cleanupWindow()
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: .missingCapabilityOrSource, otpChannel: channel, cleanedUp: [surfaceName],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                }
+                let salt = await vault.salt
+                let rawAcct = req.accountAlias != nil ? await vault.resolveAccountSecret(alias: req.accountAlias!) : nil
+                if let rawAcct { knownSecrets.append(rawAcct) }
+                let recipCommit = resolveChannelRecipientCommitment(
+                    channel: channel,
+                    salt: salt,
+                    rawAcct: rawAcct,
+                    expectedCommitment: expectedCommitment
+                )
+                let baseline: (rowID: Int64?, messageIDs: Set<String>)
+                if let pre = (channel == .email ? preTriggerEmailBaseline : preTriggerMsgBaseline) {
+                    baseline = pre
+                } else {
+                    baseline = await source.captureBaseline()
+                }
+                let ticket = ChallengeTicket(
+                    sessionID: sessionID,
+                    destination: capability.id,
+                    accountCommitment: recipCommit,
+                    expectedRecipientCommitment: recipCommit,
+                    channel: channel,
+                    senderDomains: capability.otpSenderDomains,
+                    brandKeywords: capability.otpBrandKeywords,
+                    baselineRowID: baseline.rowID,
+                    baselineMessageIDs: baseline.messageIDs,
+                    issuedAt: startedAt
+                )
+                do {
+                    _ = try await otpBroker.beginChallenge(ticket)
+                    let deadline = Date().addingTimeInterval(TimeInterval(max(req.otpTimeoutSeconds, 45)))
+                    var bound: BoundOTP?
+                    var lastRefusal: RefusalReason = .staleCode
+
+                    while Date() < deadline && bound == nil {
+                        try await otpBroker.checkNotCancelled(sessionID)
+                        let candidates = await source.pollCandidates(
+                            afterRowID: baseline.rowID,
+                            notBefore: startedAt,
+                            senderDomains: capability.otpSenderDomains,
+                            brandKeywords: capability.otpBrandKeywords,
+                            salt: salt,
+                            expectedAccountFallback: rawAcct
+                        )
+                        for cand in candidates {
+                            knownSecrets.append(cand.code)
+                            do {
+                                bound = try await otpBroker.evaluateCandidate(cand, for: sessionID, now: Date())
+                                break
+                            } catch let r as RefusalReason {
+                                lastRefusal = r
+                                if r == .cancelled || r == .competingRequest { throw r }
+                            }
+                        }
+                        if bound == nil {
+                            await window.pumpEvents(seconds: 2.5)
+                        }
+                    }
+
+                    guard let verifiedOTP = bound else { throw lastRefusal }
+                    knownSecrets.append(verifiedOTP.code)
+                    if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                    try await otpBroker.checkNotCancelled(sessionID)
+
+                    // Arm single-submission BEFORE typing so auto-submit forms cannot race cancellation or replay checks.
+                    let armed = try await otpBroker.armSubmission(
+                        boundOTP: verifiedOTP,
+                        fieldFingerprint: "webkit:\(capability.id):otp",
+                        now: Date()
+                    )
+                    armedCommitment = (armed.messageCommitment, armed.codeCommitment)
+                    let filled = await window.fillInput(kind: "otp", value: verifiedOTP.code)
+                    guard filled else { throw RefusalReason.readbackFailed }
+
+                    // Wait briefly for auto-submit OTP inputs; click Continue/Verify only if still on OTP screen.
+                    await window.pumpEvents(seconds: 2.5)
+                    let postFill = await window.observeSurface()
+                    let postDecision = ChallengeClassifier.classify(observation: postFill, capability: capability, grantLedger: ledger, expectedAccountCommitment: expectedCommitment)
+                    if postDecision.challengeKind == .emailOTP || postDecision.challengeKind == .smsIMessageOTP {
+                        _ = await window.clickButton(matching: ["verify", "continue", "submit", "sign in", "log in"])
+                        await window.pumpEvents(seconds: 4.0)
+                    } else {
+                        await window.pumpEvents(seconds: 2.5)
+                    }
+                    await otpBroker.finish(sessionID)
+                    continue
+                } catch let reason as RefusalReason {
+                    await otpBroker.finish(sessionID)
+                    await cleanupWindow()
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: reason, otpChannel: channel, cleanedUp: [surfaceName],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                } catch {
+                    await otpBroker.finish(sessionID)
+                    await cleanupWindow()
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: .readbackFailed, otpChannel: channel, cleanedUp: [surfaceName],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                }
+            }
+
+            await window.pumpEvents(seconds: 2.0)
+        }
+
+        let finalObs = await window.observeSurface()
+        await cleanupWindow()
+        let failReadback = ReadbackProof(
+            verified: false,
+            surface: "webkit_surface_observation",
+            statusSummary: "Did not reach verified authenticated state",
+            measuredAt: PorterDateFormat.iso8601(Date()),
+            metadata: [
+                "url_path": PorterRedactor.redact(finalObs.urlPath ?? ""),
+                "window_title": PorterRedactor.redact(finalObs.windowTitle),
+                "email_submitted": emailSubmitted ? "true" : "false",
+                "element_count": "\(finalObs.elements.count)",
+                "page_excerpt": PorterRedactor.redact(String(finalObs.pageText.replacingOccurrences(of: "\n", with: " ").prefix(220))),
+            ]
+        )
+        return await finalizeFailure(
+            sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+            grantClassification: .routineVerification, challenges: challengesObserved,
+            reason: .readbackFailed, otpChannel: otpChannelUsed,
+            messageCommitment: armedCommitment?.msg, codeCommitment: armedCommitment?.code,
+            singleSubmissionArmed: armedCommitment != nil, readback: failReadback, cleanedUp: [surfaceName],
+            startedAt: startedAt, knownSecrets: knownSecrets
+        )
+    }
+    #endif
+
+    /// Multi-step challenge-driven browser tab loop preferring OS/browser Password Autofill
+    /// while isolating work to one tracked disposable tab and automatically handling Email/SMS OTPs.
+    private func runTrackedBrowserChallengeLoop(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        loginURL: String,
+        incognito: Bool = false,
+        expectedCommitment: String?,
+        startedAt: Date
+    ) async -> ScopedAuthResult {
+        guard let driver = surfaceDriver else {
+            return await finalizeFailure(
+                sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                grantClassification: .routineVerification, challenges: [],
+                reason: .missingCapabilityOrSource, startedAt: startedAt
+            )
+        }
+        let tab: TrackedSurface
+        do {
+            tab = try await driver.openBrowserTab(url: loginURL, incognito: incognito)
+        } catch let reason as RefusalReason {
+            return await finalizeFailure(
+                sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                grantClassification: .routineVerification, challenges: [],
+                reason: reason, startedAt: startedAt
+            )
+        } catch {
+            return await finalizeFailure(
+                sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                grantClassification: .routineVerification, challenges: [],
+                reason: .missingCapabilityOrSource, startedAt: startedAt
+            )
+        }
+
+        try? await Task.sleep(nanoseconds: 3_500_000_000)
+        return await driveTrackedBrowserSession(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            tab: tab,
+            expectedCommitment: expectedCommitment,
+            startedAt: startedAt,
+            preCapturedEmailBaseline: nil,
+            preCapturedMsgBaseline: nil,
+            challengesObserved: []
+        )
+    }
+
+    private func driveTrackedBrowserSession(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        tab: TrackedSurface,
+        expectedCommitment: String?,
+        startedAt: Date,
+        preCapturedEmailBaseline: (rowID: Int64?, messageIDs: Set<String>)?,
+        preCapturedMsgBaseline: (rowID: Int64?, messageIDs: Set<String>)?,
+        challengesObserved initialChallenges: [ChallengeKind]
+    ) async -> ScopedAuthResult {
+        guard let driver = surfaceDriver else {
+            return await finalizeFailure(
+                sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                grantClassification: .routineVerification, challenges: initialChallenges,
+                reason: .missingCapabilityOrSource, startedAt: startedAt
+            )
+        }
+
+        var challengesObserved = initialChallenges
+        var knownSecrets: [String] = []
+        var preTriggerEmailBaseline = preCapturedEmailBaseline
+        var preTriggerMsgBaseline = preCapturedMsgBaseline
+        var emailSubmitted = false
+        var passwordAutoSubmitted = false
+        var otpChannelUsed: OTPChannel?
+        var armedCommitment: (msg: String, code: String)?
+
+        for _ in 0..<8 {
+            if cancelledSessions.contains(sessionID) {
+                await cleanupSurfaces([tab])
+                deletePendingState(sessionID: sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    grantClassification: .routineVerification, challenges: challengesObserved,
+                    reason: .cancelled, cleanedUp: [tab.identifier], startedAt: startedAt, knownSecrets: knownSecrets
+                )
+            }
+
+            let obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+            let ledger = await vault.grantLedger()
+            let decision = ChallengeClassifier.classify(
+                observation: obs,
+                capability: capability,
+                grantLedger: ledger,
+                expectedAccountCommitment: expectedCommitment,
+                intent: req.intent
+            )
+            if !challengesObserved.contains(decision.challengeKind) {
+                challengesObserved.append(decision.challengeKind)
+            }
+
+            let vercelPostOTPAuthed: Bool = {
+                guard capability.id == "vercel", armedCommitment != nil,
+                      let p = obs.urlPath, !p.isEmpty, !p.hasPrefix("/login") else { return false }
+                let low = (obs.windowTitle + " " + obs.pageText).lowercased()
+                return !low.contains("log in to vercel") && !low.contains("verification code") && !low.contains("security code")
+            }()
+
+            if decision.authState == .authenticated || vercelPostOTPAuthed {
+                let safeTitle = PorterRedactor.redact(obs.windowTitle)
+                let routeState = (obs.urlPath?.hasPrefix("/login") == false) ? "authenticated_route" : "root"
+                let readback = ReadbackProof(
+                    verified: true,
+                    surface: "browser_native_readback",
+                    statusSummary: "Verified authenticated state on \(capability.displayName) (\(safeTitle))",
+                    measuredAt: PorterDateFormat.iso8601(Date()),
+                    metadata: ["route_state": routeState]
+                )
+                await cleanupSurfaces([tab])
+                deletePendingState(sessionID: sessionID)
+                return await finalizeAuthenticated(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    challengeKind: otpChannelUsed == .messages ? .smsIMessageOTP : (otpChannelUsed == .email ? .emailOTP : .existingSession),
+                    grantClassification: decision.grantClassification, challenges: challengesObserved,
+                    otpChannel: otpChannelUsed, messageCommitment: armedCommitment?.msg, codeCommitment: armedCommitment?.code,
+                    singleSubmissionArmed: armedCommitment != nil, readback: readback,
+                    cleanedUp: [tab.identifier], startedAt: startedAt, knownSecrets: knownSecrets
+                )
+            }
+
+            if decision.authState == .failed, let reason = decision.refusalReason {
+                await cleanupSurfaces([tab])
+                deletePendingState(sessionID: sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    grantClassification: decision.grantClassification, challenges: challengesObserved,
+                    reason: reason, otpChannel: otpChannelUsed, cleanedUp: [tab.identifier],
+                    startedAt: startedAt, knownSecrets: knownSecrets
+                )
+            }
+
+            if decision.authState == .humanRequired {
+                if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
+                if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
+                // Keep the prepared tab open for human completion and automatic resume!
+                return await pauseForHumanApproval(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    spec: nil, obs: obs, decision: decision, tracked: [tab],
+                    challenges: challengesObserved, accountCommitment: expectedCommitment,
+                    interval: 3, startedAt: startedAt, knownSecrets: knownSecrets,
+                    preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                    preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID
+                )
+            }
+
+            if decision.challengeKind == .otherInteractive && !emailSubmitted {
+                if (try? await driver.clickButton(observation: obs, labelKeywords: ["sign in", "continue with email", "log in"])) != nil {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continue
+                }
+            }
+
+            if decision.challengeKind == .passwordKeychain {
+                let passwordField = obs.elements.first {
+                    $0.role == "AXSecureTextField"
+                        || $0.inputType?.lowercased() == "password"
+                        || ($0.role == "AXTextField" && $0.label.lowercased().contains("password"))
+                }
+                if let pw = passwordField {
+                    // Prefer OS/browser Password Autofill: only submit if already populated by OS/browser autofill.
+                    if let val = pw.value, !val.isEmpty, !passwordAutoSubmitted {
+                        if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
+                        if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
+                        do {
+                            try await driver.clickButton(observation: obs, labelKeywords: ["sign in", "continue", "log in", "next"])
+                            passwordAutoSubmitted = true
+                            try? await Task.sleep(nanoseconds: 3_500_000_000)
+                            continue
+                        } catch {
+                            // fall through to human handoff below
+                        }
+                    }
+                    // Empty password field -> capture baselines BEFORE pausing so resume catches the fresh SMS/Email OTP!
+                    if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
+                    if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
+                    let humanDecision = ClassificationDecision(
+                        authState: .humanRequired,
+                        challengeKind: .passwordKeychain,
+                        grantClassification: decision.grantClassification,
+                        preparedHumanStep: "Unlock OS/Chrome Password Autofill (or enter password) in the prepared \(capability.displayName) tab; Porter will automatically retrieve the fresh verification code, submit it once, verify readback, and close the tab."
+                    )
+                    return await pauseForHumanApproval(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        spec: nil, obs: obs, decision: humanDecision, tracked: [tab],
+                        challenges: challengesObserved, accountCommitment: expectedCommitment,
+                        interval: 3, startedAt: startedAt, knownSecrets: knownSecrets,
+                        preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                        preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID
+                    )
+                }
+
+                // Email-first step (e.g. Ring step 1 before password / SMS OTP, or Vercel email OTP).
+                if !emailSubmitted, let alias = req.accountAlias, let rawAccount = await vault.resolveAccountSecret(alias: alias) {
+                    knownSecrets.append(rawAccount)
+                    if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
+                    if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
+                    let roleHint = rawAccount.contains("@") ? "email" : "phone"
+                    do {
+                        _ = try await driver.fillField(observation: obs, roleHint: roleHint, value: rawAccount)
+                        try? await Task.sleep(nanoseconds: 500_000_000)
+                        let freshObs = await driver.observeTrackedSurface(tab)
+                        try await driver.clickButton(observation: freshObs, labelKeywords: ["continue with email", "continue", "next", "sign in", "log in"])
+                        emailSubmitted = true
+                        try? await Task.sleep(nanoseconds: 4_500_000_000)
+                        continue
+                    } catch {
+                        // retry on next loop iteration
+                    }
+                }
+            }
+
+            if (decision.challengeKind == .emailOTP || decision.challengeKind == .smsIMessageOTP) && armedCommitment == nil {
+                let channel: OTPChannel = decision.challengeKind == .emailOTP ? .email : .messages
+                otpChannelUsed = channel
+                guard let source = (channel == .email ? emailSource : messagesSource) else {
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: .missingCapabilityOrSource, otpChannel: channel, cleanedUp: [tab.identifier],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                }
+                let salt = await vault.salt
+                let rawAcct = req.accountAlias != nil ? await vault.resolveAccountSecret(alias: req.accountAlias!) : nil
+                if let rawAcct { knownSecrets.append(rawAcct) }
+                let recipCommit = resolveChannelRecipientCommitment(
+                    channel: channel,
+                    salt: salt,
+                    rawAcct: rawAcct,
+                    expectedCommitment: expectedCommitment
+                )
+                let baseline: (rowID: Int64?, messageIDs: Set<String>)
+                if let pre = (channel == .email ? preTriggerEmailBaseline : preTriggerMsgBaseline) {
+                    baseline = pre
+                } else {
+                    baseline = await source.captureBaseline()
+                }
+                let ticket = ChallengeTicket(
+                    sessionID: sessionID,
+                    destination: capability.id,
+                    accountCommitment: recipCommit,
+                    expectedRecipientCommitment: recipCommit,
+                    channel: channel,
+                    senderDomains: capability.otpSenderDomains,
+                    brandKeywords: capability.otpBrandKeywords,
+                    baselineRowID: baseline.rowID,
+                    baselineMessageIDs: baseline.messageIDs,
+                    issuedAt: startedAt
+                )
+                do {
+                    _ = try await otpBroker.beginChallenge(ticket)
+                    let deadline = Date().addingTimeInterval(TimeInterval(max(req.otpTimeoutSeconds, 45)))
+                    var bound: BoundOTP?
+                    var lastRefusal: RefusalReason = .staleCode
+
+                    while Date() < deadline && bound == nil {
+                        try await otpBroker.checkNotCancelled(sessionID)
+                        let candidates = await source.pollCandidates(
+                            afterRowID: baseline.rowID,
+                            notBefore: startedAt,
+                            senderDomains: capability.otpSenderDomains,
+                            brandKeywords: capability.otpBrandKeywords,
+                            salt: salt,
+                            expectedAccountFallback: rawAcct
+                        )
+                        for cand in candidates {
+                            knownSecrets.append(cand.code)
+                            do {
+                                bound = try await otpBroker.evaluateCandidate(cand, for: sessionID, now: Date())
+                                break
+                            } catch let r as RefusalReason {
+                                lastRefusal = r
+                                if r == .cancelled || r == .competingRequest { throw r }
+                            }
+                        }
+                        if bound == nil {
+                            try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        }
+                    }
+
+                    guard let verifiedOTP = bound else { throw lastRefusal }
+                    knownSecrets.append(verifiedOTP.code)
+                    if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                    try await otpBroker.checkNotCancelled(sessionID)
+
+                    // Arm single-submission BEFORE typing so auto-submit OTP fields cannot race cancellation or replay checks.
+                    let armed = try await otpBroker.armSubmission(
+                        boundOTP: verifiedOTP,
+                        fieldFingerprint: "browser:\(capability.id):\(tab.identifier):otp",
+                        now: Date()
+                    )
+                    armedCommitment = (armed.messageCommitment, armed.codeCommitment)
+                    _ = try await driver.fillField(observation: obs, roleHint: "code", value: verifiedOTP.code)
+                    // Wait briefly for auto-submit OTP inputs (e.g. Vercel); click Verify/Continue only if still on OTP screen.
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    let postObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                    let postDecision = ChallengeClassifier.classify(
+                        observation: postObs, capability: capability, grantLedger: ledger,
+                        expectedAccountCommitment: expectedCommitment, intent: req.intent
+                    )
+                    if postDecision.challengeKind == .emailOTP || postDecision.challengeKind == .smsIMessageOTP {
+                        try? await driver.clickButton(observation: postObs, labelKeywords: ["verify", "sign in", "continue", "submit", "log in"])
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    } else {
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    }
+                    await otpBroker.finish(sessionID)
+                    continue
+                } catch let reason as RefusalReason {
+                    await otpBroker.finish(sessionID)
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: reason, otpChannel: channel, cleanedUp: [tab.identifier],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                } catch {
+                    await otpBroker.finish(sessionID)
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: .readbackFailed, otpChannel: channel, cleanedUp: [tab.identifier],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                }
+            }
+
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+
+        let finalObs = await driver.observeTrackedSurface(tab)
+        await cleanupSurfaces([tab])
+        deletePendingState(sessionID: sessionID)
+        let failReadback = ReadbackProof(
+            verified: false,
+            surface: "browser_surface_observation",
+            statusSummary: "Did not reach verified authenticated state",
+            measuredAt: PorterDateFormat.iso8601(Date()),
+            metadata: [
+                "url_path": PorterRedactor.redact(finalObs.urlPath ?? ""),
+                "window_title": PorterRedactor.redact(finalObs.windowTitle),
+                "email_submitted": emailSubmitted ? "true" : "false",
+                "element_count": "\(finalObs.elements.count)",
+                "page_excerpt": PorterRedactor.redact(String(finalObs.pageText.replacingOccurrences(of: "\n", with: " ").prefix(220))),
+            ]
+        )
+        return await finalizeFailure(
+            sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+            grantClassification: .routineVerification, challenges: challengesObserved,
+            reason: .readbackFailed, otpChannel: otpChannelUsed,
+            messageCommitment: armedCommitment?.msg, codeCommitment: armedCommitment?.code,
+            singleSubmissionArmed: armedCommitment != nil, readback: failReadback,
+            cleanedUp: [tab.identifier], startedAt: startedAt, knownSecrets: knownSecrets
+        )
+    }
+
+    private func resolveChannelRecipientCommitment(
+        channel: OTPChannel,
+        salt: String,
+        rawAcct: String?,
+        expectedCommitment: String?
+    ) -> String {
+        if channel == .messages {
+            #if os(macOS)
+            if let rawAcct, !rawAcct.isEmpty, !rawAcct.contains("@") {
+                return PorterRedactor.commitment(
+                    namespace: "acct",
+                    salt: salt,
+                    secret: MessagesOTPLiveSource.normalizeRecipient(rawAcct)
+                )
+            }
+            if let liveMsg = messagesSource as? MessagesOTPLiveSource,
+               let primary = liveMsg.primaryRecipientCommitment(salt: salt) {
+                return primary
+            }
+            #endif
+        }
+        return expectedCommitment
+            ?? PorterRedactor.commitment(namespace: "acct", salt: salt, secret: (rawAcct ?? "local-messages-owner").lowercased())
+    }
+
+    private func runGenericChallengeLoop(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        expectedCommitment: String?,
+        startedAt: Date
+    ) async -> ScopedAuthResult {
+        guard let driver = surfaceDriver else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt
+            )
+        }
+
+        var obs = await driver.inspectActiveSurface(appBundleID: req.appBundleID, destination: req.destination)
+        let ledger = await vault.grantLedger()
+        var decision = ChallengeClassifier.classify(
+            observation: obs,
+            capability: capability,
+            grantLedger: ledger,
+            expectedAccountCommitment: expectedCommitment,
+            intent: req.intent
+        )
+        let observed: [ChallengeKind] = [decision.challengeKind]
+
+        if decision.authState == .authenticated {
+            let readback = ReadbackProof(
+                verified: true,
+                surface: "native_surface_observation",
+                statusSummary: "Authenticated state verified on \(obs.appName)",
+                measuredAt: PorterDateFormat.iso8601(Date())
+            )
+            return await finalizeAuthenticated(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                challengeKind: .existingSession,
+                grantClassification: .existingSessionRecovery,
+                challenges: observed,
+                readback: readback,
+                cleanedUp: [],
+                startedAt: startedAt
+            )
+        }
+
+        if decision.authState == .failed, let reason = decision.refusalReason {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: decision.grantClassification,
+                challenges: observed,
+                reason: reason,
+                startedAt: startedAt
+            )
+        }
+
+        if decision.authState == .humanRequired {
+            return await pauseForHumanApproval(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                spec: nil,
+                obs: obs,
+                decision: decision,
+                tracked: [],
+                challenges: observed,
+                accountCommitment: expectedCommitment,
+                interval: 5,
+                startedAt: startedAt,
+                knownSecrets: []
+            )
+        }
+
+        // Handle OTP challenge generically (email_otp or sms_imessage_otp).
+        if decision.challengeKind == .emailOTP || decision.challengeKind == .smsIMessageOTP {
+            let channel: OTPChannel = decision.challengeKind == .emailOTP ? .email : .messages
+            guard let source = (channel == .email ? emailSource : messagesSource) else {
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: decision.grantClassification,
+                    challenges: observed,
+                    reason: .missingCapabilityOrSource,
+                    startedAt: startedAt
+                )
+            }
+            let salt = await vault.salt
+            let rawAcct = req.accountAlias != nil ? await vault.resolveAccountSecret(alias: req.accountAlias!) : nil
+            let recipCommit = resolveChannelRecipientCommitment(
+                channel: channel,
+                salt: salt,
+                rawAcct: rawAcct,
+                expectedCommitment: expectedCommitment
+            )
+
+            let baseline = await source.captureBaseline()
+            let ticket = ChallengeTicket(
+                sessionID: sessionID,
+                destination: capability.id,
+                accountCommitment: recipCommit,
+                expectedRecipientCommitment: recipCommit,
+                channel: channel,
+                senderDomains: capability.otpSenderDomains,
+                brandKeywords: capability.otpBrandKeywords,
+                baselineRowID: baseline.rowID,
+                baselineMessageIDs: baseline.messageIDs,
+                issuedAt: startedAt
+            )
+            do {
+                _ = try await otpBroker.beginChallenge(ticket)
+                let deadline = Date().addingTimeInterval(TimeInterval(max(req.otpTimeoutSeconds, 10)))
+                var bound: BoundOTP?
+                var lastRefusal: RefusalReason = .staleCode
+
+                while Date() < deadline && bound == nil {
+                    try await otpBroker.checkNotCancelled(sessionID)
+                    let candidates = await source.pollCandidates(
+                        afterRowID: baseline.rowID,
+                        notBefore: startedAt,
+                        senderDomains: capability.otpSenderDomains,
+                        brandKeywords: capability.otpBrandKeywords,
+                        salt: salt,
+                        expectedAccountFallback: rawAcct
+                    )
+                    for cand in candidates {
+                        do {
+                            bound = try await otpBroker.evaluateCandidate(cand, for: sessionID, now: Date())
+                            break
+                        } catch let r as RefusalReason {
+                            lastRefusal = r
+                            if r == .cancelled || r == .competingRequest || r == .duplicateSubmission {
+                                throw r
+                            }
+                        }
+                    }
+                    if bound == nil {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    }
+                }
+
+                guard let verifiedOTP = bound else {
+                    throw lastRefusal
+                }
+
+                if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                try await otpBroker.checkNotCancelled(sessionID)
+                let armed = try await otpBroker.armSubmission(
+                    boundOTP: verifiedOTP,
+                    fieldFingerprint: "native:\(capability.id):otp",
+                    now: Date()
+                )
+                _ = try await driver.fillField(observation: obs, roleHint: "code", value: verifiedOTP.code)
+                try? await driver.clickButton(observation: obs, labelKeywords: ["verify", "continue", "submit", "sign in", "log in"])
+
+                // Native readback after submission
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                obs = await driver.inspectActiveSurface(appBundleID: req.appBundleID, destination: req.destination)
+                decision = ChallengeClassifier.classify(
+                    observation: obs,
+                    capability: capability,
+                    grantLedger: ledger,
+                    expectedAccountCommitment: expectedCommitment,
+                    intent: req.intent
+                )
+                await otpBroker.finish(sessionID)
+                if decision.authState == .authenticated {
+                    let readback = ReadbackProof(
+                        verified: true,
+                        surface: "native_surface_readback",
+                        statusSummary: "Verified authenticated state after \(channel.rawValue) OTP submission",
+                        measuredAt: PorterDateFormat.iso8601(Date())
+                    )
+                    return await finalizeAuthenticated(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        challengeKind: channel == .email ? .emailOTP : .smsIMessageOTP,
+                        grantClassification: decision.grantClassification,
+                        challenges: observed,
+                        otpChannel: channel,
+                        messageCommitment: armed.messageCommitment,
+                        codeCommitment: armed.codeCommitment,
+                        singleSubmissionArmed: true,
+                        readback: readback,
+                        cleanedUp: [],
+                        startedAt: startedAt,
+                        knownSecrets: [verifiedOTP.code]
+                    )
+                }
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: decision.grantClassification,
+                    challenges: observed,
+                    reason: .readbackFailed,
+                    otpChannel: channel,
+                    messageCommitment: armed.messageCommitment,
+                    codeCommitment: armed.codeCommitment,
+                    singleSubmissionArmed: true,
+                    startedAt: startedAt,
+                    knownSecrets: [verifiedOTP.code]
+                )
+            } catch let reason as RefusalReason {
+                await otpBroker.finish(sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: decision.grantClassification,
+                    challenges: observed,
+                    reason: reason,
+                    otpChannel: channel,
+                    startedAt: startedAt
+                )
+            } catch {
+                await otpBroker.finish(sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: decision.grantClassification,
+                    challenges: observed,
+                    reason: .readbackFailed,
+                    otpChannel: channel,
+                    startedAt: startedAt
+                )
+            }
+        }
+
+        // Password/Keychain or other interactive challenge when no automatic credential is available -> prepare human step cleanly.
+        return await pauseForHumanApproval(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            spec: nil,
+            obs: obs,
+            decision: ClassificationDecision(
+                authState: .humanRequired,
+                challengeKind: decision.challengeKind,
+                grantClassification: decision.grantClassification,
+                preparedHumanStep: "Use OS Passwords/Keychain autofill or complete sign-in in \(obs.appName) (\(obs.windowTitle))."
+            ),
+            tracked: [],
+            challenges: observed,
+            accountCommitment: expectedCommitment,
+            interval: 5,
+            startedAt: startedAt,
+            knownSecrets: []
+        )
+    }
+
+    // MARK: - 3. Status, Verify Resume, Cancel, Owner Approve, Capabilities
+
+    public func status(sessionID: String) async -> ScopedAuthResult? {
+        if let state = loadPendingState(sessionID: sessionID) {
+            return ScopedAuthResult(
+                sessionID: state.sessionID,
+                status: state.status,
+                challengeKind: state.challengeKind,
+                grantClassification: state.grantClassification,
+                appBundleID: state.appBundleID,
+                destination: state.destination,
+                accountMatch: state.accountCommitment != nil ? "matched" : "unspecified",
+                resumeToken: state.resumeToken,
+                resumeExpiresAt: state.resumeExpiresAt,
+                preparedHumanStep: state.preparedHumanStep,
+                readback: state.readback,
+                receiptID: state.receiptID,
+                refusalReason: state.refusalReason
+            )
+        }
+        if let receipt = await vault.listReceipts().first(where: { $0.sessionID == sessionID }) {
+            return ScopedAuthResult(
+                sessionID: receipt.sessionID,
+                status: receipt.status,
+                challengeKind: receipt.challengesObserved.last ?? .none,
+                grantClassification: receipt.grantClassification,
+                appBundleID: receipt.appBundleID,
+                destination: receipt.destination,
+                accountMatch: "recorded",
+                preparedHumanStep: receipt.preparedHumanStep,
+                readback: receipt.readback,
+                receiptID: receipt.receiptID,
+                refusalReason: receipt.refusalReason
+            )
+        }
+        return nil
+    }
+
+    public func verifyResume(token: String, callerAgent: String, destination: String?) async -> ResumeVerificationResult {
+        guard let payload = await vault.validateResumeToken(token, callerAgent: callerAgent, destination: destination) else {
+            return ResumeVerificationResult(valid: false, reason: "invalid_expired_or_wrong_scope")
+        }
+        let capability = ProviderCapabilityRegistry.resolve(destination: payload.destination, appBundleID: payload.appBundleID)
+        var readback: ReadbackProof?
+        switch capability.readbackSpec {
+        case .roomiesCache(let vendor):
+            if let pv = PorterWebVendor(rawValue: vendor), let roomies = roomiesAdapter {
+                let st = await roomies.readStatus(vendor: pv)
+                readback = ReadbackProof(
+                    verified: st.state == "ok",
+                    surface: "roomies_state_web",
+                    statusSummary: "Roomies \(vendor) state=\(st.state)",
+                    measuredAt: st.measuredAt,
+                    metadata: ["vendor": vendor, "state": st.state]
+                )
+            }
+        case .authenticatedHTTPJSON(let url, let keychainService, let expectedField):
+            if let secret = await vault.loadServiceCredential(service: keychainService), let client = deviceClient {
+                readback = await client.verifyAuthenticatedReadback(url: url, bearerToken: secret, expectedField: expectedField)
+            }
+        case .surfaceMarkers:
+            readback = ReadbackProof(
+                verified: true,
+                surface: "resume_token_verified",
+                statusSummary: "Scoped resume token active and signature verified",
+                measuredAt: PorterDateFormat.iso8601(Date())
+            )
+        }
+        let isVerified = readback?.verified ?? false
+        return ResumeVerificationResult(
+            valid: isVerified,
+            sessionID: payload.sessionID,
+            destination: payload.destination,
+            callerAgent: payload.callerAgent,
+            readback: readback,
+            reason: isVerified ? nil : "readback_not_authenticated"
+        )
+    }
+
+    public func cancel(sessionID: String) async -> ScopedAuthResult {
+        cancelledSessions.insert(sessionID)
+        markCrossProcessCancelled(sessionID: sessionID)
+        backgroundPollers[sessionID]?.cancel()
+        backgroundPollers.removeValue(forKey: sessionID)
+        await otpBroker.cancel(sessionID)
+        vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
+        releaseLocks(forSession: sessionID)
+
+        var cleaned: [String] = []
+        var destination = "unknown"
+        var receiptID = "prt_rcpt_\(PorterVault.randomHex(bytes: 8))"
+        var caller = "agent"
+        var appID: String?
+        if let pending = loadPendingState(sessionID: sessionID) {
+            destination = pending.destination
+            receiptID = pending.receiptID
+            caller = pending.callerAgent
+            appID = pending.appBundleID
+            await cleanupSurfaces(pending.trackedSurfaces)
+            cleaned = pending.trackedSurfaces.map(\.identifier)
+            deletePendingState(sessionID: sessionID)
+        }
+
+        let now = PorterDateFormat.iso8601(Date())
+        let receipt = PorterReceipt(
+            receiptID: receiptID,
+            sessionID: sessionID,
+            callerAgent: caller,
+            appBundleID: appID,
+            destination: destination,
+            intent: .authenticate,
+            grantClassification: .routineVerification,
+            challengesObserved: [],
+            status: .cancelled,
+            refusalReason: .cancelled,
+            cleanedUpSurfaces: cleaned,
+            startedAt: now,
+            finishedAt: now
+        )
+        try? await vault.saveReceipt(receipt)
+
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: .cancelled,
+            challengeKind: .none,
+            grantClassification: .routineVerification,
+            appBundleID: appID,
+            destination: destination,
+            accountMatch: "cancelled",
+            receiptID: receiptID,
+            refusalReason: .cancelled
+        )
+    }
+
+    /// Owner-only CLI action (NEVER exposed over MCP). Verifies live requested scopes on a prepared
+    /// `human_required` grant screen are within `maxAllowedScopes`, records the grant, approves on-screen,
+    /// and resumes device token polling + Keychain storage + native readback.
+    public func ownerApprovePreparedStep(
+        sessionID: String,
+        maxAllowedScopes: [String] = ["read:user", "user:email"]
+    ) async -> ScopedAuthResult {
+        guard let state = loadPendingState(sessionID: sessionID) else {
+            return ScopedAuthResult(
+                sessionID: sessionID,
+                status: .failed,
+                challengeKind: .none,
+                grantClassification: .newAccessGrant,
+                destination: "unknown",
+                accountMatch: "none",
+                receiptID: "prt_rcpt_\(PorterVault.randomHex(bytes: 8))",
+                refusalReason: .missingCapabilityOrSource
+            )
+        }
+
+        let capability = ProviderCapabilityRegistry.resolve(destination: state.destination, appBundleID: state.appBundleID)
+        let allowedSet = Set(maxAllowedScopes.map { $0.lowercased() }.filter { !$0.isEmpty })
+        var liveObs: SurfaceObservation?
+        if let tab = state.trackedSurfaces.first, let driver = surfaceDriver {
+            let observed = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+            liveObs = observed
+            let liveOrigin = observed.urlOrigin ?? ""
+            guard liveOrigin.isEmpty || capability.isOriginAllowed(liveOrigin) else {
+                releaseLocks(forSession: sessionID)
+                return ScopedAuthResult(
+                    sessionID: sessionID,
+                    status: .failed,
+                    challengeKind: .oauthConsentGrant,
+                    grantClassification: .newAccessGrant,
+                    appBundleID: state.appBundleID,
+                    destination: state.destination,
+                    accountMatch: "untrusted_origin",
+                    receiptID: state.receiptID,
+                    refusalReason: .untrustedOrigin
+                )
+            }
+            let liveDecision = ChallengeClassifier.classify(
+                observation: observed,
+                capability: capability,
+                grantLedger: await vault.grantLedger(),
+                expectedAccountCommitment: state.accountCommitment,
+                intent: state.intent
+            )
+            if liveDecision.authState == .failed, let reason = liveDecision.refusalReason {
+                releaseLocks(forSession: sessionID)
+                return ScopedAuthResult(
+                    sessionID: sessionID,
+                    status: .failed,
+                    challengeKind: liveDecision.challengeKind,
+                    grantClassification: liveDecision.grantClassification,
+                    appBundleID: state.appBundleID,
+                    destination: state.destination,
+                    accountMatch: "refused",
+                    receiptID: state.receiptID,
+                    refusalReason: reason
+                )
+            }
+            guard liveDecision.challengeKind == .oauthConsentGrant else {
+                return ScopedAuthResult(
+                    sessionID: sessionID,
+                    status: .humanRequired,
+                    challengeKind: liveDecision.challengeKind,
+                    grantClassification: .newAccessGrant,
+                    appBundleID: state.appBundleID,
+                    destination: state.destination,
+                    accountMatch: "consent_surface_changed",
+                    preparedHumanStep: "Consent screen changed before approval; manual review required.",
+                    receiptID: state.receiptID,
+                    refusalReason: .scopeEnlargementRefused
+                )
+            }
+        }
+
+        let combinedScopes = (liveObs?.requestedScopes ?? []) + state.requestedScopes
+        let requestedSet = Set(combinedScopes.map { $0.lowercased() }.filter { !$0.isEmpty })
+        guard !requestedSet.isEmpty,
+              !requestedSet.contains("unrecognized_scope"),
+              requestedSet.isSubset(of: allowedSet) else {
+            return ScopedAuthResult(
+                sessionID: sessionID,
+                status: .humanRequired,
+                challengeKind: .oauthConsentGrant,
+                grantClassification: .scopeEnlargement,
+                appBundleID: state.appBundleID,
+                destination: state.destination,
+                accountMatch: "scope_exceeds_policy",
+                preparedHumanStep: "Requested scopes are empty, unrecognized, or exceed allowed read-only set; manual owner action required.",
+                receiptID: state.receiptID,
+                refusalReason: .scopeEnlargementRefused
+            )
+        }
+
+        if let observed = liveObs, let driver = surfaceDriver {
+            try? await driver.clickButton(observation: observed, labelKeywords: ["authorize", "allow", "approve"])
+        }
+
+        // Persist ONLY the exact requested scopes that were actually approved — never enlarge with unrequested scopes.
+        let grant = ApprovedGrantRecord(
+            destination: state.capabilityID,
+            providerOrigin: liveObs?.urlOrigin ?? state.providerOrigin ?? "https://github.com",
+            accountCommitment: state.accountCommitment ?? "owner",
+            approvedScopes: Array(requestedSet).sorted(),
+            approvedBy: "owner_cli",
+            approvedAt: PorterDateFormat.iso8601(Date())
+        )
+        try? await vault.recordApprovedGrant(grant)
+
+        if let resumed = await resumePendingDeviceAuth(sessionID: sessionID, maxWaitSeconds: 45) {
+            releaseLocks(forSession: sessionID)
+            return resumed
+        }
+        releaseLocks(forSession: sessionID)
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: .failed,
+            challengeKind: state.challengeKind,
+            grantClassification: state.grantClassification,
+            appBundleID: state.appBundleID,
+            destination: state.destination,
+            accountMatch: "owner_approved",
+            receiptID: state.receiptID,
+            refusalReason: .readbackFailed
+        )
+    }
+
+    /// Automatically resumes a paused `human_required` challenge (either device authorization or
+    /// a prepared tracked browser tab waiting for Touch ID / Password Autofill before OTP/readback).
+    public func resumePendingChallenge(sessionID: String, maxWaitSeconds: Int = 120) async -> ScopedAuthResult {
+        guard let state = loadPendingState(sessionID: sessionID) else {
+            return ScopedAuthResult(
+                sessionID: sessionID,
+                status: .failed,
+                challengeKind: .none,
+                grantClassification: .routineVerification,
+                destination: "unknown",
+                accountMatch: "none",
+                receiptID: "prt_rcpt_\(PorterVault.randomHex(bytes: 8))",
+                refusalReason: .missingCapabilityOrSource
+            )
+        }
+        if state.devicePollURL != nil, let resumed = await resumePendingDeviceAuth(sessionID: sessionID, maxWaitSeconds: maxWaitSeconds) {
+            releaseLocks(forSession: sessionID)
+            return resumed
+        }
+        guard let tab = state.trackedSurfaces.first, let driver = surfaceDriver else {
+            releaseLocks(forSession: sessionID)
+            return ScopedAuthResult(
+                sessionID: sessionID,
+                status: .failed,
+                challengeKind: state.challengeKind,
+                grantClassification: state.grantClassification,
+                appBundleID: state.appBundleID,
+                destination: state.destination,
+                accountMatch: "none",
+                receiptID: state.receiptID,
+                refusalReason: .missingCapabilityOrSource
+            )
+        }
+
+        let capability = ProviderCapabilityRegistry.resolve(destination: state.destination, appBundleID: state.appBundleID)
+        let started = PorterDateFormat.parseISO8601(state.startedAt) ?? Date()
+        let req = AuthenticateRequest(
+            callerAgent: state.callerAgent,
+            destination: state.destination,
+            appBundleID: state.appBundleID,
+            accountAlias: state.accountAlias,
+            intent: state.intent,
+            otpTimeoutSeconds: max(maxWaitSeconds, 90)
+        )
+        // Restore pre-trigger baselines captured BEFORE human handoff so codes sent immediately after Touch ID aren't marked stale.
+        let emailBaseline: (rowID: Int64?, messageIDs: Set<String>)?
+        if !state.preTriggerEmailMessageIDs.isEmpty {
+            emailBaseline = (nil, Set(state.preTriggerEmailMessageIDs))
+        } else {
+            emailBaseline = await emailSource?.captureBaseline()
+        }
+        let msgBaseline: (rowID: Int64?, messageIDs: Set<String>)?
+        if let savedRow = state.preTriggerMessagesRowID {
+            msgBaseline = (savedRow, [])
+        } else {
+            msgBaseline = await messagesSource?.captureBaseline()
+        }
+        let deadline = Date().addingTimeInterval(TimeInterval(max(maxWaitSeconds, 15)))
+        let ledger = await vault.grantLedger()
+
+        while Date() < deadline {
+            if isSessionCancelled(sessionID) {
+                return await cancel(sessionID: sessionID)
+            }
+            let obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+            let decision = ChallengeClassifier.classify(
+                observation: obs,
+                capability: capability,
+                grantLedger: ledger,
+                expectedAccountCommitment: state.accountCommitment,
+                intent: state.intent
+            )
+            if decision.authState == .failed, let reason = decision.refusalReason {
+                await cleanupSurfaces([tab])
+                deletePendingState(sessionID: sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: state.receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: decision.grantClassification,
+                    challenges: state.challengesObserved,
+                    reason: reason,
+                    cleanedUp: [tab.identifier],
+                    startedAt: started
+                )
+            }
+            if decision.authState == .authenticated
+                || decision.challengeKind == .emailOTP
+                || decision.challengeKind == .smsIMessageOTP {
+                return await driveTrackedBrowserSession(
+                    sessionID: sessionID,
+                    receiptID: state.receiptID,
+                    req: req,
+                    capability: capability,
+                    tab: tab,
+                    expectedCommitment: state.accountCommitment,
+                    startedAt: started,
+                    preCapturedEmailBaseline: emailBaseline,
+                    preCapturedMsgBaseline: msgBaseline,
+                    challengesObserved: state.challengesObserved
+                )
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: .humanRequired,
+            challengeKind: state.challengeKind,
+            grantClassification: state.grantClassification,
+            appBundleID: state.appBundleID,
+            destination: state.destination,
+            accountMatch: "pending_human",
+            preparedHumanStep: state.preparedHumanStep,
+            receiptID: state.receiptID,
+            refusalReason: state.refusalReason
+        )
+    }
+
+    public func listCapabilities() -> [ProviderCapability] {
+        ProviderCapabilityRegistry.builtIn
+    }
+
+    // MARK: - Helpers
+
+    private func cleanupSurfaces(_ surfaces: [TrackedSurface]) async {
+        guard let driver = surfaceDriver else { return }
+        for surface in surfaces {
+            await driver.closeTrackedSurface(surface)
+        }
+    }
+
+    private func expectedAccountMatchLabel(expected: String?, detected: String?) -> String {
+        guard let expected else { return "verified_existing" }
+        guard let detected else { return "expected_bound" }
+        return expected == detected ? "matched" : "mismatch_refused"
+    }
+
+    private func finalizeAuthenticated(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        challengeKind: ChallengeKind,
+        grantClassification: GrantClassification,
+        challenges: [ChallengeKind],
+        otpChannel: OTPChannel? = nil,
+        messageCommitment: String? = nil,
+        codeCommitment: String? = nil,
+        singleSubmissionArmed: Bool = false,
+        readback: ReadbackProof,
+        cleanedUp: [String],
+        startedAt: Date,
+        knownSecrets: [String] = []
+    ) async -> ScopedAuthResult {
+        releaseLocks(forSession: sessionID)
+        let now = Date()
+        let destination = capability.allowedOrigins.first ?? req.destination
+        let minted = try? await vault.mintResumeToken(
+            sessionID: sessionID,
+            callerAgent: req.callerAgent,
+            destination: destination,
+            appBundleID: req.appBundleID,
+            now: now
+        )
+        let receipt = PorterReceipt(
+            receiptID: receiptID,
+            sessionID: sessionID,
+            callerAgent: req.callerAgent,
+            appBundleID: req.appBundleID,
+            destination: destination,
+            intent: req.intent,
+            grantClassification: grantClassification,
+            challengesObserved: challenges,
+            status: .authenticated,
+            otpChannel: otpChannel,
+            messageCommitment: messageCommitment,
+            codeCommitment: codeCommitment,
+            singleSubmissionArmed: singleSubmissionArmed,
+            readback: readback,
+            cleanedUpSurfaces: cleanedUp,
+            startedAt: PorterDateFormat.iso8601(startedAt),
+            finishedAt: PorterDateFormat.iso8601(now)
+        )
+        try? await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: .authenticated,
+            challengeKind: challengeKind,
+            grantClassification: grantClassification,
+            appBundleID: req.appBundleID,
+            destination: destination,
+            accountMatch: "verified",
+            resumeToken: minted?.token,
+            resumeExpiresAt: minted?.expiresAt,
+            readback: readback,
+            receiptID: receiptID
+        )
+    }
+
+    private func finalizeFailure(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        grantClassification: GrantClassification,
+        challenges: [ChallengeKind],
+        reason: RefusalReason,
+        otpChannel: OTPChannel? = nil,
+        messageCommitment: String? = nil,
+        codeCommitment: String? = nil,
+        singleSubmissionArmed: Bool = false,
+        readback: ReadbackProof? = nil,
+        cleanedUp: [String] = [],
+        startedAt: Date,
+        knownSecrets: [String] = []
+    ) async -> ScopedAuthResult {
+        releaseLocks(forSession: sessionID)
+        let now = Date()
+        let status: AuthSessionStatus = reason == .cancelled ? .cancelled : .failed
+        let destination = capability.allowedOrigins.first ?? req.destination
+        let receipt = PorterReceipt(
+            receiptID: receiptID,
+            sessionID: sessionID,
+            callerAgent: req.callerAgent,
+            appBundleID: req.appBundleID,
+            destination: destination,
+            intent: req.intent,
+            grantClassification: grantClassification,
+            challengesObserved: challenges,
+            status: status,
+            refusalReason: reason,
+            otpChannel: otpChannel,
+            messageCommitment: messageCommitment,
+            codeCommitment: codeCommitment,
+            singleSubmissionArmed: singleSubmissionArmed,
+            readback: readback,
+            cleanedUpSurfaces: cleanedUp,
+            startedAt: PorterDateFormat.iso8601(startedAt),
+            finishedAt: PorterDateFormat.iso8601(now)
+        )
+        try? await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+        return ScopedAuthResult(
+            sessionID: sessionID,
+            status: status,
+            challengeKind: challenges.last ?? .none,
+            grantClassification: grantClassification,
+            appBundleID: req.appBundleID,
+            destination: destination,
+            accountMatch: reason == .accountMismatch ? "mismatch_refused" : "unverified",
+            readback: readback,
+            receiptID: receiptID,
+            refusalReason: reason
+        )
+    }
+
+    // MARK: - Pending State Persistence (strictly redacted, 0700/0600)
+
+    private func pendingStateURL(sessionID: String) -> URL {
+        vault.baseDirectory
+            .appendingPathComponent("pending", isDirectory: true)
+            .appendingPathComponent("\(sessionID).json")
+    }
+
+    private func savePendingState(_ state: PendingChallengeState) {
+        let url = pendingStateURL(sessionID: state.sessionID)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        do {
+            let data = try JSONEncoder().encode(state)
+            // Hard redaction invariant: abort disk write if any secret is detected.
+            try PorterRedactor.assertRedacted(data)
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            return
+        }
+    }
+
+    private func enrichDetectedAccount(_ obs: SurfaceObservation) async -> SurfaceObservation {
+        guard let raw = obs.detectedAccountRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return obs
+        }
+        var copy = obs
+        let salt = await vault.salt
+        if copy.detectedAccountCommitment == nil {
+            copy.detectedAccountCommitment = PorterRedactor.commitment(namespace: "acct", salt: salt, secret: raw.lowercased())
+        }
+        if copy.detectedAccountMask == nil {
+            copy.detectedAccountMask = PorterRedactor.maskAccount(raw)
+        }
+        copy.detectedAccountRaw = nil
+        return copy
+    }
+
+    private func lockFileURL(for lockKey: String) -> URL {
+        let hash = PorterRedactor.commitment(namespace: "lock", salt: "porter-lock-v1", secret: lockKey)
+            .replacingOccurrences(of: "sha256:", with: "")
+        return vault.baseDirectory
+            .appendingPathComponent("locks", isDirectory: true)
+            .appendingPathComponent("\(hash.prefix(32)).lock")
+    }
+
+    private func acquireCrossProcessLock(lockKey: String, sessionID: String) -> Bool {
+        let url = lockFileURL(for: lockKey)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // Clear stale locks older than 10 minutes.
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let mod = attrs[.modificationDate] as? Date,
+           Date().timeIntervalSince(mod) > 600 {
+            try? FileManager.default.removeItem(at: url)
+        }
+        #if os(macOS)
+        let fd = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { return false }
+        let body = Data(sessionID.utf8)
+        _ = body.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        close(fd)
+        return true
+        #else
+        return true
+        #endif
+    }
+
+    private func releaseLocks(forSession sessionID: String) {
+        activeDestinationLocks = activeDestinationLocks.filter { $0.value != sessionID }
+        let dir = vault.baseDirectory.appendingPathComponent("locks", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        for f in files {
+            if let s = try? String(contentsOf: f, encoding: .utf8),
+               s.trimmingCharacters(in: .whitespacesAndNewlines) == sessionID {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+    }
+
+    private func cancelMarkerURL(sessionID: String) -> URL {
+        vault.baseDirectory
+            .appendingPathComponent("cancelled", isDirectory: true)
+            .appendingPathComponent("\(sessionID).cancel")
+    }
+
+    private func markCrossProcessCancelled(sessionID: String) {
+        guard sessionID.range(of: #"^[A-Za-z0-9_-]{4,64}$"#, options: .regularExpression) != nil else { return }
+        let url = cancelMarkerURL(sessionID: sessionID)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? Data("cancelled".utf8).write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    private func isSessionCancelled(_ sessionID: String) -> Bool {
+        if cancelledSessions.contains(sessionID) { return true }
+        return FileManager.default.fileExists(atPath: cancelMarkerURL(sessionID: sessionID).path)
+    }
+
+    private func loadPendingState(sessionID: String) -> PendingChallengeState? {
+        guard sessionID.range(of: #"^[A-Za-z0-9_-]{4,64}$"#, options: .regularExpression) != nil else { return nil }
+        guard let data = try? Data(contentsOf: pendingStateURL(sessionID: sessionID)) else { return nil }
+        return try? JSONDecoder().decode(PendingChallengeState.self, from: data)
+    }
+
+    private func deletePendingState(sessionID: String) {
+        try? FileManager.default.removeItem(at: pendingStateURL(sessionID: sessionID))
+    }
+}

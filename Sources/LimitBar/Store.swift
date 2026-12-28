@@ -68,7 +68,7 @@ final class Store: ObservableObject {
     /// Duet promo reader state: nil = fine; otherwise shown on the Duet row next to the last good promo.
     private var promoStatus: String?
     private var promoBusy = false, promoLast = Date.distantPast, promoNotBefore = Date.distantPast, promoFailures = 0
-    private var promoExpired = false
+    private(set) var promoExpired = false
 
     private func duetSnap() -> Snapshot {
         var st = promoStatus

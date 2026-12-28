@@ -143,13 +143,22 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
     /// Porter routes to the existing native sign-in UI only. Never change login state from the URL.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            guard PorterRoute.parse(url) == .reconnectMuse,
-                  ProviderSettings.enabled(.muse) else { continue }
-            // Do not disturb a healthy session; a stale/expired state needs a current provider read.
-            guard store.snaps[.muse]?.state == .expired ||
-                  store.snaps[.muse]?.state == .signedOut else { continue }
+            guard case .reconnect(let porterVendor) = PorterRoute.parse(url),
+                  let vendor = Vendor(rawValue: porterVendor.rawValue),
+                  vendor.kind == .web || vendor == .duet else { continue }
+            guard ProviderSettings.enabled(vendor) else { continue }
+            // Do not disturb a healthy or transiently failed session; reconnect only expired/signed-out states.
+            if vendor == .duet {
+                guard ProviderSettings.enabled(.claude),
+                      (store.promoExpired
+                       || store.snaps[.duet]?.state == .expired
+                       || store.snaps[.duet]?.state == .signedOut) else { continue }
+            } else {
+                let st = store.snaps[vendor]?.state
+                guard st == .expired || st == .signedOut else { continue }
+            }
             MainActor.assumeIsolated {
-                SignInWindow.show(.muse) { [weak self] in self?.store.refreshOne(.muse) }
+                SignInWindow.show(vendor, autoCloseOnVerify: true) { [weak self] in self?.store.refreshOne(vendor) }
             }
         }
     }

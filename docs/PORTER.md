@@ -1,7 +1,156 @@
-# Porter · first Roomies integration
-Porter is Council's authentication concierge. This first leaf is deliberately within the existing Roomies process. The Muse native app and Roomies use independent provider sessions. Roomies' existing normalized cache reports its own session; native Muse readiness is not proof of Roomies readiness.
+# Porter — Universal Authentication Broker V1
 
-- The registered URL `roomies-porter://reconnect/muse` opens Roomies' existing provider-owned WebKit sign-in window only when Muse is enabled and its last normalized state is expired/signed out. No URLs, credentials, codes, account IDs or agent identities may be supplied in the request; invalid routes do nothing.
-- The existing official provider login flow owns authentication. Reconnection is verified by a new successful provider fetch with measuredAt later than the old receipt, not by closing the sign-in window or setting a flag. No cookie import, bypass, background credential extraction, session copying, password reset or vault change.
-- Future Porter work must maintain a typed task/connection record, exact provider/account/origin, approved scope, challenge state, timestamps, verified outcome and resume target. Preserve only non-secret receipts. Use system Passwords/passkey/one-time-code autofill where supported; a future task-scoped verification helper can correlate a fresh genuine message with the known provider challenge and fill only the official UI, never store or export code or message bodies. Preserve owner handoff for required user-presence, recovery, or new permissions. Ring/Home Assistant is the next separately authorized acceptance case.
-- First acceptance: live Muse reconnect through the existing Roomies UI, verify actual new usage snapshot and no stale-value mislabeling, then close test-owned windows. No account or billing change.
+Porter is a reusable, challenge-driven authentication broker exposed over the **Model Context Protocol (MCP)** (`~/.local/bin/porter mcp`) for local AI agents and apps (including **Roomies** and **Council / Pigeon**). Instead of per-provider login scripts, Porter runs a single state-machine engine (`PorterEngine`) that inspects the active application, destination, account, and authentication state, classifies the live challenge, prefers OS-supported sign-in and Keychain mechanisms, binds routine verification codes strictly to the requesting session, preserves platform security boundaries, and verifies every sign-in via native readback.
+
+---
+
+## 1. Architecture & Security Invariants
+
+| Component | Path | Responsibility |
+| --- | --- | --- |
+| **Models & Receipts** | `Sources/PorterKit/PorterModels.swift` | Typed `ChallengeKind`, `GrantClassification`, `AuthSessionStatus`, `RefusalReason`, `ScopedAuthResult`, `ReadbackProof`, `PorterReceipt`, `SurfaceObservation`. |
+| **Challenge Classifier** | `Sources/PorterKit/ChallengeClassifier.swift` | Deterministic classifier over normalized AX/WebKit/browser observations: `existing_session`, `password_keychain`, `email_otp`, `sms_imessage_otp`, `oauth_device_authorization`, `oauth_consent_grant`, `passkey_user_presence`, `captcha_or_account_protection`, `other_interactive`. |
+| **OTP Broker** | `Sources/PorterKit/OTPBroker.swift` | Concurrency-safe `actor` enforcing strict recipient binding, sender domain/brand attribution, baseline `ROWID` / message-ID & timestamp freshness, TTL expiry, atomic single-claim CAS across competing requests, immediate cancellation checks, and single-submission arming backed by a SHA-256 commitment ledger (`consumed-codes.json`). |
+| **Keychain Vault & Tokens** | `Sources/PorterKit/PorterKeychain.swift` | `MacOSKeychainStore` (Apple-signed `/usr/bin/security -i` stdin hex pipe — zero secrets in `argv`, env, or disk; stable ACL across rebuilds), `GrantLedger`, and HMAC-SHA256 scoped `resume_token` (`prt_res_<id>.<sig>`) bound to `(caller_agent, destination, session_id, expires_at)`. |
+| **Hard Redaction Gate** | `Sources/PorterKit/PorterRedactor.swift` | `assertRedacted` + `redact` blocks emails, phone numbers, bearer/API tokens (`sk-`, `gh[pousr]_`, `pp_`, `eyJ...`), raw OTP codes, `device_code`, `user_code`, and home paths from entering MCP responses, receipts, logs, Warehouse, or Council. |
+| **Minimal Capabilities** | `Sources/PorterKit/PorterCapabilities.swift` | Declarative origin allowlists, protocol endpoints, OTP sender domains/brands, and readback checks — no per-provider login scripts. Unknown HTTPS origins fall back to generic challenge-driven handling. |
+| **Engine & Adapters** | `Sources/PorterKit/PorterEngine.swift`, `Sources/PorterKit/Adapters/` | Orchestrates Roomies URL reconnection (`RoomiesLiveAdapter`), RFC 8628 device authorization (`LiveDeviceAuthClient`), read-only Email (`EmailOTPLiveSource`) and Messages (`MessagesOTPLiveSource` via `local.porter.broker`), `cua-driver` native accessibility & tracked disposable browser tabs/incognito windows (`CuaAccessibilityAdapter`), and isolated WebKit surfaces (`PorterWebAuthWindow`). |
+| **Local Messages Helper** | `scripts/porter-messages-helper.py` | Owner-only `launchd` LaunchAgent (`local.porter.broker`) listening on `0600` `~/Library/Application Support/Porter/porter.sock` with `LOCAL_PEERCRED` peer-UID verification; opens `~/Library/Messages/chat.db` in strict read-only URI mode (`?mode=ro`) and never logs or persists message bodies, handles, or codes. |
+| **MCP Server & CLI** | `Sources/PorterKit/PorterMCPServer.swift`, `Sources/PorterCLI/main.swift` | JSON-RPC 2.0 stdio MCP server (`porter mcp`) and owner-only CLI commands (`enroll-account`, `owner-approve`, `resume`, `daemon-start`). |
+
+### Non-Negotiable Safety Boundaries
+1. **Zero credential or code exposure:** Agents receive only `ScopedAuthResult` and an expiring HMAC-signed `resume_token` (`prt_res_...`), never passwords, session cookies, bearer tokens, `device_code`, `user_code`, raw OTPs, emails, or phone numbers.
+2. **Session recovery vs. new access grants:** `ChallengeClassifier` checks `GrantLedger` on every OAuth/consent screen. Unrecorded grants return `status: "human_required"` with `grantClassification: "new_access_grant"` and `refusalReason: "new_access_grant_requires_human"`. Enlarged scopes return `grantClassification: "scope_enlargement"` and `refusalReason: "scope_enlargement_refused"`.
+3. **Human-only boundaries preserved:** Passkeys / Touch ID (`passkey_user_presence`), CAPTCHA / anti-bot / account-lock gates (`captcha_or_account_protection`), and un-autofilled passwords pause cleanly at `status: "human_required"` with `preparedHumanStep` and preserve the exact prepared surface for automatic resume.
+4. **Forbidden mutations refused:** Password reset screens (`password_reset_forbidden`), account switches (`account_mismatch`), and untrusted origins (`untrusted_origin`) fail closed.
+
+---
+
+## 2. Reusable MCP Contract (`porter mcp`)
+
+Launch the stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, server `porter-auth-broker` v`1.0.0`):
+
+```json
+{
+  "mcpServers": {
+    "porter": {
+      "command": "~/.local/bin/porter",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Exposed MCP Tools (Agent-Safe Only)
+
+| Tool | Required Args | Optional Args | Returns |
+| --- | --- | --- | --- |
+| `porter_inspect` | `destination` | `app_bundle_id`, `account_alias` | `ActiveSurfaceContext` (redacted active app/window, origin, `authState`, `challengeKind`, `grantClassification`, `requestedScopes`). |
+| `porter_authenticate` | `destination` | `app_bundle_id`, `account_alias`, `caller_agent`, `intent` (`recover_session` \| `authenticate`), `idempotency_key`, `wait_for_human_seconds`, `otp_timeout_seconds` | `ScopedAuthResult` (`sessionID`, `status`, `challengeKind`, `grantClassification`, `accountMatch`, `resumeToken`, `resumeExpiresAt`, `preparedHumanStep`, `readback`, `receiptID`, `refusalReason`). |
+| `porter_status` | `session_id` | — | Current redacted `ScopedAuthResult` for a pending or completed session. |
+| `porter_verify_resume` | `resume_token` | `caller_agent`, `destination` | `ResumeVerificationResult` (`valid`, `sessionID`, `destination`, `callerAgent`, live `readback`, `reason`). Fails closed on expired, tampered, wrong-caller, or wrong-destination tokens. |
+| `porter_cancel` | `session_id` | — | Aborts pending OTP claims, deletes ephemeral Keychain entries, closes tracked surfaces, writes cancelled receipt. |
+| `porter_list_capabilities` | — | — | Minimal declarative `ProviderCapability` table. |
+
+### Owner-Only CLI Commands (Deliberately Excluded from MCP)
+Calling any owner-only operation over MCP returns JSON-RPC `-32601 Unknown or unauthorized MCP tool`:
+- `porter enroll-account --alias <alias> --kind <email|phone|handle>` — reads identifier from `stdin` into macOS Keychain (`local.porter.account`), persists only SHA-256 commitment + mask in `accounts.json` (`0600`).
+- `porter owner-approve --session <session_id> [--max-scopes read:user,user:email]` — verifies requested scopes are within `maxAllowedScopes`, records the grant, approves the prepared consent step, and auto-resumes polling/readback.
+- `porter resume --session <session_id> [--wait <sec>]` — watches a paused `human_required` surface (e.g. Touch ID / Password Autofill) and automatically completes subsequent OTP retrieval, single-submission, native readback, and cleanup.
+- `porter daemon-start | daemon-stop | daemon-status | daemon-brands` — manages the `local.porter.broker` read-only Messages LaunchAgent.
+
+---
+
+## 3. Minimal Declarative Capability Registry
+
+`ProviderCapabilityRegistry` declares only origin boundaries, protocol URLs, OTP sender attribution hints, and readback checks — never hardcoded login scripts:
+
+| Capability ID | Allowed Origins | Preferred Mechanism | OTP Attribution | Readback |
+| --- | --- | --- | --- | --- |
+| `roomies.<vendor>` (`muse`, `devin`, `cursor`, `openrouter`, `grokbot`, `geminiapp`, `duet`) | First-party vendor origin(s) | `roomiesReconnect(<vendor>)` via `roomies-porter://reconnect/<vendor>` | Vendor domain & brand | `roomies_state_web` (`state == "ok"`, fresh `measuredAt`) |
+| `publicpaper` | `https://publicpaper.org`, `https://github.com` | `deviceAuthorization` (`POST /api/auth/device` -> `https://github.com/login/device` -> `POST /api/auth/device/token`) | `github.com` | `GET https://publicpaper.org/api/me/tokens` HTTP 200 via Keychain `local.porter.vault.publicpaper.org` |
+| `vercel` | `https://vercel.com` | `webSurface` (clean disposable browser window) | `vercel.com` / `vercel` | Authenticated dashboard surface markers & non-`/login` readback |
+| `ring` | `https://ring.com`, `https://account.ring.com`, `https://oauth.ring.com` | `webSurface` (prefers OS/browser Password Autofill) | `ring.com`, `amazon.com` / `ring` | Authenticated Control Center / Devices surface markers |
+| `github` | `https://github.com` | `webSurface` | `github.com` / `github` | Authenticated GitHub dashboard markers |
+| `generic.<host>` / `generic.native` | Target HTTPS origin (or local HTTP) / native app | Challenge-driven browser or `cua-driver` native AX fallback | Derived host/brand | Surface markers |
+
+---
+
+## 4. Integration Paths
+
+### 4A. Roomies Integration (Live in This Repository)
+Roomies keeps strict process and cookie isolation: every web provider owns its own `WKWebsiteDataStore`, and Porter never extracts cookies or calls private APIs.
+
+- **URL Route Contract (`Sources/LimitBarKit/PorterRoute.swift`):** `roomies-porter://reconnect/<vendor>` supports all 7 web vendors (`muse`, `devin`, `cursor`, `openrouter`, `grokbot`, `geminiapp`, `duet`) and preserves `.reconnectMuse` as a compatibility alias. Strict parser rejects CLI vendors, query strings, fragments, userinfo, ports, and percent-encoded paths.
+- **Native Reconnection & Auto-Close (`Sources/LimitBar/AppDelegate.swift`, `Sources/LimitBar/Web.swift`):** Valid Porter routes open the provider's existing first-party `SignInWindow` only when the provider is enabled and currently expired/signed out. `SignInWindow(autoCloseOnVerify: true)` runs a debounced post-navigation probe and automatically closes the window once a fresh `ok` snapshot is written to `state-web.json` (and reflected in `companion/outbox.v1.json`) without restarting Roomies.
+- **Verification (`RoomiesLiveAdapter`):** Porter triggers `open -g roomies-porter://reconnect/<vendor>` and proves success strictly by reading back `state == "ok"` with `measuredAt > previousMeasuredAt`. Native app readiness (e.g., native Muse app) is never treated as proof of Roomies readiness.
+
+### 4B. Pigeon / Council Integration (`relay/pigeon_driver.py` & `relay/pigeon.py`)
+Pigeon already enforces single-submission `armed()` ledgers, `fcntl.flock` turn locks, and read-only message database polling. Integrating Porter requires zero credential handling inside Council or Warehouse:
+
+1. **Preflight before browser/app relay work:** Pigeon spawns `~/.local/bin/porter mcp` (or connects to a long-lived stdio MCP session) and calls:
+   ```json
+   {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"porter_inspect","arguments":{"destination":"<origin>","app_bundle_id":"<bundle_id>","account_alias":"primary-email"}}}
+   ```
+2. **Automatic session recovery / routine verification:** If `authState != "authenticated"`, Pigeon calls:
+   ```json
+   {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"porter_authenticate","arguments":{"caller_agent":"pigeon","destination":"<origin>","app_bundle_id":"<bundle_id>","account_alias":"primary-email","intent":"recover_session","idempotency_key":"<turn_id>"}}}
+   ```
+3. **Scoped handoff & readback verification:**
+   - On `status == "authenticated"`: Pigeon stores only `(sessionID, resumeToken, receiptID)` in turn state and verifies readiness with `porter_verify_resume` before dispatching the task. No credentials or OTP codes ever cross into Council logs, transcripts, or Warehouse.
+   - On `status == "human_required"`: Pigeon surfaces ONLY `preparedHumanStep` (already redacted by `PorterRedactor`) through Council's single-nudge arbitration and polls `porter_status` (or invokes `porter resume --session <sessionID>`) until Porter automatically completes after owner approval.
+   - On turn abort/timeout: Pigeon calls `porter_cancel(session_id)` to immediately revoke in-flight OTP claims and close tracked surfaces.
+
+---
+
+## 5. Verification Receipts (Sanitized)
+
+All receipts below are stored privately outside Git with `0600` permissions and passed `PorterRedactor.assertRedacted` with zero leaked secrets.
+
+### Flow 1 — Existing Muse Session Recovery (Roomies) — PASSED
+- **Live window reconnect & auto-close (`prt_rcpt_99379a64b20609ca`, session `prt_ses_506e255c70845291`):**
+  - Triggered from `expired` (`previousMeasuredAt: 2026-12-25T04:23:21Z`) via `porter mcp` -> `roomies-porter://reconnect/muse`.
+  - Native readback: `surface: "roomies_state_web"`, `state: "ok"`, `measuredAt: "2026-12-28T19:54:10Z"`, `outbox_present: "true"`.
+  - Cleanup: `Sign in to muse.ai` auto-closed (`signin_windows_after_autoclose: []`).
+  - Resume verification: `porter_verify_resume` returned `valid: true`.
+- **Healthy session reuse (`prt_rcpt_0d4d5b02d012f289`, session `prt_ses_3c66f903e75fc03f`):**
+  - Confirmed `intent: "recover_session"` reuses a healthy Roomies session immediately (`reused_existing: "true"`) and distinguishes native Muse (`com.meta.endo`) from Roomies (`io.github.dancik.limitbar`).
+
+### Flow 2 — Email OTP (Vercel + Connected Gmail) — PASSED
+- **MCP end-to-end authentication (`prt_rcpt_9372734238f3f96a`, session `prt_ses_704cb93dc986069d`):**
+  - `callerAgent: "pigeon"`, `destination: "https://vercel.com"`, `challengesObserved: ["password_keychain", "email_otp"]`, `otpChannel: "email"`.
+  - `OTPBroker` bound fresh Gmail security code (`messageCommitment: sha256:2054867b...`, `codeCommitment: sha256:1027a8e0...`), armed single submission (`singleSubmissionArmed: true`), and submitted once.
+  - Native readback: `surface: "browser_native_readback"`, `verified: true` (authenticated Vercel workspace off `/login`).
+  - Scoped resume token check: `porter_verify_resume` returned `valid: true` for `pigeon` and `valid: false` (`invalid_expired_or_wrong_scope`) for `other-agent`.
+  - Cleanup: disposable incognito Chrome window closed (`cleanedUpSurfaces: ["chrome-incognito:440255531:440255532"]`, `0` remaining).
+
+### Flow 4 — GitHub Device Authorization (Public Paper) — PASSED
+- **Proof 1 — MCP New-Access-Grant Boundary (`prt_rcpt_a699e3d6bf6f2878`, session `prt_ses_8faf0ab4901d98cc`):**
+  - Initiated `POST https://publicpaper.org/api/auth/device`, opened tracked Chrome tab to `https://github.com/login/device`, filled 8-box `user_code`, reached `Authorize PublicPaper Auth` (`requestedScopes: ["read:user"]`), and **halted cleanly** with `status: "human_required"`, `challengeKind: "oauth_consent_grant"`, `grantClassification: "new_access_grant"`, `refusalReason: "new_access_grant_requires_human"`.
+- **Proof 2 — Owner Approval, Automatic Resume, Keychain Vaulting & HTTP 200 Readback (`prt_rcpt_a699e3d6bf6f2878`):**
+  - Owner-only CLI `porter owner-approve --session prt_ses_8faf0ab4901d98cc --max-scopes "read:user,user:email"` approved consent, polled `/api/auth/device/token`, stored the bearer token solely in macOS Keychain (`local.porter.vault.publicpaper.org`), deleted ephemeral `device_code`, verified live `GET https://publicpaper.org/api/me/tokens` (`HTTP 200`, `active_token_id: "4218a44b-2429-41df-8bd0-186d5076384e"`, `key_count: "1"`), and closed the disposable Chrome tab automatically.
+- **Proof 3 — Scoped Resume & Existing Session Recovery (`prt_rcpt_baad90d74d654ecf`, session `prt_ses_abe9f153f24ec1e5`):**
+  - `porter_verify_resume` confirmed live `HTTP 200` readback (`valid: true`).
+  - Follow-up `porter_authenticate(..., intent: "recover_session")` returned immediate `status: "authenticated"`, `challengeKind: "existing_session"`, `grantClassification: "existing_session_recovery"` from Keychain without opening a browser tab.
+
+### Flow 3 — iMessage / SMS OTP (`Messages` via `local.porter.broker` + Ring) — LIVE BOUNDARY VERIFIED / SMS RESUME PREPARED
+- **Read-only Messages daemon (`local.porter.broker`):** Verified live `chat.db?mode=ro` read access over `0600` UID-checked socket (`max_rowid: 311938`, `ok: true`; `porter daemon-brands` confirmed real `ring` SMS OTP attribution).
+- **Live Ring login boundary (`prt_rcpt_acf1ce4f0cec62af`, session `prt_ses_2650e0ffe486423a`):**
+  - Porter opened one tracked disposable Chrome tab to `https://ring.com/users/sign_in`, submitted the enrolled email on Step 1, advanced to Ring's `Enter Password` step with macOS iCloud Passwords AutoFill ready for `oauth.ring.com`, and **preserved the platform user-presence boundary** (`status: "human_required"`, `challengeKind: "passkey_user_presence"`, `refusalReason: "passkey_requires_human"`), keeping the single prepared tab ready for `porter resume --session prt_ses_2650e0ffe486423a` to retrieve the live Ring SMS OTP from `Messages`, submit it once, and verify signed-in readback.
+
+### Focused Adversarial & Contract Test Suites (`swift test --filter PorterKitTests`: 20/20 Passed)
+1. **Wrong Recipient (`WrongRecipientTests`):** Rejects mismatched email recipient, phished sender domain, mismatched SMS destination phone number, and unrelated SMS brand (`wrong_recipient`).
+2. **Stale Code (`StaleCodeTests`):** Rejects pre-baseline `ROWID`, pre-baseline message ID, pre-challenge timestamp, and expired TTL before accepting a fresh code (`stale_code`).
+3. **Competing Requests (`CompetingRequestsTests`):** Blocks second concurrent auth for the same `(destination, account)` (`competing_request`), blocks overlapping same-channel sender challenges (`ambiguous_challenge`), and enforces atomic single-claim CAS across sessions.
+4. **Cancellation (`CancellationTests`):** Immediately blocks late OTP claims and submissions after `cancel()`, closes tracked surfaces, and records a cancelled receipt (`cancelled`).
+5. **Duplicate Submission (`DuplicateSubmissionTests`):** Enforces idempotency keys and blocks double-submit or mirrored SMS/email code replay via the SHA-256 consumed-code ledger (`duplicate_submission`).
+6. **Boundaries & MCP Redaction (`ClassifierAndBoundaryTests`, `MCPContractAndRedactionTests`, `EndToEndOTPFlowTests`):** Verifies `new_access_grant` vs `existing_session_recovery` vs `scope_enlargement`, CAPTCHA/passkey/account-mismatch/password-reset refusals, rejection of `owner_approve` over MCP, recipient phone/email normalization, multi-step GitHub pre-confirmation handling, and strict zero-secret redaction.
+
+---
+
+## 6. Remaining Gaps & Honest Limits
+
+1. **Human-only steps stay human-only by design:** Cold password logins where OS/iCloud Passwords AutoFill requires Touch ID unlock (as observed live on Ring Step 2), hardware WebAuthn passkeys, CAPTCHAs/anti-bot gates, and first-time OAuth access grants intentionally pause at `human_required` and resume automatically after owner action.
+2. **Messages helper packaging:** `local.porter.broker` currently runs `scripts/porter-messages-helper.py` under the owner's FDA-authorized Homebrew Python 3.14 LaunchAgent. Packaging a Developer-ID-signed native Swift helper binary (once Apple Developer provisioning is in place) will remove the Python dependency.
+3. **Apple Mail fallback:** `EmailOTPLiveSource` prefers Apple Mail when configured and running, and currently executes live retrieval via the authorized `gmail` CLI on hosts where Apple Mail has no configured accounts. Full AppleScript body/date parsing for configured Apple Mail mailboxes remains a future enhancement.
+4. **Cross-app `WKWebView` CLI rendering:** Standalone CLI `WKWebView` windows without an active AppKit runloop do not satisfy modern client-side anti-bot/React hydration (e.g. Vercel `botid`); Porter handles these cleanly via tracked disposable incognito Chrome windows that close automatically after readback.

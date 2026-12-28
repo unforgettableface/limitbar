@@ -1,0 +1,341 @@
+import CryptoKit
+import Foundation
+#if os(macOS)
+import Security
+#endif
+
+public protocol KeychainStoreProtocol: Sendable {
+    func setSecret(_ value: String, service: String, account: String) throws
+    func getSecret(service: String, account: String) -> String?
+    func deleteSecret(service: String, account: String)
+}
+
+public enum PorterKeychainError: Error, Sendable {
+    case osStatus(Int32)
+    case encodingFailed
+}
+
+#if os(macOS)
+/// Secure macOS Keychain storage via Apple-signed `/usr/bin/security` in stdin batch mode (`-i`).
+/// Secrets travel ONLY over a private pipe on stdin (never in process argv, env, plaintext files, or logs),
+/// and Keychain ACLs remain bound to Apple-signed `/usr/bin/security` across ad-hoc rebuilds without modal prompts.
+public final class MacOSKeychainStore: KeychainStoreProtocol, @unchecked Sendable {
+    public init() {}
+
+    private static let encodedPrefix = "porter-b64:"
+
+    private func isValidKeychainLabel(_ s: String) -> Bool {
+        !s.isEmpty && !s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F })
+    }
+
+    public func setSecret(_ value: String, service: String, account: String) throws {
+        guard isValidKeychainLabel(service), isValidKeychainLabel(account) else {
+            throw PorterKeychainError.encodingFailed
+        }
+        let encoded = Self.encodedPrefix + Data(value.utf8).base64EncodedString()
+        let hexVal = Data(encoded.utf8).map { String(format: "%02x", $0) }.joined()
+        let cmd = "add-generic-password -U -s \(quote(service)) -a \(quote(account)) -X \(hexVal)\n"
+        let out = ShellHelper.run("/usr/bin/security", args: ["-i"], stdin: cmd, timeout: 8)
+        guard out.status == 0 else {
+            throw PorterKeychainError.osStatus(out.status)
+        }
+    }
+
+    public func getSecret(service: String, account: String) -> String? {
+        guard isValidKeychainLabel(service), isValidKeychainLabel(account) else { return nil }
+        let out = ShellHelper.run(
+            "/usr/bin/security",
+            args: ["find-generic-password", "-s", service, "-a", account, "-w"],
+            timeout: 8
+        )
+        guard out.status == 0 else { return nil }
+        let raw = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        return Self.decodeStoredSecret(raw)
+    }
+
+    public static func encodeStoredSecret(_ value: String) -> String {
+        encodedPrefix + Data(value.utf8).base64EncodedString()
+    }
+
+    public static func decodeStoredSecret(_ raw: String) -> String {
+        if raw.hasPrefix(encodedPrefix) {
+            let b64 = String(raw.dropFirst(encodedPrefix.count))
+            if let data = Data(base64Encoded: b64), let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+        }
+        return raw
+    }
+
+    public func deleteSecret(service: String, account: String) {
+        guard isValidKeychainLabel(service), isValidKeychainLabel(account) else { return }
+        _ = ShellHelper.run(
+            "/usr/bin/security",
+            args: ["delete-generic-password", "-s", service, "-a", account],
+            timeout: 8
+        )
+    }
+
+    private func quote(_ s: String) -> String {
+        let escaped = s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
+    }
+}
+#endif
+
+public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+
+    public init() {}
+
+    public func setSecret(_ value: String, service: String, account: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        storage["\(service)|\(account)"] = value
+    }
+
+    public func getSecret(service: String, account: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return storage["\(service)|\(account)"]
+    }
+
+    public func deleteSecret(service: String, account: String) {
+        lock.lock(); defer { lock.unlock() }
+        storage.removeValue(forKey: "\(service)|\(account)")
+    }
+}
+
+public struct EnrolledAccountMetadata: Codable, Sendable, Equatable {
+    public var alias: String
+    public var kind: String // email | phone | handle
+    public var commitment: String
+    public var mask: String
+    public var enrolledAt: String
+}
+
+public struct ResumeTokenPayload: Codable, Sendable, Equatable {
+    public var tokenID: String
+    public var sessionID: String
+    public var callerAgent: String
+    public var destination: String
+    public var appBundleID: String?
+    public var issuedAt: String
+    public var expiresAt: String
+}
+
+/// Manages HMAC-signed scoped resume tokens (`prt_res_<id>.<sig>`) and Keychain-backed
+/// secrets/grants/receipts. Agents never receive reusable credentials.
+public actor PorterVault {
+    public let baseDirectory: URL
+    public let keychain: KeychainStoreProtocol
+    private var hmacSalt: String
+
+    public init(baseDirectory: URL, keychain: KeychainStoreProtocol) {
+        self.baseDirectory = baseDirectory
+        self.keychain = keychain
+        if let existing = keychain.getSecret(service: "local.porter.internal", account: "hmac-salt"), !existing.isEmpty {
+            self.hmacSalt = existing
+        } else {
+            let fresh = Self.randomHex(bytes: 32)
+            try? keychain.setSecret(fresh, service: "local.porter.internal", account: "hmac-salt")
+            self.hmacSalt = fresh
+        }
+    }
+
+    public var salt: String { hmacSalt }
+
+    public static func defaultBaseDirectory() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Porter", isDirectory: true)
+    }
+
+    public func ensurePrivateDir(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+
+    // MARK: - Enrolled Account Aliases (secret in Keychain, commitment on disk)
+
+    public func enrollAccount(alias: String, kind: String, rawIdentifier: String) throws -> EnrolledAccountMetadata {
+        let cleanAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRaw = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        try keychain.setSecret(cleanRaw, service: "local.porter.account", account: cleanAlias)
+        let meta = EnrolledAccountMetadata(
+            alias: cleanAlias,
+            kind: kind,
+            commitment: PorterRedactor.commitment(namespace: "acct", salt: hmacSalt, secret: cleanRaw.lowercased()),
+            mask: PorterRedactor.maskAccount(cleanRaw),
+            enrolledAt: PorterDateFormat.iso8601(Date())
+        )
+        var all = loadEnrolledAccounts()
+        all.removeAll { $0.alias == cleanAlias }
+        all.append(meta)
+        try writePrivateJSON(all, to: baseDirectory.appendingPathComponent("accounts.json"))
+        return meta
+    }
+
+    public func loadEnrolledAccounts() -> [EnrolledAccountMetadata] {
+        readJSON([EnrolledAccountMetadata].self, from: baseDirectory.appendingPathComponent("accounts.json")) ?? []
+    }
+
+    public func resolveAccountSecret(alias: String) -> String? {
+        keychain.getSecret(service: "local.porter.account", account: alias)
+    }
+
+    public func resolveAccountCommitment(alias: String) -> String? {
+        if let meta = loadEnrolledAccounts().first(where: { $0.alias == alias }) {
+            return meta.commitment
+        }
+        if let raw = resolveAccountSecret(alias: alias) {
+            return PorterRedactor.commitment(namespace: "acct", salt: hmacSalt, secret: raw.lowercased())
+        }
+        return nil
+    }
+
+    // MARK: - Keychain Service Credentials (e.g. Public Paper bearer token)
+
+    public func storeServiceCredential(_ secret: String, service: String, account: String = "default") throws {
+        try keychain.setSecret(secret, service: service, account: account)
+    }
+
+    public func loadServiceCredential(service: String, account: String = "default") -> String? {
+        keychain.getSecret(service: service, account: account)
+    }
+
+    // MARK: - Grant Ledger
+
+    public func grantLedger() -> GrantLedgerSnapshot {
+        let records = readJSON([ApprovedGrantRecord].self, from: baseDirectory.appendingPathComponent("grants.json")) ?? []
+        return GrantLedgerSnapshot(records: records)
+    }
+
+    public func recordApprovedGrant(_ record: ApprovedGrantRecord) throws {
+        var records = grantLedger().records
+        records.removeAll {
+            $0.destination.lowercased() == record.destination.lowercased()
+                && $0.providerOrigin.lowercased() == record.providerOrigin.lowercased()
+                && $0.accountCommitment == record.accountCommitment
+        }
+        records.append(record)
+        try writePrivateJSON(records, to: baseDirectory.appendingPathComponent("grants.json"))
+    }
+
+    // MARK: - Scoped Resume Tokens
+
+    public func mintResumeToken(
+        sessionID: String,
+        callerAgent: String,
+        destination: String,
+        appBundleID: String? = nil,
+        ttl: TimeInterval = 3600,
+        now: Date = Date()
+    ) throws -> (token: String, expiresAt: String) {
+        let tokenID = "prt_res_\(Self.randomHex(bytes: 12))"
+        let expiresAt = PorterDateFormat.iso8601(now.addingTimeInterval(ttl))
+        let payload = ResumeTokenPayload(
+            tokenID: tokenID,
+            sessionID: sessionID,
+            callerAgent: callerAgent,
+            destination: destination,
+            appBundleID: appBundleID,
+            issuedAt: PorterDateFormat.iso8601(now),
+            expiresAt: expiresAt
+        )
+        let sig = signResumePayload(payload)
+        var store = loadResumeTokens()
+        store[tokenID] = payload
+        // Prune expired tokens
+        let pruned = store.filter { (_, p) in
+            guard let exp = PorterDateFormat.parseISO8601(p.expiresAt) else { return false }
+            return exp > now
+        }
+        try writePrivateJSON(pruned, to: baseDirectory.appendingPathComponent("resume-tokens.json"))
+        return ("\(tokenID).\(sig)", expiresAt)
+    }
+
+    public func validateResumeToken(
+        _ token: String,
+        callerAgent: String,
+        destination: String?,
+        now: Date = Date()
+    ) -> ResumeTokenPayload? {
+        let parts = token.split(separator: ".", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        let tokenID = parts[0], sig = parts[1]
+        let store = loadResumeTokens()
+        guard let payload = store[tokenID] else { return nil }
+        guard signResumePayload(payload) == sig else { return nil }
+        guard payload.callerAgent == callerAgent else { return nil }
+        if let dest = destination, !dest.isEmpty {
+            let normGiven = ProviderCapability.normalizeOrigin(dest)
+            let normSaved = ProviderCapability.normalizeOrigin(payload.destination)
+            let match = (normGiven.isEmpty ? dest.lowercased() : normGiven) == (normSaved.isEmpty ? payload.destination.lowercased() : normSaved)
+            guard match else { return nil }
+        }
+        guard let exp = PorterDateFormat.parseISO8601(payload.expiresAt), exp > now else { return nil }
+        return payload
+    }
+
+    private func loadResumeTokens() -> [String: ResumeTokenPayload] {
+        readJSON([String: ResumeTokenPayload].self, from: baseDirectory.appendingPathComponent("resume-tokens.json")) ?? [:]
+    }
+
+    private func signResumePayload(_ payload: ResumeTokenPayload) -> String {
+        let canonical = "\(payload.tokenID)|\(payload.sessionID)|\(payload.callerAgent)|\(payload.destination)|\(payload.expiresAt)"
+        let key = SymmetricKey(data: Data(hmacSalt.utf8))
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(canonical.utf8), using: key)
+        return mac.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Redacted Receipts
+
+    public func saveReceipt(_ receipt: PorterReceipt, knownSecrets: [String] = []) throws {
+        let dir = baseDirectory.appendingPathComponent("receipts", isDirectory: true)
+        try ensurePrivateDir(dir)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try enc.encode(receipt)
+        try PorterRedactor.assertRedacted(data, knownSecrets: knownSecrets)
+        let path = dir.appendingPathComponent("\(receipt.receiptID).json")
+        try data.write(to: path, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+    }
+
+    public func loadReceipt(id: String) -> PorterReceipt? {
+        guard id.range(of: #"^[A-Za-z0-9_-]{4,64}$"#, options: .regularExpression) != nil else { return nil }
+        let path = baseDirectory.appendingPathComponent("receipts/\(id).json")
+        return readJSON(PorterReceipt.self, from: path)
+    }
+
+    public func listReceipts() -> [PorterReceipt] {
+        let dir = baseDirectory.appendingPathComponent("receipts", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return files
+            .filter { $0.pathExtension == "json" }
+            .compactMap { readJSON(PorterReceipt.self, from: $0) }
+            .sorted { $0.finishedAt > $1.finishedAt }
+    }
+
+    private func readJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func writePrivateJSON<T: Encodable>(_ value: T, to url: URL) throws {
+        try ensurePrivateDir(url.deletingLastPathComponent())
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try enc.encode(value)
+        try PorterRedactor.assertRedacted(data)
+        try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    public static func randomHex(bytes: Int) -> String {
+        var buf = [UInt8](repeating: 0, count: bytes)
+        for i in 0..<bytes { buf[i] = UInt8.random(in: 0...255) }
+        return buf.map { String(format: "%02x", $0) }.joined()
+    }
+}
