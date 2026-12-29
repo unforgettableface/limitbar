@@ -1,0 +1,43 @@
+import Foundation
+
+/// Identifies a configured login slot. A nil UUID is the provider's original slot.
+public struct ProviderAccountID: Codable, Hashable, Sendable, Comparable {
+    public let provider: ProviderID
+    public let slot: UUID?
+
+    public init(provider: ProviderID, slot: UUID? = nil) {
+        self.provider = provider
+        self.slot = slot
+    }
+
+    /// Keeps the original key readable by existing preferences, caches and reconnect callers.
+    public var storageKey: String {
+        slot.map { "\(provider.rawValue)/\($0.uuidString.lowercased())" } ?? provider.rawValue
+    }
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.storageKey < rhs.storageKey }
+}
+
+public struct ProviderAccount: Codable, Hashable, Sendable, Identifiable {
+    public let id: ProviderAccountID
+    /// User-defined non-sensitive nickname, kept on the collector.
+    public var nickname: String
+    public var sharedPool: UUID?
+
+    public init(id: ProviderAccountID, nickname: String, sharedPool: UUID? = nil) {
+        self.id = id
+        self.nickname = nickname
+        self.sharedPool = sharedPool
+    }
+}
+
+/// Explicit pool membership is separate from login/session identity. Plan names and quota similarity
+/// cannot establish that two accounts draw from the same allowance.
+public enum ProviderBillingPool: Hashable, Sendable {
+    case account(ProviderAccountID)
+    case shared(provider: ProviderID, id: UUID)
+
+    public init(account: ProviderAccountID, shared: UUID?) {
+        self = shared.map { .shared(provider: account.provider, id: $0) } ?? .account(account)
+    }
+}
