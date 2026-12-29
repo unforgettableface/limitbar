@@ -113,7 +113,7 @@ public struct ProviderCatalogEntry: Identifiable, Hashable, Sendable {
         .init(id: .openRouter, name: "OpenRouter", product: "OpenRouter multi-model", kind: .web, setupHint: "Enable on Mac · sign in to openrouter.ai under Providers"),
         .init(id: .muse, name: "Muse", product: "muse.ai", kind: .web, setupHint: "Enable on Mac · sign in to muse.ai under Providers"),
         .init(id: .devin, name: "Devin", product: "Devin", kind: .web, setupHint: "Enable on Mac · sign in to app.devin.ai under Providers"),
-        .init(id: .geminiApp, name: "Gemini", product: "Gemini app subscription", kind: .web, setupHint: "Enable on Mac · sign in to gemini.google.com under Providers"),
+        .init(id: .geminiApp, name: "Gemini App", product: "Gemini app subscription", kind: .web, setupHint: "Enable on Mac · sign in to gemini.google.com under Providers"),
     ]
 
     public static func entry(for id: ProviderID) -> ProviderCatalogEntry? {

@@ -45,6 +45,12 @@ let package = Package(
             dependencies: ["PorterKit"],
             path: "Sources/PorterCLI"
         ),
+        .testTarget(
+            name: "LimitBarCollectorTests",
+            dependencies: ["LimitBar", "LimitBarKit"],
+            path: "tests/LimitBarCollectorTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .testTarget(name: "LimitBarCloudTests", dependencies: ["LimitBarCloud"], path: "tests/LimitBarCloudTests"),
         .testTarget(
             name: "LimitBarKitTests",

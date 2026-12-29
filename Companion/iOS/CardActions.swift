@@ -48,6 +48,12 @@ struct NotifySheet: View {
                         Text("\(reading.quota.name) currently has no timed quota reset window to track or notify on.")
                             .foregroundStyle(.secondary)
                     }
+                    Section("Low Quota") {
+                        Toggle("Alert at 90% used", isOn: Binding(
+                            get: { tracking.quotaAlerts.contains(reading.id.rawValue) },
+                            set: { enabled in Task { await tracking.setQuotaAlert(enabled, for: reading.id) } }
+                        ))
+                    }
                 } else {
                     Section("Window") {
                         if timedWindows.count <= 3 {
@@ -89,6 +95,11 @@ struct NotifySheet: View {
                     }
 
                     Section {
+                        Toggle(isOn: $atRefillEnabled) {
+                            Label("Notify at refill", systemImage: "sparkles")
+                        }
+                        .accessibilityIdentifier("refill-toggle-at")
+
                         Toggle(isOn: $beforeEnabled) {
                             Label("Notify before refill", systemImage: "bell.badge")
                         }
@@ -122,7 +133,7 @@ struct NotifySheet: View {
                                 }
                             }
                             .pickerStyle(.wheel)
-                            .frame(height: 120)
+                            .frame(height: 112)
 
                             HStack {
                                 Text("Custom minutes")
@@ -138,11 +149,6 @@ struct NotifySheet: View {
                                     }
                             }
                         }
-
-                        Toggle(isOn: $atRefillEnabled) {
-                            Label("Notify at refill", systemImage: "sparkles")
-                        }
-                        .accessibilityIdentifier("refill-toggle-at")
                     } header: {
                         Text("Refill Notifications")
                     } footer: {
@@ -155,6 +161,11 @@ struct NotifySheet: View {
                     }
 
                     Section {
+                        Toggle("Alert at 90% used", isOn: Binding(
+                            get: { tracking.quotaAlerts.contains(reading.id.rawValue) },
+                            set: { enabled in Task { await tracking.setQuotaAlert(enabled, for: reading.id) } }
+                        ))
+                        .accessibilityIdentifier("refill-toggle-quota-90")
                         Toggle("Quiet hours", isOn: $quietEnabled)
                             .accessibilityIdentifier("refill-toggle-quiet-hours")
                         if quietEnabled {
@@ -162,9 +173,9 @@ struct NotifySheet: View {
                             DatePicker("End", selection: $quietEnd, displayedComponents: .hourAndMinute)
                         }
                     } header: {
-                        Text("Quiet Hours")
+                        Text("Low Quota & Quiet Hours")
                     } footer: {
-                        Text("Mutes refill nudges scheduled during quiet hours.")
+                        Text("Alerts once per cycle at 90% used and mutes refill nudges scheduled during quiet hours.")
                     }
                 }
             }

@@ -120,7 +120,7 @@ struct DashboardView: View {
                 BankedResetUpkeep.run(store.snapshot.readings)
                 tracking.syncBankedReminders(allResets)
             }
-            .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
+            .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.large]) }
             .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium, .large]) }
             .alert("Roomies", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -387,7 +387,7 @@ struct DashboardView: View {
                 Spacer()
                 if needsReconnect {
                     Button(pendingAction == .reconnect ? "Requested" : (r.quota.kind == .web ? "Reconnect" : "Retry")) {
-                        Task { await store.requestProviderAction(r.id, action: .reconnect) }
+                        Task { await store.requestProviderAction(r.id, action: .reconnect, accountID: r.accountID.storageKey) }
                     }
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.bordered)
@@ -908,7 +908,7 @@ struct ProviderDetailView: View {
                             LabeledContent("From", value: r.source.name)
                             if q.status == .signedOut || q.status == .expired || q.status == .failed {
                                 Button(q.kind == .web ? "Reconnect on Mac" : "Retry on Mac") {
-                                    Task { await store.requestProviderAction(id, action: .reconnect) }
+                                    Task { await store.requestProviderAction(id, action: .reconnect, accountID: r.accountID.storageKey) }
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -927,7 +927,7 @@ struct ProviderDetailView: View {
             .navigationTitle(q.name)
             .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showAlerts) {
-                NotifySheet(reading: r, initialWindowID: alertWindowID).presentationDetents([.medium, .large])
+                NotifySheet(reading: r, initialWindowID: alertWindowID).presentationDetents([.large])
             }
             .sheet(isPresented: $showColor) {
                 RingColorSheet(reading: r).presentationDetents([.medium, .large])

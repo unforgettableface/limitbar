@@ -148,7 +148,7 @@ struct DuoCoverWorkspaceView: View {
                     resetBinding.wrappedValue = BankedReset.merging([added], into: resets)
                 }
             }
-            .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
+            .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.large]) }
             .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium, .large]) }
             .alert("Free limit reached", isPresented: $limitAlert) {
                 Button("Get More Roomies") { showPaywall = true }
@@ -422,7 +422,7 @@ struct DuoBookWorkspaceView: View {
                 resetBinding.wrappedValue = BankedReset.merging([added], into: resets)
             }
         }
-        .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
+        .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.large]) }
         .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium, .large]) }
         .alert("Free limit reached", isPresented: $limitAlert) {
             Button("Get More Roomies") { showPaywall = true }
@@ -996,6 +996,7 @@ struct DuoBookModelsRightLeaf: View {
                         primaryBenchmark: primaryQuality,
                         prioritizedBenchmarks: prioritized,
                         mode: $chartMode,
+                        viewports: $modelStore.preferences.chartViewports,
                         selectedModelID: $selectedModelID,
                         onInspect: { selectedModelID = $0.id }
                     )

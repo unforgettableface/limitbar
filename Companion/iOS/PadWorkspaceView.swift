@@ -285,7 +285,7 @@ struct PadWorkspaceView: View {
                 resetBinding.wrappedValue = BankedReset.merging([added], into: resets)
             }
         }
-        .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.medium, .large]) }
+        .sheet(item: $notifyFor) { r in NotifySheet(reading: r).presentationDetents([.large]) }
         .sheet(item: $colorFor) { r in RingColorSheet(reading: r).presentationDetents([.medium, .large]) }
         .alert("Roomies", isPresented: Binding(get: { tracking.message != nil }, set: { if !$0 { tracking.message = nil } })) {
             Button("OK", role: .cancel) {}

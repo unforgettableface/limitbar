@@ -19,7 +19,10 @@ enum ManualResets {
     /// `providers` with these resets added to the provider each belongs to, one date per reset.
     static func adding(_ manual: [BankedReset], to providers: [ProviderQuota]) -> [ProviderQuota] {
         providers.map { p in
-            let dates = manual.filter { $0.provider == p.name }.flatMap { Array(repeating: $0.expiryBoundary, count: $0.count) }
+            let dates = manual.filter { reset in
+                if let account = reset.accountID { return account == p.accountID }
+                return p.accountSlot == nil && reset.provider == p.name
+            }.flatMap { Array(repeating: $0.expiryBoundary, count: $0.count) }
             guard !dates.isEmpty else { return p }
             var q = p
             q.bankedResets = (p.bankedResets ?? []) + dates

@@ -165,11 +165,10 @@ final class ModelIntelligenceUITests: XCTestCase {
         app.terminate()
     }
 
-    func testPreferencesPersistAcrossRelaunch() throws {
+    private func makeChartFixture() throws -> String {
         let dir = NSTemporaryDirectory() + "roomies-mi-persist-\(UUID().uuidString)"
         let fm = FileManager.default
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(atPath: dir) }
 
         let catJSON = """
         {"models":[
@@ -183,6 +182,81 @@ final class ModelIntelligenceUITests: XCTestCase {
         """
         try Data(prefsJSON.utf8).write(to: URL(fileURLWithPath: dir).appendingPathComponent("preferences.json"))
 
+        return dir
+    }
+
+    func testChartRangesAndPointDetails() throws {
+        let dir = try makeChartFixture()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let app = XCUIApplication()
+        app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", dir]
+        app.launch()
+        let zoomIn = app.buttons["chart-zoom-in"]
+        let zoom = app.buttons["chart-zoom-levels"]
+        let reset = app.buttons["chart-reset"]
+        let axis = app.staticTexts["chart-y-axis"]
+        XCTAssertTrue(zoomIn.waitForExistence(timeout: 20))
+        XCTAssertTrue(axis.exists)
+        XCTAssertFalse(reset.isEnabled)
+
+        app.buttons["X"].tap()
+        zoomIn.tap()
+        XCTAssertTrue(zoom.label.contains("X 1.6× · Y 1×"))
+        let beforePan = try XCTUnwrap(axis.value as? String)
+        zoom.tap()
+        app.buttons["Pan X left"].tap()
+        let afterPan = try XCTUnwrap(axis.value as? String)
+        XCTAssertNotEqual(beforePan, afterPan)
+        XCTAssertEqual(beforePan.components(separatedBy: ", Y ").last, afterPan.components(separatedBy: ", Y ").last)
+        app.buttons["Y"].tap()
+        zoomIn.tap()
+        XCTAssertTrue(zoom.label.contains("X 1.6× · Y 1.6×"))
+        let beforeYPan = try XCTUnwrap(axis.value as? String)
+        zoom.tap()
+        app.buttons["Pan Y down"].tap()
+        let afterYPan = try XCTUnwrap(axis.value as? String)
+        XCTAssertNotEqual(beforeYPan, afterYPan)
+        XCTAssertEqual(beforeYPan.components(separatedBy: ", Y ").first, afterYPan.components(separatedBy: ", Y ").first)
+        saveShot(app, "after-frontier-zoom")
+
+        let speed = app.buttons["chart-mode-speedVsIntelligence"]
+        speed.tap()
+        XCTAssertFalse(zoom.exists)
+        app.buttons["chart-mode-valueFrontier"].tap()
+        XCTAssertTrue(zoom.label.contains("X 1.6× · Y 1.6×"))
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(zoom.waitForExistence(timeout: 20))
+        XCTAssertTrue(zoom.label.contains("X 1.6× · Y 1.6×"))
+        XCTAssertEqual(axis.value as? String, afterYPan)
+        reset.tap()
+        XCTAssertFalse(zoom.exists)
+        XCTAssertFalse(reset.isEnabled)
+
+        // Beta is the low-cost, lower-scoring point in this fixture.
+        let plot = app.descendants(matching: .any).matching(identifier: "chart-value-frontier").firstMatch
+        XCTAssertTrue(plot.exists)
+        plot.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.74)).tap()
+        XCTAssertTrue(app.staticTexts["chart-selection-m2"].exists)
+        XCTAssertTrue(app.buttons["chart-point-details"].exists)
+        saveShot(app, "after-frontier-point")
+
+        plot.pinch(withScale: 1.7, velocity: 1)
+        XCTAssertTrue(zoom.waitForExistence(timeout: 5))
+        XCTAssertTrue(reset.isEnabled)
+        reset.tap()
+        XCTAssertFalse(zoom.exists)
+
+        app.buttons["chart-mode-benchmarkBars"].tap()
+        XCTAssertTrue(app.staticTexts["Benchmark score"].waitForExistence(timeout: 5))
+        saveShot(app, "after-benchmark-bars")
+        app.terminate()
+    }
+
+    func testPreferencesPersistAcrossRelaunch() throws {
+        let dir = try makeChartFixture()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
         let app = XCUIApplication()
         app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", dir]
         app.launch()

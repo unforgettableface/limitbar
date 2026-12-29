@@ -62,7 +62,7 @@ struct RoomVendorMark: View {
 
     var body: some View {
         Group {
-            switch id {
+            switch id.vendorID {
             case .claude, .duet:
                 Image("mark-claude")
                     .renderingMode(.template)

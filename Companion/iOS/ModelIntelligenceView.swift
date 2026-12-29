@@ -475,6 +475,7 @@ struct ModelIntelligenceView: View {
                 primaryBenchmark: primaryQualityBenchmark,
                 prioritizedBenchmarks: prioritized,
                 mode: $chartMode,
+                viewports: $modelStore.preferences.chartViewports,
                 selectedModelID: selectedModelIDBinding,
                 onInspect: { selectOrInspect($0, inlineInspector: inlineInspector) }
             )

@@ -2,7 +2,50 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 28, 2026)
+## State (December 29, 2026 — Reconciled V33 candidate)
+
+- **Branch & version:** `agy/roomies-grok-watch-refill-20261229` reconciled over `origin/main` (`351494f`), AGY checkpoint `ea863c8`, and Codex PR #7 `codex/roomies-accounts-charts-20261229` (`3c96932`). Companion & Watch & Sync bumped to **V33 (33)** (`test/roomies-V33`); Mac menu bar app remains `1.1.0`.
+- **Grok Build + Grok Bot live collector, shared xAI pool & iOS enablement:**
+  - Replaced legacy guessed 404 Grok Bot URLs with verified first-party `grok.com/dashboard/api` endpoints (`POST /dashboard/api/dashboard/get-sand-usage-status`, `POST /dashboard/api/dashboard/get-current-period-usage`, `GET /dashboard/api/usage-summary`, `GET /dashboard/api/auth/me`) in isolated `WKWebsiteDataStore`, plus `GrokUsageParser` support for `grok 2.0.25` JSON (`planUsage`, nested `onDemand`, `managedByTeam`, `isUnifiedBillingUser`) and protobuf `{seconds, nanos}` resets. Strict anti-fabrication guards refuse `noBillingData`, `apiKey`, `Int32.max` sentinel caps, and pooled enterprise allowances without individual limits.
+  - Added explicit shared xAI pool linking (`billingPoolID = "xai-unified"` + deterministic `ProviderBillingPool.xaiUnifiedPoolID`) across `CompanionExport`, `QuotaMerge`, and `AmbientIntelligence` so shared Grok Build / Grok Bot entitlements never double-count capacity while preserving independent multi-account slots.
+  - Added non-secret iOS → private CloudKit (`LimitBarCommands` zone reusing deployed `QuotaEnvelope` recordType) → `LimitBarSync` → Mac `Store.processCompanionCommands()` enable/disable/reconnect flow with full account-slot scoping, surfaced via `"Available to enable on Mac"` (including Grok & Grok Bot) and explicit `Reconnect`/`Retry` controls across iPhone, iPad, Duo, and Settings.
+- **Apple Watch embedding & live sync:**
+  - Embedded `LimitBarWatch` (`embed: true`) + `LimitBarWatchWidgets` into `LimitBarCompanion` in `Companion/project.yml`, provisioned both Watch bundle IDs with App Group + Production CloudKit entitlements, and wired `WatchSyncBridge` activation/watch-state/reachability auto-push plus immediate `replyHandler` response on `requestPhoneRefresh`.
+- **Per-window countdown & refill alerts (reusing `RoomTracking` / `ActivityKit`):**
+  - Added pure `RefillAlertPlanner` (`QuietHoursPolicy`, independent `beforeRefill` & `atRefill` rules per `providerKey` + `windowID`, 5-min bucket `RefillAlertDedupeLedger`, exact rescheduling on reset-time shifts, stale/`macIsSilent`/carried-over/`resetPassed` guards, and non-false-replenishment copy).
+  - Upgraded `RoomTracking`, `RoomLiveActivity`, `NotifySheet` (full-height sheet with Window picker, Dynamic Island Live Countdown, independent At-Refill & Before-Refill presets/wheel/custom minutes, Codex's 90% Low Quota alert, and Quiet Hours), `ProviderCard` bell pill, and `ProviderDetailView` `"Countdown & Refill Alerts"` section. Passed resets hide percentage (`nil`, never fake `0%`) and date-only resets never render fake exact countdowns.
+- **Reconciled Codex accounts & Model Intelligence charts (`3c96932`):**
+  - Preserved all Codex multi-account isolation (`ProviderAccountID`, isolated WebKit stores, `accountSlot`/`sharedBillingPool`, `accountReadings`, `Alert at 90% used`) and interactive iPhone Model Intelligence charts (`ModelChartPlot`, `ChartViewport` independent X/Y ranges, pinch/pan/reset/restore).
+- **Verification passed (reconciled V33):**
+  - SwiftPM (`swift test`): **162/162 passed** (131 Swift Testing tests across 22 suites including `Grok, Grok Bot, Shared xAI Pool & Refill Alerts`, `ProviderAccountTests`, `ChartViewportTests`, plus `PorterKitTests` 25/25, `LimitBarCloudTests` 4/4, `LimitBarCollectorTests` isolated WebKit session tests, and `PorterRouteTests`).
+  - Mac `LimitBar.app` (`1.1.0`) ad-hoc strict-signed + all 5 shell suites passed (`states.sh`, `web.sh` including `grokbot-dashboard-ok.json`, `companion.sh`, `sandbox.sh`, `usage.sh`).
+  - Live Mac CLI/web probes: `LimitBar --probe --vendor grok --json` returned clean `signedOut` inside `cli.sb` (expired local auth); `LimitBar --shape grokbot` hit real `grok.com/dashboard/api` endpoints and returned clean `signedOut status=401` (fixing prior 404).
+  - iOS Simulator unit & UI tests: `CompanionTests` **11/11**, `LiveActivityFreshnessTests` **11/11** (including per-window pinning & no-zero-after-reset), `ModelIntelligenceUITests.testPreferencesPersistAcrossRelaunch`, and `RefillAlertsUITests` **1/1 passed** with 4-screen visual review (card bell pill, full-height refill alerts sheet, detail per-window controls, Providers catalog with Grok & Grok Bot).
+  - Signed Release **V33 (33)** builds (`LimitBarSync`, `LimitBarCompanion` with `ROOMIES_INTERNAL_TEST` + validated embedded `LimitBarWatch.app` & `LimitBarWatchWidgets.appex`, Production CloudKit entitlements) installed and read back live:
+    - Mac: `/Applications/LimitBar.app` (`1.1.0`) + `/Applications/LimitBar Sync.app` (`33`) running; live Production CloudKit publish & readback verified (`records: 1, rejected: 0`, `accountScoped: true`, all 10 existing providers preserved).
+    - Paired test hardware: primary phone and secondary phone installed & read back at **33 (33)**; primary phone launched and verified running live (`LimitBarCompanion` + `LimitBarWidgets`).
+  - Leakcheck on `origin/main..HEAD` verified **0 hits**; disposable QA simulator and temporary build caches removed; prior V32 Mac apps backed up externally for rollback.
+- **Open owner-only gates:**
+  - **Genuine Grok / Grok Bot live quota readback:** Local `grok 2.0.25` auth expired (`grok login` required) and isolated Roomies `Grok Bot` WebKit store has never been signed in (sign in via Mac **Providers → Grok Bot → Sign in…** or tap **Enable** on iPhone **Providers** to open it on Mac). Once signed in, verify live percentage + reset timestamp + shared xAI pool deduplication.
+  - **Apple Watch live on-wrist sync:** Embedded `LimitBarWatch.app` (`33`) is signed and provisioned for the paired Watch inside the installed primary phone build; wake/sync the paired Watch to confirm on-wrist installation and live quota/expiry sync.
+  - **Tablet install:** Paired tablet was locked (`RemotePairingError 1016`); unlock when convenient to install V33.
+  - **Branch promotion:** Reconciled V33 commit is pushed to `agy/roomies-grok-watch-refill-20261229` and tagged `test/roomies-V33` (not yet merged to `main` pending owner sign-in/on-wrist check).
+
+## Decisions
+
+- An original login keeps its existing keys and WebKit UUID. Every added web login gets its own persistent store. CLI providers stay bound to their existing profile until the underlying adapter supports explicit profiles.
+- Pool membership must be declared with a common opaque UUID (with deterministic `ProviderBillingPool.xaiUnifiedPoolID` when live telemetry proves `grok` and `grokbot` share unified xAI billing). A shared pool gets one presentation entry while its logins, health, and alert preferences retain their own identity. The existing Claude Duet promotional-credit behavior stays with the original Claude account.
+- Companion-to-Mac provider enable/disable/reconnect commands travel through a dedicated private CloudKit zone (`LimitBarCommands`) reusing the already-deployed `QuotaEnvelope` recordType (`origin = "command"`) so Production CloudKit works with zero schema deployment and carries no credentials or tokens.
+- Per-window countdowns and refill notifications reuse the single `RoomTracking` / `ActivityKit` engine; passed resets clear percentages to `nil` (never `0%`), date-only resets never show fake exact countdowns, and refill alerts pause on stale data or quiet hours.
+- The original Porter reconnect URL still refers to the original slot. Native account reauthentication takes an explicit account ID.
+
+## Next
+
+1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
+2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
+3. Promote `agy/roomies-grok-watch-refill-20261229` (`test/roomies-V33`) to `main` once the owner-only live checks look good.
+
+## Porter V1 state (December 28, 2026)
 
 - **Branch & version:** `dot/porter-muse-reconnect-20261228` (reconciled over `origin/main` `a0c03dd` / V32 and Muse Porter leaf `7af9d90`, promoted cleanly without rewriting history; Mac Roomies app remains `1.1.0`, Porter V1 broker `porter-auth-broker` `1.0.0`).
 - **What shipped — Porter Universal Authentication Broker V1 (`PorterKit`, `porter` CLI/MCP, `scripts/porter-messages-helper.py`, `docs/PORTER.md`):**
@@ -81,7 +124,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - Live account reads for `grok`, `kiro-cli`, `amp`, `grokbot`, `cursor`, and `openrouter` await interactive user sign-in.
   - `scripts/leakcheck.sh` still fails on historical commits (pre-existing); `origin/main..HEAD` checked clean.
 
-## Decisions
+## Earlier decisions
 
 - All work stays in this fork. Never push to the upstream LimitBar repo.
 - Never push a lowercase `v*` tag. It starts the public release workflow. Use `test/roomies-V<n>`.
@@ -91,7 +134,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - Claude is one provider, usage shows whole dollars, and the Rainbow edge is off by default.
 - The upstream MIT notice ships with every copy.
 
-## Next
+## Earlier follow-ups
 
 1. Provision the new multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) in Apple Developer portal, connect paired test devices, and install/read back signed V32 builds (including WatchConnectivity and CloudKit sync checks).
 2. Install the `iOS 27.3` simulator runtime when available to verify native dual-display `iPhone Duo` Cover/Book/Tent transitions and live `UIHingeInteraction` events.

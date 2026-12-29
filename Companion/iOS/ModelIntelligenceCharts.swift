@@ -16,9 +16,9 @@ enum ModelBrandStyle {
         if key.contains("qwen") || key.contains("alibaba") { return .roomOpenRouter }
         if key.contains("meta") || key.contains("llama") { return .roomCopilot }
         if key.contains("mistral") { return .orange }
-        let hash = abs(model.model_creator.id.hashValue)
+        let hash = UInt(bitPattern: model.model_creator.id.hashValue)
         let palette: [Color] = [.teal, .indigo, .pink, .mint, .cyan, .brown]
-        return palette[hash % palette.count]
+        return palette[Int(hash % UInt(palette.count))]
     }
 
     static func providerID(for model: AAModel) -> ProviderID? {
@@ -79,53 +79,28 @@ struct ModelIntelligenceChartDeck: View {
     let primaryBenchmark: BenchmarkDescriptor
     let prioritizedBenchmarks: [BenchmarkDescriptor]
     @Binding var mode: ModelChartMode
+    @Binding var viewports: [String: ChartViewport]
     @Binding var selectedModelID: String?
     var onInspect: (AAModel) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.title)
-                        .font(.headline)
-                    Text(mode.subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if let base = baselineModel {
-                    Label(compactLabel(base), systemImage: "scope")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.primary.opacity(0.06)))
-                }
-            }
-
-            // Chart mode selector
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     ForEach(ModelChartMode.allCases) { item in
                         let active = mode == item
                         Button {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) { mode = item }
+                            mode = item
                         } label: {
-                            Label(item.title, systemImage: item.symbol)
-                                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5.5)
+                            Text(item.title)
+                                .font(.subheadline.weight(active ? .semibold : .medium))
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 36)
                                 .foregroundStyle(active ? Color.primary : Color.secondary)
-                                .background(
-                                    Capsule().fill(active ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.white.opacity(0.14), lineWidth: 0.7)
-                                )
+                                .background(Capsule().fill(active ? Color.accentColor.opacity(0.17) : Color.clear))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                         .accessibilityIdentifier("chart-mode-\(item.rawValue)")
                     }
                 }
@@ -138,6 +113,7 @@ struct ModelIntelligenceChartDeck: View {
                     baselineModel: baselineModel,
                     workload: workload,
                     benchmark: primaryBenchmark,
+                    viewport: viewport([mode.rawValue, primaryBenchmark.id, workload.id.uuidString]),
                     selectedModelID: $selectedModelID,
                     onInspect: onInspect
                 )
@@ -146,6 +122,7 @@ struct ModelIntelligenceChartDeck: View {
                     models: models,
                     baselineModel: baselineModel,
                     benchmark: primaryBenchmark,
+                    viewport: viewport([mode.rawValue, primaryBenchmark.id]),
                     selectedModelID: $selectedModelID,
                     onInspect: onInspect
                 )
@@ -154,6 +131,8 @@ struct ModelIntelligenceChartDeck: View {
                     models: models,
                     workload: workload,
                     benchmark: primaryBenchmark,
+                    costViewport: viewport([mode.rawValue, primaryBenchmark.id, workload.id.uuidString, "cost"]),
+                    effortViewport: viewport([mode.rawValue, primaryBenchmark.id, "effort"]),
                     selectedModelID: $selectedModelID,
                     onInspect: onInspect
                 )
@@ -162,6 +141,7 @@ struct ModelIntelligenceChartDeck: View {
                     models: models,
                     baselineModel: baselineModel,
                     benchmarks: Array(prioritizedBenchmarks.prefix(4)),
+                    viewport: viewport([mode.rawValue] + Array(prioritizedBenchmarks.prefix(4)).map(\.id)),
                     selectedModelID: $selectedModelID,
                     onInspect: onInspect
                 )
@@ -170,6 +150,13 @@ struct ModelIntelligenceChartDeck: View {
         .padding(14)
         .phoneGlassCard(cornerRadius: 20)
     }
+    private func viewport(_ parts: [String]) -> Binding<ChartViewport> {
+        let key = parts.joined(separator: "|")
+        return Binding(get: { viewports[key] ?? .init() }, set: { range in
+            viewports[key] = range == .init() ? nil : range
+        })
+    }
+
 }
 
 // MARK: - 1. Value Frontier (Quality vs Monthly Workload API Cost)
@@ -188,6 +175,7 @@ private struct ValueFrontierChartView: View {
     let baselineModel: AAModel?
     let workload: RepresentativeWorkload
     let benchmark: BenchmarkDescriptor
+    @Binding var viewport: ChartViewport
     @Binding var selectedModelID: String?
     var onInspect: (AAModel) -> Void
 
@@ -201,7 +189,7 @@ private struct ValueFrontierChartView: View {
         var omitted = 0
         for m in models {
             guard let est = WorkloadCostEstimator.estimate(for: m, workload: workload),
-                  let score = m.value(for: benchmark.id) else {
+                  let score = m.value(for: benchmark.id), score.isFinite, est.monthlyUSD.isFinite else {
                 omitted += 1
                 continue
             }
@@ -224,8 +212,6 @@ private struct ValueFrontierChartView: View {
 
     var body: some View {
         let data = computed
-        let baseX = baselineModel.flatMap { WorkloadCostEstimator.estimate(for: $0, workload: workload)?.monthlyUSD }
-        let baseY = baselineModel?.value(for: benchmark.id)
         let scores = data.points.map(\.score)
         let yMin = (scores.min() ?? 40) - 3
         let yMax = (scores.max() ?? 70) + 3
@@ -237,61 +223,45 @@ private struct ValueFrontierChartView: View {
                                        description: Text("Models missing AA token prices or \(benchmark.title) scores are never plotted at zero."))
                     .frame(height: 190)
             } else {
-                Chart {
-                    if let baseX {
-                        RuleMark(x: .value("Baseline Cost", baseX))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                            .foregroundStyle(Color.secondary.opacity(0.45))
-                    }
-                    if let baseY {
-                        RuleMark(y: .value("Baseline Score", baseY))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                            .foregroundStyle(Color.secondary.opacity(0.45))
-                    }
-                    ForEach(data.paretoLine) { pt in
-                        LineMark(
-                            x: .value("Monthly Cost", pt.costMonthly),
-                            y: .value(benchmark.shortTitle, pt.score),
-                            series: .value("Series", "Pareto Frontier")
+                ModelChartPlot(
+                    plotID: "chart-value-frontier",
+                    xDomain: 0...xMax,
+                    yDomain: yMin...yMax,
+                    xTitle: "\(workload.name) · est. API $/mo",
+                    yTitle: benchmark.title,
+                    onTap: { proxy, tap, size in
+                        selectedModelID = ModelChartPoint.nearest(
+                            data.points.map { ModelChartPoint(id: $0.id, x: $0.costMonthly, y: $0.score) },
+                            to: tap, plot: proxy, size: size, selected: selectedModelID
                         )
-                        .foregroundStyle(Color.accentColor.opacity(0.55))
-                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                    }
-                    ForEach(data.points) { pt in
-                        let active = selectedModelID == pt.id
-                        PointMark(
-                            x: .value("Monthly Cost", pt.costMonthly),
-                            y: .value(benchmark.shortTitle, pt.score)
-                        )
-                        .foregroundStyle(ModelBrandStyle.color(for: pt.model))
-                        .symbol(pt.isBaseline ? .diamond : .circle)
-                        .symbolSize(active ? 160 : (pt.isBaseline ? 130 : (pt.isPareto ? 95 : 64)))
-                        .annotation(position: pt.isBaseline ? .bottomLeading : .topLeading, spacing: 4) {
-                            if active || pt.isBaseline {
-                                Text(compactLabel(pt.model))
-                                    .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(active ? Color.primary : Color.secondary)
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Capsule().fill(Color(uiColor: .systemBackground).opacity(0.75)))
-                                    .lineLimit(1)
-                            }
+                    },
+                    saved: $viewport
+                ) {
+                    Chart {
+                        ForEach(data.paretoLine) { pt in
+                            LineMark(
+                                x: .value("Monthly Cost", pt.costMonthly),
+                                y: .value(benchmark.shortTitle, pt.score),
+                                series: .value("Series", "Pareto Frontier")
+                            )
+                            .foregroundStyle(Color.accentColor.opacity(0.55))
+                            .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                        }
+                        ForEach(data.points) { pt in
+                            let active = selectedModelID == pt.id
+                            PointMark(
+                                x: .value("Monthly Cost", pt.costMonthly),
+                                y: .value(benchmark.shortTitle, pt.score)
+                            )
+                            .foregroundStyle(ModelBrandStyle.color(for: pt.model))
+                            .symbol(pt.isBaseline ? .diamond : .circle)
+                            .symbolSize(active ? 160 : (pt.isBaseline ? 130 : (pt.isPareto ? 95 : 64)))
+                            .accessibilityLabel(pt.model.name)
+                            .accessibilityValue("\(benchmark.shortTitle) \(ModelBrandStyle.formatValue(pt.score, descriptor: benchmark))")
                         }
                     }
+                    .frame(height: 208)
                 }
-                .chartXScale(domain: 0...xMax)
-                .chartYScale(domain: yMin...yMax)
-                .chartXAxisLabel("\(workload.name) ($/mo API est.)", alignment: .trailing)
-                .chartYAxisLabel(benchmark.shortTitle)
-                .chartOverlay { proxy in
-                    GeometryReader { geo in
-                        Rectangle().fill(.clear).contentShape(Rectangle())
-                            .onTapGesture { loc in
-                                selectNearest(at: loc, in: proxy, geo: geo, points: data.points)
-                            }
-                    }
-                }
-                .frame(height: 215)
-                .accessibilityIdentifier("chart-value-frontier")
 
                 if let sel = selectedDatum {
                     chartCallout(
@@ -305,35 +275,12 @@ private struct ValueFrontierChartView: View {
                     )
                 }
 
-                HStack(spacing: 8) {
-                    Text("◆ Baseline  ·  ┄ Value frontier  ·  Tap dot to inspect")
-                    Spacer()
-                    if data.omitted > 0 {
-                        Text("\(data.omitted) omitted (no price/score)")
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                Text(data.omitted == 0 ? "◆ Baseline · Dashed line: value frontier" :
+                     "◆ Baseline · Value frontier · \(data.omitted) with missing data")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
-    }
-
-    private func selectNearest(at loc: CGPoint, in proxy: ChartProxy, geo: GeometryProxy, points: [Datum]) {
-        guard let plotFrame = proxy.plotFrame else { return }
-        let frame = geo[plotFrame]
-        var best: (id: String, dist: CGFloat)?
-        for pt in points {
-            guard let px = proxy.position(forX: pt.costMonthly),
-                  let py = proxy.position(forY: pt.score) else { continue }
-            let dx = (frame.origin.x + px) - loc.x
-            let dy = (frame.origin.y + py) - loc.y
-            let d = hypot(dx, dy)
-            if d < 36, (best == nil || d < best!.dist) {
-                best = (pt.id, d)
-            }
-        }
-        selectedModelID = best?.id
     }
 }
 
@@ -352,6 +299,7 @@ private struct SpeedIntelligenceChartView: View {
     let models: [AAModel]
     let baselineModel: AAModel?
     let benchmark: BenchmarkDescriptor
+    @Binding var viewport: ChartViewport
     @Binding var selectedModelID: String?
     var onInspect: (AAModel) -> Void
 
@@ -360,7 +308,7 @@ private struct SpeedIntelligenceChartView: View {
         var pts: [Datum] = []
         var omitted = 0
         for m in models {
-            guard let spd = m.value(.speed), let score = m.value(for: benchmark.id) else {
+            guard let spd = m.value(.speed), let score = m.value(for: benchmark.id), score.isFinite, spd.isFinite else {
                 omitted += 1
                 continue
             }
@@ -381,8 +329,6 @@ private struct SpeedIntelligenceChartView: View {
 
     var body: some View {
         let data = computed
-        let baseX = baselineModel?.value(.speed)
-        let baseY = baselineModel?.value(for: benchmark.id)
         let scores = data.points.map(\.score)
         let yMin = (scores.min() ?? 40) - 3
         let yMax = (scores.max() ?? 70) + 3
@@ -394,70 +340,45 @@ private struct SpeedIntelligenceChartView: View {
                                        description: Text("Missing throughput measurements are kept unavailable rather than plotted as 0 tok/s."))
                     .frame(height: 190)
             } else {
-                Chart {
-                    if let baseX {
-                        RuleMark(x: .value("Baseline Speed", baseX))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                            .foregroundStyle(Color.secondary.opacity(0.45))
-                    }
-                    if let baseY {
-                        RuleMark(y: .value("Baseline Score", baseY))
-                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                            .foregroundStyle(Color.secondary.opacity(0.45))
-                    }
-                    ForEach(data.paretoLine) { pt in
-                        LineMark(
-                            x: .value("tok/s", pt.speed),
-                            y: .value(benchmark.shortTitle, pt.score),
-                            series: .value("Series", "Speed Frontier")
+                ModelChartPlot(
+                    plotID: "chart-speed-intelligence",
+                    xDomain: 0...xMax,
+                    yDomain: yMin...yMax,
+                    xTitle: "Output speed · tok/s",
+                    yTitle: benchmark.title,
+                    onTap: { proxy, tap, size in
+                        selectedModelID = ModelChartPoint.nearest(
+                            data.points.map { ModelChartPoint(id: $0.id, x: $0.speed, y: $0.score) },
+                            to: tap, plot: proxy, size: size, selected: selectedModelID
                         )
-                        .foregroundStyle(Color.green.opacity(0.5))
-                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
-                    }
-                    ForEach(data.points) { pt in
-                        let active = selectedModelID == pt.id
-                        PointMark(
-                            x: .value("tok/s", pt.speed),
-                            y: .value(benchmark.shortTitle, pt.score)
-                        )
-                        .foregroundStyle(ModelBrandStyle.color(for: pt.model))
-                        .symbol(pt.isBaseline ? .diamond : .circle)
-                        .symbolSize(active ? 160 : (pt.isBaseline ? 130 : (pt.isPareto ? 95 : 64)))
-                        .annotation(position: pt.isBaseline ? .topLeading : (pt.speed > 135 ? .topLeading : .topTrailing), spacing: 4) {
-                            if active || pt.isBaseline || (pt.speed > 150) {
-                                Text(compactLabel(pt.model))
-                                    .font(.system(size: 9, weight: (active || pt.isBaseline) ? .bold : .medium))
-                                    .foregroundStyle(active ? Color.primary : Color.secondary)
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Capsule().fill(Color(uiColor: .systemBackground).opacity(0.75)))
-                                    .lineLimit(1)
-                            }
+                    },
+                    saved: $viewport
+                ) {
+                    Chart {
+                        ForEach(data.paretoLine) { pt in
+                            LineMark(
+                                x: .value("tok/s", pt.speed),
+                                y: .value(benchmark.shortTitle, pt.score),
+                                series: .value("Series", "Speed Frontier")
+                            )
+                            .foregroundStyle(Color.green.opacity(0.5))
+                            .lineStyle(StrokeStyle(lineWidth: 2, dash: [5, 3]))
+                        }
+                        ForEach(data.points) { pt in
+                            let active = selectedModelID == pt.id
+                            PointMark(
+                                x: .value("tok/s", pt.speed),
+                                y: .value(benchmark.shortTitle, pt.score)
+                            )
+                            .foregroundStyle(ModelBrandStyle.color(for: pt.model))
+                            .symbol(pt.isBaseline ? .diamond : .circle)
+                            .symbolSize(active ? 160 : (pt.isBaseline ? 130 : (pt.isPareto ? 95 : 64)))
+                            .accessibilityLabel(pt.model.name)
+                            .accessibilityValue("\(benchmark.shortTitle) \(ModelBrandStyle.formatValue(pt.score, descriptor: benchmark))")
                         }
                     }
+                    .frame(height: 208)
                 }
-                .chartXScale(domain: 0...xMax)
-                .chartYScale(domain: yMin...yMax)
-                .chartXAxisLabel("Output speed (tok/s)", alignment: .trailing)
-                .chartYAxisLabel(benchmark.shortTitle)
-                .chartOverlay { proxy in
-                    GeometryReader { geo in
-                        Rectangle().fill(.clear).contentShape(Rectangle())
-                            .onTapGesture { loc in
-                                guard let plotFrame = proxy.plotFrame else { return }
-                                let frame = geo[plotFrame]
-                                var best: (id: String, dist: CGFloat)?
-                                for pt in data.points {
-                                    guard let px = proxy.position(forX: pt.speed),
-                                          let py = proxy.position(forY: pt.score) else { continue }
-                                    let d = hypot((frame.origin.x + px) - loc.x, (frame.origin.y + py) - loc.y)
-                                    if d < 36, (best == nil || d < best!.dist) { best = (pt.id, d) }
-                                }
-                                selectedModelID = best?.id
-                            }
-                    }
-                }
-                .frame(height: 215)
-                .accessibilityIdentifier("chart-speed-intelligence")
 
                 if let sel = selectedDatum {
                     chartCallout(
@@ -473,15 +394,10 @@ private struct SpeedIntelligenceChartView: View {
                     )
                 }
 
-                HStack {
-                    Text("Top-right is smarter & faster")
-                    Spacer()
-                    if data.omitted > 0 {
-                        Text("\(data.omitted) omitted (no speed/score)").foregroundStyle(.orange)
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                Text(data.omitted == 0 ? "◆ Baseline · Dashed line: speed frontier" :
+                     "◆ Baseline · Speed frontier · \(data.omitted) with missing data")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -493,6 +409,8 @@ private struct ReasoningReturnsChartView: View {
     let models: [AAModel]
     let workload: RepresentativeWorkload
     let benchmark: BenchmarkDescriptor
+    @Binding var costViewport: ChartViewport
+    @Binding var effortViewport: ChartViewport
     @Binding var selectedModelID: String?
     var onInspect: (AAModel) -> Void
 
@@ -513,15 +431,15 @@ private struct ReasoningReturnsChartView: View {
         let plottable = allCurves.flatMap { curve in
             curve.steps.enumerated().compactMap { idx, step -> (curve: String, model: AAModel, label: String, x: Double, y: Double)? in
                 guard let score = step.score else { return nil }
-                let x = useRank ? Double(idx) : (step.monthlyCostUSD ?? Double(idx))
+                guard let x = useRank ? Double(idx) : step.monthlyCostUSD, x.isFinite, score.isFinite else { return nil }
                 return (curve.familyTitle, step.model, step.variantLabel, x, score)
             }
         }
 
         VStack(alignment: .leading, spacing: 10) {
-            if allCurves.isEmpty {
+            if plottable.isEmpty {
                 ContentUnavailableView(
-                    "No multi-tier families in view",
+                    allCurves.isEmpty ? "No multi-tier families in view" : "Reasoning scores unavailable",
                     systemImage: "point.topleft.down.curvedto.point.bottomright.up",
                     description: Text("Add 2+ reasoning variants of the same model (e.g., Low, Medium, High) to see diminishing returns.")
                 )
@@ -532,51 +450,57 @@ private struct ReasoningReturnsChartView: View {
                 let yMax = (ys.max() ?? 70) + 2.5
                 let maxX = max(1, plottable.map(\.x).max() ?? 2)
 
-                Chart {
-                    ForEach(plottable, id: \.model.id) { item in
-                        LineMark(
-                            x: .value(useRank ? "Effort Tier" : "Monthly Cost", item.x),
-                            y: .value(benchmark.shortTitle, item.y),
-                            series: .value("Family", item.curve)
+                ModelChartPlot(
+                    plotID: "chart-reasoning-returns",
+                    xDomain: (useRank ? -0.25 : 0)...(useRank ? maxX + 0.25 : maxX * 1.1),
+                    yDomain: yMin...yMax,
+                    xTitle: useRank ? "Variant order" : "\(workload.name) · est. API $/mo",
+                    yTitle: benchmark.title,
+                    xTicks: useRank ? (0...Int(maxX)).map(Double.init) : nil,
+                    xLabel: useRank ? { "Tier \(Int($0) + 1)" } : nil,
+                    onTap: { proxy, tap, size in
+                        selectedModelID = ModelChartPoint.nearest(
+                            plottable.map { ModelChartPoint(id: $0.model.id, x: $0.x, y: $0.y) },
+                            to: tap, plot: proxy, size: size, selected: selectedModelID
                         )
-                        .foregroundStyle(ModelBrandStyle.color(for: item.model))
-                        .lineStyle(StrokeStyle(lineWidth: 2.5))
-                        .interpolationMethod(.monotone)
+                    },
+                    saved: useRank ? $effortViewport : $costViewport
+                ) {
+                    Chart {
+                        ForEach(plottable, id: \.model.id) { item in
+                            LineMark(
+                                x: .value(useRank ? "Effort Tier" : "Monthly Cost", item.x),
+                                y: .value(benchmark.shortTitle, item.y),
+                                series: .value("Family", item.curve)
+                            )
+                            .foregroundStyle(ModelBrandStyle.color(for: item.model))
+                            .lineStyle(StrokeStyle(lineWidth: 2.5))
+                            .interpolationMethod(.monotone)
 
-                        PointMark(
-                            x: .value(useRank ? "Effort Tier" : "Monthly Cost", item.x),
-                            y: .value(benchmark.shortTitle, item.y)
-                        )
-                        .foregroundStyle(ModelBrandStyle.color(for: item.model))
-                        .symbolSize(selectedModelID == item.model.id ? 140 : 88)
-                        .annotation(position: item.curve.contains("Claude") ? .top : .bottom, spacing: 4) {
-                            if !useRank {
-                                Text(item.label)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                            }
+                            PointMark(
+                                x: .value(useRank ? "Effort Tier" : "Monthly Cost", item.x),
+                                y: .value(benchmark.shortTitle, item.y)
+                            )
+                            .foregroundStyle(ModelBrandStyle.color(for: item.model))
+                            .symbolSize(selectedModelID == item.model.id ? 140 : 88)
+                            .accessibilityLabel(item.model.name)
+                            .accessibilityValue(item.label)
                         }
                     }
+                    .frame(height: 208)
                 }
-                .chartXScale(domain: (useRank ? -0.25 : 0)...(useRank ? maxX + 0.25 : maxX * 1.1))
-                .chartYScale(domain: yMin...yMax)
-                .chartXAxis {
-                    if useRank {
-                        AxisMarks(values: [0, 1, 2, 3].filter { Double($0) <= maxX }) { val in
-                            if let idx = val.as(Int.self) {
-                                let names = ["Low", "Med", "High", "Max"]
-                                AxisValueLabel(idx < names.count ? names[idx] : "T\(idx + 1)")
-                            }
-                            AxisGridLine()
-                        }
-                    } else {
-                        AxisMarks()
-                    }
+                .id(useRank)
+
+                if let selected = plottable.first(where: { $0.model.id == selectedModelID }) {
+                    chartCallout(
+                        model: selected.model,
+                        metricText: "\(benchmark.shortTitle) \(ModelBrandStyle.formatValue(selected.y, descriptor: benchmark))",
+                        secondaryText: useRank ? selected.label : ModelBrandStyle.formatMonthlyUSD(selected.x),
+                        deltaText: nil,
+                        badge: nil,
+                        onInspect: { onInspect(selected.model) }
+                    )
                 }
-                .chartXAxisLabel(useRank ? "Reasoning effort tier" : "\(workload.name) ($/mo)", alignment: .trailing)
-                .chartYAxisLabel(benchmark.shortTitle)
-                .frame(height: 195)
-                .accessibilityIdentifier("chart-reasoning-returns")
 
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(allCurves.prefix(3)) { curve in
@@ -643,69 +567,115 @@ private struct BenchmarkBarsChartView: View {
     struct BarDatum: Identifiable {
         var id: String { "\(model.id)|\(bench.id)" }
         let model: AAModel
-        let modelLabel: String
         let bench: BenchmarkDescriptor
         let value: Double
+        let y: Double
+        let color: Color
     }
 
     let models: [AAModel]
     let baselineModel: AAModel?
     let benchmarks: [BenchmarkDescriptor]
+    @Binding var viewport: ChartViewport
     @Binding var selectedModelID: String?
     var onInspect: (AAModel) -> Void
+    @State private var selectedBenchmark: String?
 
-    private var shownModels: [AAModel] {
-        Array(models.prefix(7))
-    }
+    private var shownModels: [AAModel] { Array(models.prefix(7)) }
+    private var quality: [BenchmarkDescriptor] { benchmarks.filter { $0.category == .quality } }
+    private let palette: [Color] = [.teal, .indigo, .orange, .pink]
 
     private var barRows: [BarDatum] {
-        var out: [BarDatum] = []
-        for m in shownModels {
-            let lbl = compactLabel(m)
-            for b in benchmarks where b.category == .quality {
-                if let v = m.value(for: b.id) {
-                    out.append(BarDatum(model: m, modelLabel: lbl, bench: b, value: v))
-                }
+        shownModels.enumerated().flatMap { modelIndex, model in
+            quality.enumerated().compactMap { index, bench in
+                guard let value = model.value(for: bench.id), value.isFinite else { return nil }
+                let offset = (Double(index) - Double(quality.count - 1) / 2) * 0.19
+                return BarDatum(model: model, bench: bench, value: value,
+                                y: Double(shownModels.count - 1 - modelIndex) - offset,
+                                color: palette[index % palette.count])
             }
-        }
-        return out
-    }
-
-    private var missingCount: Int {
-        shownModels.reduce(0) { acc, m in
-            acc + benchmarks.filter { $0.category == .quality && m.value(for: $0.id) == nil }.count
         }
     }
 
     var body: some View {
         let rows = barRows
+        let unavailable = shownModels.count * quality.count - rows.count
+        let xMin = min(0, rows.map(\.value).min() ?? 0)
+        let xMax = max(1, rows.map(\.value).max() ?? 0)
         VStack(alignment: .leading, spacing: 8) {
             if rows.isEmpty {
                 ContentUnavailableView("No quality scores available", systemImage: "chart.bar.xaxis",
                                        description: Text("Reorder or enable quality benchmarks in Customize."))
                     .frame(height: 180)
             } else {
-                Chart(rows) { row in
-                    BarMark(
-                        x: .value("Score", row.value),
-                        y: .value("Model", row.modelLabel)
-                    )
-                    .foregroundStyle(by: .value("Benchmark", row.bench.shortTitle))
-                    .position(by: .value("Benchmark", row.bench.shortTitle))
-                    .cornerRadius(4)
+                ModelChartPlot(
+                    plotID: "chart-benchmark-bars",
+                    xDomain: (xMin < 0 ? xMin * 1.06 : 0)...(xMax * 1.06),
+                    yDomain: -0.55...(Double(shownModels.count) - 0.45),
+                    xTitle: "Benchmark score",
+                    yTitle: "Models",
+                    yTicks: shownModels.indices.map(Double.init),
+                    yLabel: { value in compactLabel(shownModels[shownModels.count - 1 - Int(value)]) },
+                    onTap: { proxy, tap, size in
+                        guard let row = rows.min(by: { distance($0, tap: tap, proxy: proxy, size: size) <
+                            distance($1, tap: tap, proxy: proxy, size: size) }),
+                              distance(row, tap: tap, proxy: proxy, size: size) < 14 else {
+                            selectedModelID = nil
+                            selectedBenchmark = nil
+                            return
+                        }
+                        selectedModelID = row.model.id
+                        selectedBenchmark = row.bench.id
+                    },
+                    saved: $viewport
+                ) {
+                    Chart(rows) { row in
+                        BarMark(xStart: .value("Zero", 0.0), xEnd: .value("Score", row.value),
+                                y: .value("Model and benchmark", row.y), height: .fixed(5))
+                            .foregroundStyle(row.color.opacity(selectedModelID == row.model.id ? 1 : 0.8))
+                            .cornerRadius(2)
+                            .accessibilityLabel("\(row.model.name), \(row.bench.title)")
+                            .accessibilityValue(ModelBrandStyle.formatValue(row.value, descriptor: row.bench))
+                    }
+                    .frame(height: max(165, CGFloat(shownModels.count) * 37))
                 }
-                .chartLegend(position: .bottom, spacing: 8)
-                .frame(height: max(180, CGFloat(shownModels.count) * 44))
-                .accessibilityIdentifier("chart-benchmark-bars")
 
-                // Explicit unavailable chips so missing scores are never mistaken for 0
-                if missingCount > 0 {
-                    Text("\(missingCount) unavailable measurement\(missingCount == 1 ? "" : "s") omitted (never shown as 0).")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
+                if let row = rows.first(where: { $0.model.id == selectedModelID && $0.bench.id == selectedBenchmark }) {
+                    chartCallout(model: row.model, metricText: row.bench.title,
+                                 secondaryText: ModelBrandStyle.formatValue(row.value, descriptor: row.bench),
+                                 deltaText: nil, badge: row.model.id == baselineModel?.id ? "Baseline" : nil,
+                                 onInspect: { onInspect(row.model) })
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 9) { legend }
+                    VStack(alignment: .leading, spacing: 3) { legend }
+                }
+                if unavailable > 0 {
+                    Text("\(unavailable) unavailable measurement\(unavailable == 1 ? "" : "s")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
+    }
+
+    private var legend: some View {
+        ForEach(Array(quality.enumerated()), id: \.element.id) { index, benchmark in
+            Label {
+                Text(benchmark.shortTitle).font(.caption)
+            } icon: {
+                Circle().fill(palette[index % palette.count]).frame(width: 7, height: 7)
+            }
+        }
+    }
+
+    private func distance(_ row: BarDatum, tap: CGPoint, proxy: ChartProxy, size: CGSize) -> CGFloat {
+        guard let y = proxy.position(forY: row.y), (0...size.height).contains(y),
+              let end = proxy.position(forX: row.value), let zero = proxy.position(forX: 0.0),
+              max(end, zero) >= 0, min(end, zero) <= size.width else { return .infinity }
+        let closest = min(max(tap.x, min(zero, end)), max(zero, end))
+        return hypot(closest - tap.x, y - tap.y)
     }
 }
 
@@ -849,6 +819,7 @@ private func chartCallout(
                 Text(model.name)
                     .font(.caption.weight(.bold))
                     .lineLimit(1)
+                    .accessibilityIdentifier("chart-selection-\(model.id)")
                 if let badge {
                     Text(badge)
                         .font(.system(size: 9, weight: .bold))
@@ -869,6 +840,7 @@ private func chartCallout(
         }
         Spacer(minLength: 4)
         Button("Details") { onInspect() }
+            .accessibilityIdentifier("chart-point-details")
             .font(.caption2.weight(.semibold))
             .buttonStyle(.bordered)
             .controlSize(.small)

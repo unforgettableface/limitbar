@@ -17,6 +17,17 @@ import WebKit
 
 enum ProviderSettings {
     private static let d = UserDefaults.standard
+
+    private static func key(_ v: Vendor, _ setting: String, _ account: ProviderAccountID?) -> String {
+        "provider.\(v.account(account).storageKey).\(setting)"
+    }
+
+    static func removeExtraSettings(_ v: Vendor, account: ProviderAccountID) {
+        guard account.slot != nil else { return }
+        for field in ["enabled", "bar", "givesResets", "signedIn", "org", "queryID", "actionID", "store"] {
+            d.removeObject(forKey: key(v, field, account))
+        }
+    }
     /// `defaults write … -bool`, `-string YES` and `-key YES` on the command line all count.
     private static func flag(_ k: String, default def: Bool) -> Bool { d.object(forKey: k) == nil ? def : d.bool(forKey: k) }
 
@@ -49,76 +60,81 @@ enum ProviderSettings {
 
     /// Fetched and shown at all. CLI vendors default on; web providers turn on at sign-in.
     /// Claude Duet is merged into Claude and automatically retires once `duetPromoActive()` turns false.
-    static func enabled(_ v: Vendor) -> Bool {
+    static func enabled(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool {
         if v == .duet { return enabled(.claude) && duetPromoActive() }
-        return flag("provider.\(v.rawValue).enabled", default: v.kind != .web)
+        return flag(key(v, "enabled", account), default: v.kind != .web)
     }
-    static func setEnabled(_ v: Vendor, _ on: Bool) {
+    static func setEnabled(_ v: Vendor, _ on: Bool, account: ProviderAccountID? = nil) {
         let k = v == .duet ? Vendor.claude : v
-        d.set(on, forKey: "provider.\(k.rawValue).enabled")
+        d.set(on, forKey: key(k, "enabled", account))
     }
 
     /// Shown in the menu bar (when enabled). Claude owns the single menu-bar icon; Duet never adds a second one.
-    static func inBar(_ v: Vendor) -> Bool {
+    static func inBar(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool {
         if v == .duet { return false }
-        return flag("provider.\(v.rawValue).bar", default: true)
+        return flag(key(v, "bar", account), default: true)
     }
-    static func setInBar(_ v: Vendor, _ on: Bool) {
+    static func setInBar(_ v: Vendor, _ on: Bool, account: ProviderAccountID? = nil) {
         let k = v == .duet ? Vendor.claude : v
-        d.set(on, forKey: "provider.\(k.rawValue).bar")
+        d.set(on, forKey: key(k, "bar", account))
     }
 
     private static func resetKeyVendor(_ v: Vendor) -> Vendor { v == .duet ? .claude : v }
 
     /// Shows an inline `+` button next to this provider on Limits to log a banked reset manually.
     /// Claude, Codex, and Grok Bot default on; any provider can be toggled under Providers.
-    static func givesResets(_ v: Vendor) -> Bool {
+    static func givesResets(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool {
         let k = resetKeyVendor(v)
-        return flag("provider.\(k.rawValue).givesResets", default: k == .claude || k == .codex || k == .grokBot)
+        return flag(key(k, "givesResets", account), default: k == .claude || k == .codex || k == .grokBot)
     }
-    static func setGivesResets(_ v: Vendor, _ on: Bool) {
+    static func setGivesResets(_ v: Vendor, _ on: Bool, account: ProviderAccountID? = nil) {
         let k = resetKeyVendor(v)
-        d.set(on, forKey: "provider.\(k.rawValue).givesResets")
+        d.set(on, forKey: key(k, "givesResets", account))
     }
 
     /// The user finished the sign-in window at least once since the last sign-out. The site decides whether the
     /// session is still good; this only tells "never signed in" from "expired".
-    static func signedIn(_ v: Vendor) -> Bool { d.bool(forKey: "provider.\(v.rawValue).signedIn") }
-    static func setSignedIn(_ v: Vendor, _ on: Bool) { d.set(on, forKey: "provider.\(v.rawValue).signedIn") }
+    static func signedIn(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool { d.bool(forKey: key(v, "signedIn", account)) }
+    static func setSignedIn(_ v: Vendor, _ on: Bool, account: ProviderAccountID? = nil) { d.set(on, forKey: key(v, "signedIn", account)) }
 
     /// Optional explicit Devin organization (internal `org-…`/`org_…` ID), for accounts with several:
     /// `defaults write io.github.dancik.limitbar provider.devin.org org_…`. Not a secret.
     /// Gemini web app's persisted UsagePageQuery id (a public build value, changes every Gemini deploy).
-    static var geminiQueryID: String? {
-        get { d.string(forKey: "provider.geminiapp.queryID").flatMap { WebParse.validQueryID($0) } }
-        set { d.set(newValue, forKey: "provider.geminiapp.queryID") }
+    static func geminiQueryID(_ account: ProviderAccountID) -> String? {
+        d.string(forKey: key(.geminiApp, "queryID", account)).flatMap(WebParse.validQueryID)
+    }
+    static func setGeminiQueryID(_ value: String?, _ account: ProviderAccountID) {
+        d.set(value, forKey: key(.geminiApp, "queryID", account))
     }
     /// claude.ai organization UUID the Duet page itself uses (learned from its own requests; not a secret).
     static var duetOrg: String? {
         get { d.string(forKey: "provider.duet.org").flatMap { $0.range(of: #"^[0-9a-f-]{36}$"#, options: .regularExpression) != nil ? $0 : nil } }
         set { d.set(newValue, forKey: "provider.duet.org") }
     }
-    static var devinOrg: String? {
-        let s = d.string(forKey: "provider.devin.org")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    static func devinOrg(_ account: ProviderAccountID) -> String? {
+        let s = d.string(forKey: key(.devin, "org", account))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return s.isEmpty ? nil : s
     }
 
     /// muse.ai's current subscription action ID: a public build hash from its JavaScript, not a credential.
-    static var museActionID: String? {
-        get { d.string(forKey: "provider.muse.actionID") }
-        set { d.set(newValue, forKey: "provider.muse.actionID") }
+    static func museActionID(_ account: ProviderAccountID) -> String? {
+        d.string(forKey: key(.muse, "actionID", account))
+    }
+    static func setMuseActionID(_ value: String?, _ account: ProviderAccountID) {
+        d.set(value, forKey: key(.muse, "actionID", account))
     }
 
     /// The identifier of the provider's private web data store; created on first use, dropped at sign-out.
-    static func storeID(_ v: Vendor, create: Bool) -> UUID? {
-        let k = "provider.\(v.rawValue).store"
-        if let s = d.string(forKey: k), let u = UUID(uuidString: s) { return u }
+    static func storeID(_ v: Vendor, create: Bool, account: ProviderAccountID? = nil,
+                        defaults: UserDefaults = .standard) -> UUID? {
+        let k = key(v, "store", account)
+        if let s = defaults.string(forKey: k), let u = UUID(uuidString: s) { return u }
         guard create else { return nil }
         let u = UUID()
-        d.set(u.uuidString, forKey: k)
+        defaults.set(u.uuidString, forKey: k)
         return u
     }
-    static func dropStoreID(_ v: Vendor) { d.removeObject(forKey: "provider.\(v.rawValue).store") }
+    static func dropStoreID(_ v: Vendor, account: ProviderAccountID? = nil) { d.removeObject(forKey: key(v, "store", account)) }
 }
 
 // MARK: - Sites
@@ -475,31 +491,34 @@ enum Backoff {
 
 @MainActor
 final class WebFetcher: NSObject, WKNavigationDelegate {
-    private static var running: [Vendor: WebFetcher] = [:]
+    private static var running: [ProviderAccountID: WebFetcher] = [:]
     private let vendor: Vendor
+    private let account: ProviderAccountID
     private var web: WKWebView?
     private var timer: Timer?
     private var completion: ((Envelope) -> Void)?
     private var script: String?
     private var args: [String: Any] = [:]
 
-    private init(_ v: Vendor, _ completion: @escaping (Envelope) -> Void) {
-        vendor = v; self.completion = completion
+    private init(_ v: Vendor, account: ProviderAccountID, _ completion: @escaping (Envelope) -> Void) {
+        vendor = v; self.account = account; self.completion = completion
     }
 
-    static func dataStore(_ v: Vendor) -> WKWebsiteDataStore? {
-        ProviderSettings.storeID(v, create: true).map { WKWebsiteDataStore(forIdentifier: $0) }
+    static func dataStore(_ v: Vendor, account: ProviderAccountID? = nil) -> WKWebsiteDataStore? {
+        guard !SignInWindow.isSigningOut(v.account(account)) else { return nil }
+        return ProviderSettings.storeID(v, create: true, account: account).map { WKWebsiteDataStore(forIdentifier: $0) }
     }
 
     /// One usage read. Calls back on the main thread exactly once, within `timeout`.
-    static func run(_ v: Vendor, script: String? = nil, args: [String: Any] = [:], anchor page: URL? = nil,
+    static func run(_ v: Vendor, account: ProviderAccountID? = nil, script: String? = nil, args: [String: Any] = [:], anchor page: URL? = nil,
                     timeout: TimeInterval = 30, _ completion: @escaping (Envelope) -> Void) {
-        guard running[v] == nil, let anchor = page ?? Site.anchor(v), Site.isFirstParty(anchor, v),
-              let store = dataStore(v) else {
+        let id = v.account(account)
+        guard running[id] == nil, let anchor = page ?? Site.anchor(v), Site.isFirstParty(anchor, v),
+              let store = dataStore(v, account: id) else {
             completion(.failure("network", "busy")); return
         }
-        let f = WebFetcher(v, completion)
-        running[v] = f
+        let f = WebFetcher(v, account: id, completion)
+        running[id] = f
         f.script = script; f.args = args
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = store
@@ -516,12 +535,16 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
         w.load(req)
     }
 
+    static func cancel(_ account: ProviderAccountID) {
+        running[account]?.finish(.failure("cancelled"))
+    }
+
     private func finish(_ e: Envelope) {
         guard let done = completion else { return }
         completion = nil
         timer?.invalidate(); timer = nil
         web?.stopLoading(); web?.navigationDelegate = nil; web = nil      // the web view lives only for this fetch
-        Self.running[vendor] = nil
+        Self.running[account] = nil
         done(e)
     }
 
@@ -544,16 +567,16 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
             finish(.failure("changed", "no reader")); return
         }
         let args: [String: Any] = self.script != nil ? self.args
-            : ["actionID": ProviderSettings.museActionID ?? "", "org0": ProviderSettings.devinOrg ?? "",
-               "qid0": ProviderSettings.geminiQueryID ?? ""]
+            : ["actionID": ProviderSettings.museActionID(account) ?? "", "org0": ProviderSettings.devinOrg(account) ?? "",
+               "qid0": ProviderSettings.geminiQueryID(account) ?? ""]
         webView.callAsyncJavaScript(script, arguments: args, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self, self.completion != nil else { return }
             switch result {
             case .success(let any):
                 let e = Envelope(any as? [String: Any] ?? [:])
-                if self.vendor == .muse, let id = e.actionID { ProviderSettings.museActionID = id }
+                if self.vendor == .muse, let id = e.actionID { ProviderSettings.setMuseActionID(id, self.account) }
                 if self.vendor == .geminiApp, let q = (any as? [String: Any])?["queryID"] as? String,
-                   let id = WebParse.validQueryID(q) { ProviderSettings.geminiQueryID = id }
+                   let id = WebParse.validQueryID(q) { ProviderSettings.setGeminiQueryID(id, self.account) }
                 self.finish(e)
             case .failure: self.finish(.failure("changed", "script error"))
             }
@@ -580,8 +603,11 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
 
 @MainActor
 final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
-    private static var open: [Vendor: SignInWindow] = [:]
+    private static var open: [ProviderAccountID: SignInWindow] = [:]
+    private static var signingOut: Set<ProviderAccountID> = []
+    static func isSigningOut(_ account: ProviderAccountID) -> Bool { signingOut.contains(account) }
     private let vendor: Vendor
+    private let account: ProviderAccountID
     private let window: NSWindow
     private let web: WKWebView
     private let onClose: () -> Void
@@ -594,9 +620,13 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     private var lastVerifyProbe = Date.distantPast
     private var verifyInFlight = false
     private var probeVerified = false
+    private var cancelled = false
 
-    static func show(_ v: Vendor, autoCloseOnVerify: Bool = false, onClose: @escaping () -> Void) {
-        if let w = open[v] {
+    static func show(_ v: Vendor, account: ProviderAccountID? = nil, label: String? = nil,
+                     autoCloseOnVerify: Bool = false, onClose: @escaping () -> Void) {
+        let id = v.account(account)
+        guard !isSigningOut(id) else { return }
+        if let w = open[id] {
             if autoCloseOnVerify {
                 w.autoCloseOnVerify = true
                 w.startAutoVerifyTimerIfNeeded()
@@ -606,9 +636,9 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        guard let url = Site.signIn(v), let store = WebFetcher.dataStore(v) else { return }
-        let s = SignInWindow(v, store: store, autoCloseOnVerify: autoCloseOnVerify, onClose: onClose)
-        open[v] = s
+        guard let url = Site.signIn(v), let store = WebFetcher.dataStore(v, account: id) else { return }
+        let s = SignInWindow(v, account: id, label: label, store: store, autoCloseOnVerify: autoCloseOnVerify, onClose: onClose)
+        open[id] = s
         s.web.load(URLRequest(url: url))
         s.window.center()
         s.window.makeKeyAndOrderFront(nil)
@@ -616,18 +646,38 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     }
 
     /// Deletes the provider's whole private web store (cookies, local storage, cache).
-    static func signOut(_ v: Vendor, done: @escaping () -> Void) {
-        open[v]?.window.close()
-        ProviderSettings.setSignedIn(v, false)
-        if v == .muse { ProviderSettings.museActionID = nil }
-        if v == .geminiApp { ProviderSettings.geminiQueryID = nil }
-        guard let id = ProviderSettings.storeID(v, create: false) else { done(); return }
-        ProviderSettings.dropStoreID(v)
-        WKWebsiteDataStore.remove(forIdentifier: id) { _ in DispatchQueue.main.async { done() } }
+    static func signOut(_ v: Vendor, account: ProviderAccountID? = nil, done: @escaping (Bool) -> Void) {
+        let id = v.account(account)
+        guard signingOut.insert(id).inserted else { return }
+        open[id]?.cancelled = true
+        open[id]?.window.close()
+        WebFetcher.cancel(id)
+        guard let storeID = ProviderSettings.storeID(v, create: false, account: id) else {
+            finishSignOut(v, id: id, removed: true, done: done)
+            return
+        }
+        DispatchQueue.main.async {
+            WKWebsiteDataStore.remove(forIdentifier: storeID) { error in
+                let removed = error == nil
+                DispatchQueue.main.async { finishSignOut(v, id: id, removed: removed, done: done) }
+            }
+        }
     }
 
-    private init(_ v: Vendor, store: WKWebsiteDataStore, autoCloseOnVerify: Bool, onClose: @escaping () -> Void) {
-        vendor = v; self.autoCloseOnVerify = autoCloseOnVerify; self.onClose = onClose
+    private static func finishSignOut(_ v: Vendor, id: ProviderAccountID, removed: Bool, done: (Bool) -> Void) {
+        signingOut.remove(id)
+        if removed {
+            ProviderSettings.setSignedIn(v, false, account: id)
+            if v == .muse { ProviderSettings.setMuseActionID(nil, id) }
+            if v == .geminiApp { ProviderSettings.setGeminiQueryID(nil, id) }
+            ProviderSettings.dropStoreID(v, account: id)
+        }
+        done(removed)
+    }
+
+    private init(_ v: Vendor, account: ProviderAccountID, label: String?, store: WKWebsiteDataStore,
+                 autoCloseOnVerify: Bool, onClose: @escaping () -> Void) {
+        vendor = v; self.account = account; self.autoCloseOnVerify = autoCloseOnVerify; self.onClose = onClose
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = store
         // Some identity providers refuse embedded views without a browser-style product token.
@@ -636,7 +686,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 740),
                           styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
         super.init()
-        window.title = "Sign in to \(v.product) — close this window when you're done"
+        window.title = "Sign in to \(label ?? v.product) — close this window when you're done"
         window.isReleasedWhenClosed = false
         window.delegate = self
         web.navigationDelegate = self
@@ -668,7 +718,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     /// Probes the vendor's isolated session once the sign-in window settles on the first-party origin.
     /// Automatically closes the Porter-opened window only after an authoritative `.ok` read succeeds.
     private func runAutoVerifyProbe() {
-        guard autoCloseOnVerify, Self.open[vendor] === self, !verifyInFlight else { return }
+        guard autoCloseOnVerify, Self.open[account] === self, !verifyInFlight else { return }
         let grokUnifiedHost = vendor == .grokBot && web.url?.host?.lowercased() == "cursor.com"
         guard Site.isFirstParty(web.url, vendor) || grokUnifiedHost else { return }
         guard Date().timeIntervalSince(lastVerifyProbe) >= 4.5 else { return }
@@ -677,7 +727,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         let finishProbe: (Bool) -> Void = { [weak self] verified in
             guard let self = self else { return }
             self.verifyInFlight = false
-            guard verified, self.autoCloseOnVerify, Self.open[self.vendor] === self else { return }
+            guard verified, self.autoCloseOnVerify, Self.open[self.account] === self else { return }
             self.probeVerified = true
             self.window.close()
         }
@@ -688,7 +738,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
                 if case .ok = WebParse.duetPromo(env) { finishProbe(true) } else { finishProbe(false) }
             }
         } else {
-            WebFetcher.run(vendor, timeout: 25) { [vendor] env in
+            WebFetcher.run(vendor, account: account, timeout: 25) { [vendor] env in
                 finishProbe(WebParse.snapshot(vendor, env).0.state == .ok)
             }
         }
@@ -717,7 +767,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         let out: [String: Any] = ["at": ISO8601DateFormatter().string(from: Date()),
                                   "pages": pages.sorted(), "requests": seen.sorted()]
         if let d = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) {
-            Paths.write(d, to: "\(Paths.cache)/\(vendor.rawValue)-discovery.json")
+            Paths.write(d, to: "\(Paths.cache)/\(account.storageKey.replacingOccurrences(of: "/", with: "-"))-discovery.json")
         }
     }
 
@@ -759,12 +809,18 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         verifyDebounce?.invalidate(); verifyDebounce = nil
         for (v, w) in popups { v.stopLoading(); w.orderOut(nil); w.contentView = nil }
         popups = [:]
-        if vendor == .duet || vendor == .geminiApp || vendor == .grokBot { let me = self; collect { me.saveDiscovery() } }
+        if !cancelled, vendor == .duet || vendor == .geminiApp || vendor == .grokBot { let me = self; collect { me.saveDiscovery() } }
         web.stopLoading()
-        Self.open[vendor] = nil
+        Self.open[account] = nil
+        if cancelled {
+            web.navigationDelegate = nil
+            web.uiDelegate = nil
+            window.contentView = nil
+            return
+        }
         if !autoCloseOnVerify || probeVerified {
-            ProviderSettings.setSignedIn(vendor, true)
-            ProviderSettings.setEnabled(vendor, true)
+            ProviderSettings.setSignedIn(vendor, true, account: account)
+            ProviderSettings.setEnabled(vendor, true, account: account)
         }
         onClose()
     }

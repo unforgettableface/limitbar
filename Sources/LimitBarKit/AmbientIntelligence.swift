@@ -388,6 +388,16 @@ public struct ModelAllowanceItem: Identifiable, Hashable, Sendable {
 
 public enum AmbientIntelligence {
 
+    private static func explicitPoolKey(for quota: ProviderQuota) -> String? {
+        if let uuid = quota.sharedBillingPool {
+            return uuid.uuidString.lowercased()
+        }
+        if let pool = quota.billingPoolID, !pool.isEmpty {
+            return pool
+        }
+        return nil
+    }
+
     /// Deduplicates shared quota pools so shared providers (e.g., Claude Duet → Claude, or Grok Build ↔ Grok Bot on
     /// unified xAI billing) are NEVER double-counted.
     public static func deduplicatedReadings(_ readings: [ProviderReading], now: Date) -> [ProviderReading] {
@@ -397,10 +407,10 @@ public enum AmbientIntelligence {
             guard let host = r.quota.sharedWith else { return true }
             return !presentIDs.contains(host)
         }
-        // Also deduplicate readings carrying the same non-empty `billingPoolID` (keeps the best reading per pool).
+        // Also deduplicate readings carrying the same explicit billing pool (UUID or canonical billingPoolID).
         var bestByPool: [String: ProviderReading] = [:]
         for r in withoutExplicitChildren {
-            guard let pool = r.quota.billingPoolID, !pool.isEmpty else { continue }
+            guard let pool = explicitPoolKey(for: r.quota) else { continue }
             if let existing = bestByPool[pool] {
                 if QuotaMerge.better(r, than: existing) { bestByPool[pool] = r }
             } else {
@@ -409,7 +419,7 @@ public enum AmbientIntelligence {
         }
         var seenPools = Set<String>()
         return withoutExplicitChildren.filter { r in
-            guard let pool = r.quota.billingPoolID, !pool.isEmpty else { return true }
+            guard let pool = explicitPoolKey(for: r.quota) else { return true }
             guard bestByPool[pool]?.id == r.id else { return false }
             return seenPools.insert(pool).inserted
         }
@@ -429,13 +439,13 @@ public enum AmbientIntelligence {
                 acc[host, default: []].append(r.id)
             }
         }
-        // Record pool siblings collapsed via `billingPoolID` as well.
+        // Record pool siblings collapsed via explicit billing pool as well.
         let hostByPool: [String: ProviderID] = Dictionary(uniqueKeysWithValues: deduped.compactMap { r in
-            guard let p = r.quota.billingPoolID, !p.isEmpty else { return nil }
+            guard let p = explicitPoolKey(for: r.quota) else { return nil }
             return (p, r.id)
         })
         for r in readings where !dedupedIDs.contains(r.id) {
-            if let p = r.quota.billingPoolID, let host = hostByPool[p], host != r.id,
+            if let p = explicitPoolKey(for: r.quota), let host = hostByPool[p], host != r.id,
                !(sharedChildrenByHost[host]?.contains(r.id) ?? false) {
                 sharedChildrenByHost[host, default: []].append(r.id)
             }

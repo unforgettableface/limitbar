@@ -4,15 +4,17 @@ import Foundation
 public struct BankedReset: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public var provider: String
+    public var accountID: ProviderAccountID?
     public var count: Int
     public var date: Date
     public var includesTime: Bool
     public var timeZoneID: String
 
-    public init(id: UUID = UUID(), provider: String, count: Int = 1, date: Date,
+    public init(id: UUID = UUID(), provider: String, accountID: ProviderAccountID? = nil, count: Int = 1, date: Date,
                 includesTime: Bool, timeZone: TimeZone) {
         self.id = id
         self.provider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accountID = accountID
         self.count = count
         self.date = includesTime ? date : Self.calendar(timeZone).startOfDay(for: date)
         self.includesTime = includesTime
@@ -121,11 +123,11 @@ public struct BankedReset: Identifiable, Codable, Equatable, Sendable {
         var result = existing
         for var row in incoming {
             if let index = result.firstIndex(where: {
-                $0.provider.caseInsensitiveCompare(row.provider) == .orderedSame &&
+                Self.sameAccount($0, row) &&
                 $0.includesTime == row.includesTime && $0.date == row.date &&
                 (row.includesTime || $0.timeZoneID == row.timeZoneID)
             }) {
-                row = Self(id: result[index].id, provider: row.provider, count: row.count,
+                row = Self(id: result[index].id, provider: row.provider, accountID: row.accountID, count: row.count,
                            date: row.date, includesTime: row.includesTime, timeZone: row.timeZone)
                 result[index] = row
             } else {
@@ -133,6 +135,12 @@ public struct BankedReset: Identifiable, Codable, Equatable, Sendable {
             }
         }
         return result
+    }
+
+    private static func sameAccount(_ lhs: Self, _ rhs: Self) -> Bool {
+        if let left = lhs.accountID, let right = rhs.accountID { return left == right }
+        return lhs.accountID?.slot == nil && rhs.accountID?.slot == nil &&
+            lhs.provider.caseInsensitiveCompare(rhs.provider) == .orderedSame
     }
 
     public struct ImportError: LocalizedError {

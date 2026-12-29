@@ -50,7 +50,7 @@ final class CompanionStore: ObservableObject {
             settings.debugTier = .pro
             settings.selection = ProviderSelection()
             #if os(iOS)
-            RoomTracking.shared.refresh(snapshot.readings)
+            RoomTracking.shared.refresh(ClaudeDuetMerge.apply(snapshot.accountReadings, now: now))
             #endif
             return
         }
@@ -62,7 +62,8 @@ final class CompanionStore: ObservableObject {
         recordResetPacing(in: snapshot.readings)
         recordQuotaHistory(in: snapshot.readings)
         #if os(iOS)
-        RoomTracking.shared.refresh(readings, macIsSilent: macIsSilent && snapshot.hasRealData)
+        RoomTracking.shared.refresh(ClaudeDuetMerge.apply(snapshot.accountReadings, now: now),
+                                    macIsSilent: macIsSilent && snapshot.hasRealData)
         #endif
         #if DEBUG
         importDebugEnvelope()
@@ -104,7 +105,7 @@ final class CompanionStore: ObservableObject {
     var lockedReadings: [ProviderReading] { readings.filter { !tracked.contains($0.id) } }
     /// Known Roomies providers not yet exported by the user's Mac (so iOS can discover & enable Grok, Grok Bot, etc.).
     var availableCatalogProviders: [ProviderCatalogEntry] {
-        let syncedIDs = Set(readings.map(\.id))
+        let syncedIDs = Set(snapshot.accountReadings.map { $0.id.vendorID })
         return ProviderCatalogEntry.all.filter { !syncedIDs.contains($0.id) }
     }
     /// Fixture-safe readings for AmbientIntelligence surfaces (simulator fixtures explicitly tagged `.fixture`).
@@ -443,7 +444,8 @@ final class CompanionStore: ObservableObject {
     private func persist(reloadWidgets: Bool) {
         try? files.saveState(snapshot)
         #if os(iOS)
-        RoomTracking.shared.refresh(readings, macIsSilent: macIsSilent && snapshot.hasRealData)
+        RoomTracking.shared.refresh(ClaudeDuetMerge.apply(snapshot.accountReadings, now: now),
+                                    macIsSilent: macIsSilent && snapshot.hasRealData)
         #if canImport(WatchConnectivity)
         WatchSyncBridge.shared.push(
             snapshot: snapshot,

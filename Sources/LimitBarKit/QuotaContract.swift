@@ -166,6 +166,12 @@ public struct QuotaBalance: Codable, Hashable, Sendable {
 /// One provider's normalized state as the Mac last knew it.
 public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
     public var id: ProviderID
+    /// Optional extension for a collector-managed login slot and explicitly shared allowance.
+    public var accountSlot: UUID?
+    public var sharedBillingPool: UUID?
+    public var accountID: ProviderAccountID { ProviderAccountID(provider: id, slot: accountSlot) }
+    public var selectionID: ProviderID { ProviderID(accountID.storageKey) }
+    public var billingPool: ProviderBillingPool { ProviderBillingPool(account: accountID, shared: sharedBillingPool) }
     public var name: String              // "Claude", "Gemini App"
     public var product: String?          // "Claude Code", "Gemini app subscription"
     public var kind: ProviderKind
@@ -202,7 +208,9 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
                 balances: [QuotaBalance] = [], notes: [String] = [], measuredAt: Date? = nil, issue: String? = nil,
                 isCarriedOver: Bool = false, sharedWith: ProviderID? = nil, billingPoolID: String? = nil,
                 bankedResets: [Date]? = nil,
-                subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil) {
+                subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil,
+                accountSlot: UUID? = nil, sharedBillingPool: UUID? = nil) {
+        self.accountSlot = accountSlot; self.sharedBillingPool = sharedBillingPool
         self.id = id; self.name = name; self.product = product; self.kind = kind; self.status = status
         self.plan = plan; self.headlineWindowID = headlineWindowID; self.windows = windows; self.balances = balances
         self.notes = notes; self.measuredAt = measuredAt; self.issue = issue; self.isCarriedOver = isCarriedOver
@@ -212,11 +220,14 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, product, kind, status, plan, headlineWindowID, windows, balances, notes, measuredAt, issue,
-             isCarriedOver, sharedWith, billingPoolID, bankedResets, subscriptionRenewalAt, promoExpiresAt
+             isCarriedOver, sharedWith, billingPoolID, bankedResets, subscriptionRenewalAt, promoExpiresAt,
+             accountSlot, sharedBillingPool
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = try c.decode(ProviderID.self, forKey: .id)
+        accountSlot = try c.decodeIfPresent(UUID.self, forKey: .accountSlot)
+        sharedBillingPool = try c.decodeIfPresent(UUID.self, forKey: .sharedBillingPool)
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? id.rawValue
         product = try c.decodeIfPresent(String.self, forKey: .product)
         kind = try c.decodeIfPresent(ProviderKind.self, forKey: .kind) ?? .unknown
@@ -255,15 +266,24 @@ public struct QuotaEnvelope: Codable, Hashable, Sendable {
     /// changed, so an old `generatedAt` means the Mac (or its sync) is offline.
     public var generatedAt: Date
     public var source: SourceDevice
+    /// Legacy projection: at most one original slot per vendor.
     public var providers: [ProviderQuota]
+    public var additionalAccounts: [ProviderQuota]?
+    /// A modern collector's original slots belong to that collector. Historical envelopes omitted this
+    /// declaration and treated a vendor as one cross-Mac reading.
+    public var accountScoped: Bool?
+    public var allAccounts: [ProviderQuota] { providers + (additionalAccounts ?? []) }
 
-    public init(origin: DataOrigin, generatedAt: Date, source: SourceDevice, providers: [ProviderQuota]) {
+    public init(origin: DataOrigin, generatedAt: Date, source: SourceDevice, providers: [ProviderQuota],
+                additionalAccounts: [ProviderQuota]? = nil, accountScoped: Bool? = nil) {
         self.schema = QuotaContract.schema; self.version = QuotaContract.version
         self.origin = origin; self.generatedAt = generatedAt; self.source = source; self.providers = providers
+        self.additionalAccounts = additionalAccounts
+        self.accountScoped = accountScoped
     }
 
     /// The same content, ignoring when it was assembled: used to skip publishing identical state.
     public func sameContent(as other: QuotaEnvelope) -> Bool {
-        origin == other.origin && source == other.source && providers == other.providers
+        origin == other.origin && source == other.source && providers == other.providers && additionalAccounts == other.additionalAccounts && accountScoped == other.accountScoped
     }
 }
