@@ -209,6 +209,12 @@ final class Store: ObservableObject {
         uniquePools(visibleVendors.filter { ProviderSettings.inBar($0, account: accounts.selected(for: $0)) })
     }
 
+    /// Single shared queue projection for both the Limits list and the menu bar.
+    var providerQueue: ProviderQueue {
+        ProviderQueue(installed: installed, snapshots: snaps, duetActive: ProviderSettings.duetPromoActive(),
+                      barCandidates: inBar)
+    }
+
     private var visibleVendors: [Vendor] {
         Vendor.allCases.filter { v in
             let id = accounts.selected(for: v)

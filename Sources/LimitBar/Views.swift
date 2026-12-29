@@ -64,23 +64,30 @@ private func isStale(_ s: Snapshot?) -> Bool {
 
 struct TrayView: View {
     @ObservedObject var store: Store
+    @ObservedObject var ui: PanelState
 
     var body: some View {
+        let queue = store.providerQueue
+        let now = Date()
+        let ordered = queue.orderedVendors(sort: ui.sort, now: now)
+        let barVendors = queue.menuBarVendors(in: ordered, sort: ui.sort, now: now) { v in
+            ProviderSettings.inBar(v, account: store.accounts.selected(for: v))
+        }
         HStack(spacing: 8) {
-            ForEach(store.inBar, id: \.self) { v in
-                let s = v == .claude
-                    ? mergedClaudeSnapshot(claude: store.snaps[.claude], duet: store.snaps[.duet])
-                    : store.snaps[v]
+            ForEach(barVendors, id: \.self) { v in
+                let s = queue.snapshot(for: v)
                 let barImg = Marks.menuBarImage(v)
                 HStack(spacing: 3) {
                     Image(nsImage: barImg).renderingMode(barImg.isTemplate ? .template : .original).resizable()
                         .interpolation(.high).frame(width: 13, height: 13)
+                        .accessibilityLabel(v.name)
                     digit(s)
                     if store.barResetTimes, let left = resetText(s) {
                         Text(left).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
                             .accessibilityLabel("resets in \(left)")
                     }
                 }
+                .accessibilityIdentifier("tray-vendor-\(v.rawValue)")
             }
             if store.barBankedReset, let b = store.bankedResets.first,
                let left = CompactCountdown.text(to: b.expiryBoundary, now: Date()) {
@@ -176,8 +183,9 @@ final class PanelState: ObservableObject {
 
     @Published var page: Page { didSet { UserDefaults.standard.set(page.rawValue, forKey: "panelPage") } }
     @Published var range: Range { didSet { UserDefaults.standard.set(range.rawValue, forKey: "usageRange") } }
-    /// How the Limits page orders providers (the same choices as on the iPhone).
-    @Published var sort: ProviderSort { didSet { UserDefaults.standard.set(sort.rawValue, forKey: "limitsSort") } }
+    /// Shared by Limits and the menu bar. Keep the original key for existing installations.
+    @Published var sort: ProviderSort { didSet { defaults.set(sort.rawValue, forKey: "limitsSort") } }
+    private let defaults: UserDefaults
     /// The tallest the panel may be on this screen, and whether its content needs to scroll to fit;
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
@@ -199,10 +207,11 @@ final class PanelState: ObservableObject {
     /// The provider a banked reset is being typed in for; nil = the form is closed.
     @Published var addingReset: Vendor?
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
         range = Range(rawValue: UserDefaults.standard.string(forKey: "usageRange") ?? "") ?? .week
-        sort = ProviderSort(rawValue: UserDefaults.standard.string(forKey: "limitsSort") ?? "") ?? .standard
+        sort = ProviderSort(rawValue: defaults.string(forKey: "limitsSort") ?? "") ?? .standard
         if let raw = UserDefaults.standard.string(forKey: "panelLook"), let saved = Look(rawValue: raw) {
             look = saved
         } else {
@@ -278,39 +287,13 @@ struct PanelView: View {
         .padding(.horizontal, PanelSurface.outerPadding)
     }
 
-    private var limitsVendors: [Vendor] {
-        var out: [Vendor] = []
-        var sawClaude = false
-        for v in store.installed {
-            if v == .claude || v == .duet {
-                if !sawClaude {
-                    out.append(.claude)
-                    sawClaude = true
-                }
-            } else {
-                out.append(v)
-            }
-        }
-        return out
-    }
-
-    private func limitsSnapshot(for v: Vendor) -> Snapshot? {
-        guard v == .claude else { return store.snaps[v] }
-        guard ProviderSettings.enabled(.claude) else { return nil }
-        return mergedClaudeSnapshot(claude: store.snaps[.claude], duet: store.snaps[.duet])
-    }
-
-    private func limitsQuota(for v: Vendor) -> ProviderQuota {
-        limitsSnapshot(for: v).map(CompanionExport.provider)
-            ?? ProviderQuota(id: ProviderID(v.rawValue), name: v.name, kind: v.kind == .web ? .web : .cli, status: .unknown)
-    }
-
     private func limitsBusy(for v: Vendor) -> Bool {
         v == .claude ? (store.busy.contains(.claude) || store.busy.contains(.duet)) : store.busy.contains(v)
     }
 
     @ViewBuilder private var limits: some View {
-        let cards = limitsVendors
+        let queue = store.providerQueue
+        let cards = queue.vendors
         let now = Date()
         let typed = Set(store.manualResets.map(\.id))
         let resetVendors = cards.filter { ProviderSettings.givesResets($0, account: store.accounts.selected(for: $0)) }
@@ -321,8 +304,8 @@ struct PanelView: View {
                          add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
                 .panelCard()
         }
-        let rows = BankedReset.interleave(ui.sort.apply(to: cards, now: now, quota: limitsQuota), banked: store.bankedResets,
-                                          sort: ui.sort, now: now, quota: limitsQuota)
+        let rows = BankedReset.interleave(queue.orderedVendors(sort: ui.sort, now: now), banked: store.bankedResets,
+                                          sort: ui.sort, now: now, quota: queue.quota)
         let firstBankedID: UUID? = rows.compactMap { if case .banked(let b) = $0 { return b.id } else { return nil } }.first
         ForEach(rows, id: \.rowID) { row in
             switch row {
@@ -334,7 +317,7 @@ struct PanelView: View {
                     .panelCard()
             case .card(let v):
                 let account = store.accounts.selected(for: v)
-                VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
+                VendorSection(vendor: v, snap: queue.snapshot(for: v), busy: limitsBusy(for: v),
                               accountName: store.accountLabel(v, id: account),
                               signIn: {
                                   let target: Vendor = v == .claude ? .duet : v

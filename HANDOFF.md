@@ -2,9 +2,17 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 29, 2026 — Reconciled V33 candidate)
+## State (December 29, 2026 — Reconciled V33 candidate + Mac menu bar queue sort)
 
-- **Branch & version:** `agy/roomies-grok-watch-refill-20261229` reconciled over `origin/main` (`351494f`), AGY checkpoint `ea863c8`, and Codex PR #7 `codex/roomies-accounts-charts-20261229` (`3c96932`). Companion & Watch & Sync bumped to **V33 (33)** (`test/roomies-V33`); Mac menu bar app remains `1.1.0`.
+- **Branch & version:** `agy/roomies-v33-menu-queue-20261229` built cleanly on top of V33 `ef2f76b` (`test/roomies-V33`, which reconciled `origin/main` `351494f`, AGY `ea863c8`, and Codex PR #7 `3c96932`) and now reconciles prior Mac menu-bar queue sorting commit `873d2206` into the multi-account architecture. Companion & Watch & Sync remain **V33 (33)** (no unnecessary iPhone reinstalls); Mac menu bar app remains `1.1.0` (app icon unchanged).
+- **Reconciled Mac menu bar queue sort (`873d2206` → multi-account `ProviderQueue`):**
+  - Added single shared `ProviderQueue` projection (`Sources/LimitBar/ProviderQueue.swift`) used by both `PanelView` (Limits queue) and `TrayView` (menu bar) through the existing `ProviderSort.apply(to:now:quota:)` engine (no second sorting engine).
+  - Preserved multi-account `Store.inBar` shared-pool fallback (`barCandidates: inBar`), account-scoped `ProviderSettings.inBar(_:account:)`, `PanelState(defaults:)` keeping the existing `"limitsSort"` key, immediate status-item resize on `store.objectWillChange` / `ui.$sort`, and 60s time-based rank refresh when `ui.sort != .standard`.
+  - Added `tests/LimitBarCollectorTests/ProviderQueueTests.swift` covering all 3 tests from `873d2206` plus multi-account shared-pool bar fallback (`4/4` passed).
+- **Live Mac menu bar verification & rollback:**
+  - Prior V33 (`ef2f76b`) `/Applications/LimitBar.app` and baseline defaults backed up externally for rollback before installing the updated strict-signed Release `LimitBar.app` (`1.1.0`).
+  - Targeted SwiftPM tests (`ProviderQueueTests` 4/4, `AccountSessionTests` 2/2, `ProviderAccountTests` + `ProviderSortTests` + `Grok/Refill` 22/22, `CloudAccountRecordTests` 1/1, `PorterRouteTests` 1/1) and all 5 Mac shell suites (`states.sh`, `web.sh`, `companion.sh`, `sandbox.sh`, `usage.sh`) passed against the Release app bundle.
+  - Verified live on the installed Mac menu bar + panel: expiring-first (`weekSoonest` and `fiveHourSoonest`), `useFirst`, and `standard` orders immediately match the Limits queue; toggling menu-bar visibility filters (`Providers` → `In menu bar`) updates the bar immediately; both selected sort and visibility filters survive full quit & cold relaunch; existing user settings (`limitsSort = weekSoonest`, Antigravity hidden from bar, Devin visible) were restored and read back cleanly alongside live Production CloudKit sync (`records: 1, rejected: 0`).
 - **Grok Build + Grok Bot live collector, shared xAI pool & iOS enablement:**
   - Replaced legacy guessed 404 Grok Bot URLs with verified first-party `grok.com/dashboard/api` endpoints (`POST /dashboard/api/dashboard/get-sand-usage-status`, `POST /dashboard/api/dashboard/get-current-period-usage`, `GET /dashboard/api/usage-summary`, `GET /dashboard/api/auth/me`) in isolated `WKWebsiteDataStore`, plus `GrokUsageParser` support for `grok 2.0.25` JSON (`planUsage`, nested `onDemand`, `managedByTeam`, `isUnifiedBillingUser`) and protobuf `{seconds, nanos}` resets. Strict anti-fabrication guards refuse `noBillingData`, `apiKey`, `Int32.max` sentinel caps, and pooled enterprise allowances without individual limits.
   - Added explicit shared xAI pool linking (`billingPoolID = "xai-unified"` + deterministic `ProviderBillingPool.xaiUnifiedPoolID`) across `CompanionExport`, `QuotaMerge`, and `AmbientIntelligence` so shared Grok Build / Grok Bot entitlements never double-count capacity while preserving independent multi-account slots.
@@ -29,7 +37,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - **Genuine Grok / Grok Bot live quota readback:** Local `grok 2.0.25` auth expired (`grok login` required) and isolated Roomies `Grok Bot` WebKit store has never been signed in (sign in via Mac **Providers → Grok Bot → Sign in…** or tap **Enable** on iPhone **Providers** to open it on Mac). Once signed in, verify live percentage + reset timestamp + shared xAI pool deduplication.
   - **Apple Watch live on-wrist sync:** Embedded `LimitBarWatch.app` (`33`) is signed and provisioned for the paired Watch inside the installed primary phone build; wake/sync the paired Watch to confirm on-wrist installation and live quota/expiry sync.
   - **Tablet install:** Paired tablet was locked (`RemotePairingError 1016`); unlock when convenient to install V33.
-  - **Branch promotion:** Reconciled V33 commit is pushed to `agy/roomies-grok-watch-refill-20261229` and tagged `test/roomies-V33` (not yet merged to `main` pending owner sign-in/on-wrist check).
+  - **Branch promotion:** Reconciled V33 + Mac menu-bar queue sort candidate is pushed to `agy/roomies-v33-menu-queue-20261229` (on top of `ef2f76b` / `test/roomies-V33`; not yet merged to `main` pending owner sign-in/on-wrist check).
 
 ## Decisions
 
