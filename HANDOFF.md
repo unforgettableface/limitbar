@@ -2,6 +2,30 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
+## State (December 28, 2026)
+
+- **Branch & version:** `dot/porter-muse-reconnect-20261228` (reconciled over `origin/main` `a0c03dd` / V32 and Muse Porter leaf `7af9d90`, promoted cleanly without rewriting history; Mac Roomies app remains `1.1.0`, Porter V1 broker `porter-auth-broker` `1.0.0`).
+- **What shipped — Porter Universal Authentication Broker V1 (`PorterKit`, `porter` CLI/MCP, `scripts/porter-messages-helper.py`, `docs/PORTER.md`):**
+  - Single challenge-driven authentication engine exposed over stdio JSON-RPC 2.0 MCP (`~/.local/bin/porter mcp`) with 6 agent-safe tools (`porter_inspect`, `porter_authenticate`, `porter_status`, `porter_verify_resume`, `porter_cancel`, `porter_list_capabilities`) and owner-only CLI commands (`enroll-account`, `owner-approve`, `resume`, `daemon-start`) strictly excluded from MCP.
+  - Hard zero-secret boundary: macOS Keychain-only credential storage (`MacOSKeychainStore` via `/usr/bin/security -i` with deterministic `porter-b64:` encoding), HMAC-SHA256 scoped `resume_token` (`prt_res_...`), `PorterRedactor.assertRedacted` gate on receipts/pending state/MCP output, and `OTPBroker` enforcing strict recipient binding, sender attribution, baseline `ROWID`/message-ID freshness, single-claim CAS, pre-fill single-submission arming, cross-process locks/cancellation, and SHA-256 consumed-code ledger.
+  - Generalized Roomies native Porter route (`roomies-porter://reconnect/<vendor>` across all 7 web vendors in `LimitBarKit/PorterRoute.swift`) with strict `enabled` + `expired`/`signedOut` (and Duet `promoExpired`) gating and `SignInWindow` `autoCloseOnVerify` + `probeVerified` close guard (`AppDelegate.swift`, `Store.swift`, `Web.swift`).
+  - Owner-only read-only Messages LaunchAgent (`local.porter.broker` running `scripts/porter-messages-helper.py` on `0600` `porter.sock` with `LOCAL_PEERCRED` peer-UID check and `?mode=ro` `chat.db` access).
+- **Verification passed:**
+  - Full SwiftPM (`swift test`): **145/145** passed (`PorterKitTests` **25/25** across 9 adversarial/contract/hardening suites, `LimitBarKitTests` **116+1**, `LimitBarCloudTests` **3/3**).
+  - Rebuilt & signed Roomies Mac `LimitBar.app` (`codesign --verify --strict`, installed to `/Applications/LimitBar.app`); all 5 Mac shell suites passed (`states.sh`, `web.sh`, `companion.sh`, `sandbox.sh`, `usage.sh`).
+  - Multiplatform `LimitBarCompanion` iOS Simulator (`arm64`) `xcodebuild` **BUILD SUCCEEDED** (Roomies preserved).
+  - Independent `research` subagent adversarial review completed; all 11 security/regression findings fixed and covered by `SecurityHardeningTests`.
+  - **Live authorized flows verified (sanitized receipts stored privately outside Git):**
+    - **Flow 1 (Muse / Roomies session recovery):** Passed live window reconnect + auto-close (`prt_rcpt_99379a64b20609ca`, `measuredAt: 2026-12-28T19:54:10Z`) and healthy session reuse (`prt_rcpt_0d4d5b02d012f289`).
+    - **Flow 2 (Email OTP — Vercel + connected Gmail):** Passed live via `porter mcp` (`prt_rcpt_9372734238f3f96a`, `singleSubmissionArmed: true`, `otpChannel: "email"`, `porter_verify_resume` authorized=true / wrong-caller=false, disposable incognito window closed).
+    - **Flow 4 (GitHub Device Authorization — Public Paper):** Passed all 3 proofs live (`prt_rcpt_a699e3d6bf6f2878`, `prt_rcpt_baad90d74d654ecf`): MCP halted at `human_required`/`new_access_grant` (`read:user` only), owner-only CLI approval stored bearer token in Keychain and verified live `GET /api/me/tokens` `HTTP 200`, disposable Chrome tab closed, and follow-up `recover_session` verified immediate `existing_session_recovery` from Keychain.
+    - **Flow 3 (Messages SMS/iMessage OTP — Ring + `local.porter.broker`):** Verified live `chat.db?mode=ro` daemon (`max_rowid: 311945`, `ring` SMS attribution), live Ring Step 1 email submit, live `accountMatch: "matched"`, pre-trigger `ROWID` capture, and `human_required` (`password_keychain`) boundary (`prt_rcpt_9ce003a73a24dff6`). Owner elected to skip the live Ring Touch ID unlock step; disposable Ring tab closed cleanly via `porter cancel`. End-to-end Messages SMS OTP binding/readback verified via unit suite.
+  - Leakcheck on `origin/main..HEAD` + all saved receipts verified **0 hits**.
+- **Untested / remaining gaps:**
+  - Live post-Touch-ID Ring SMS OTP resume (`porter resume`) awaits owner Touch ID unlock when convenient (skipped by owner choice).
+  - Native Apple Mail mailbox parsing and Developer-ID-signed native Swift helper replacement for `scripts/porter-messages-helper.py` remain future enhancements.
+  - Pre-existing `scripts/leakcheck.sh` history items on older commits remain untouched; `origin/main..HEAD` checked clean.
+
 ## Model Intelligence V32 owner-test lineage (December 27, 2026)
 
 - **Branch & version:** `jose/model-intelligence-20261227` reconciled into **V32 (32)** over V31 `0fe5d40`, provider marks `9b63a81` (`aa166a2`), Pro pricing `a010d86` (`fbbec57`), and `ea5df93`. Mac app version remains `1.1.0`.
