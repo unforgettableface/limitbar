@@ -43,3 +43,40 @@ public enum CloudQuotaRecord {
         return try QuotaCodec.decode(data)
     }
 }
+
+/// Companion-to-Mac non-secret provider action batches stored in a dedicated private zone (`LimitBarCommands`).
+/// Reuses the already-deployed `QuotaEnvelope` recordType and its existing fields so Production CloudKit
+/// requires zero new record-type schema deployment while keeping `LimitBarQuota` completely untouched.
+public enum CloudCommandRecord {
+    public static let zoneName = "LimitBarCommands"
+    public static let recordType = CloudQuotaRecord.recordType
+    public static var zoneID: CKRecordZone.ID { CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName) }
+
+    public static func recordID(deviceID: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: "cmd-\(deviceID)", zoneID: zoneID)
+    }
+
+    public static func fill(_ record: CKRecord, with batch: ProviderCommandBatch) throws {
+        record[CloudQuotaRecord.Field.payload] = try ProviderCommandCodec.encode(batch) as NSData
+        record[CloudQuotaRecord.Field.schemaVersion] = batch.version as NSNumber
+        record[CloudQuotaRecord.Field.generatedAt] = batch.updatedAt as NSDate
+        record[CloudQuotaRecord.Field.sourceID] = batch.deviceID as NSString
+        record[CloudQuotaRecord.Field.sourceName] = "Companion" as NSString
+        record[CloudQuotaRecord.Field.origin] = "command" as NSString
+    }
+
+    public static func makeRecord(_ batch: ProviderCommandBatch) throws -> CKRecord {
+        let r = CKRecord(recordType: recordType, recordID: recordID(deviceID: batch.deviceID))
+        try fill(r, with: batch)
+        return r
+    }
+
+    public static func batch(from record: CKRecord) throws -> ProviderCommandBatch {
+        guard record.recordType == recordType,
+              (record[CloudQuotaRecord.Field.origin] as? String) == "command",
+              let data = record[CloudQuotaRecord.Field.payload] as? Data else {
+            throw QuotaCodecError.malformed
+        }
+        return try ProviderCommandCodec.decode(data)
+    }
+}

@@ -12,8 +12,12 @@ if args.contains("--probe") {
     let enc = JSONEncoder()
     enc.outputFormatting = [.prettyPrinted, .sortedKeys]
     enc.dateEncodingStrategy = .iso8601
+    let onlyVendor: Vendor? = args.firstIndex(of: "--vendor").flatMap { i in
+        i + 1 < args.count ? Vendor(rawValue: args[i + 1]) : nil
+    }
     var all: [String: Snapshot] = [:]
     for v in Vendor.allCases {
+        if let only = onlyVendor, v != only { continue }
         switch v {
         case .claude:
             var s: Snapshot
@@ -162,17 +166,21 @@ if let i = args.firstIndex(of: "--shape"), i + 2 < args.count, args[i + 1] == "d
     exit(e.outcome == "ok" ? 0 : 1)
 }
 
-// `LimitBar --shape geminiapp`: the structure of Gemini's usage-page answer in Gemini App's own signed-in session
-// (keys, numbers and enum-like strings only; other strings reduced to their length). Diagnostic, never cached.
-if let i = args.firstIndex(of: "--shape"), i + 1 < args.count, args[i + 1] == "geminiapp" {
+// `LimitBar --shape geminiapp` or `--shape grokbot`: the structure of the provider's usage answer in its own
+// signed-in session (keys, numbers and enum-like strings only; other strings reduced to their length). Diagnostic, never cached.
+if let i = args.firstIndex(of: "--shape"), i + 1 < args.count, (args[i + 1] == "geminiapp" || args[i + 1] == "grokbot") {
+    let target: Vendor = args[i + 1] == "grokbot" ? .grokBot : .geminiApp
     _ = NSApplication.shared
     var env: Envelope?
-    MainActor.assumeIsolated { WebFetcher.run(.geminiApp, script: WebScripts.geminiApp,
-                                                args: ["qid0": ProviderSettings.geminiQueryID ?? "", "wantShape": true],
-                                                anchor: nil, timeout: 45) { env = $0 } }
+    MainActor.assumeIsolated {
+        WebFetcher.run(target,
+                       script: target == .grokBot ? WebScripts.grokBot : WebScripts.geminiApp,
+                       args: target == .grokBot ? ["wantShape": true] : ["qid0": ProviderSettings.geminiQueryID ?? "", "wantShape": true],
+                       anchor: nil, timeout: 45) { env = $0 }
+    }
     while env == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
     let e = env!
-    FileHandle.standardError.write(Data("geminiapp: \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
+    FileHandle.standardError.write(Data("\(target.rawValue): \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
     let d = (try? JSONSerialization.data(withJSONObject: e.data, options: [.prettyPrinted, .sortedKeys])) ?? Data()
     print(String(decoding: d, as: UTF8.self))
     exit(0)

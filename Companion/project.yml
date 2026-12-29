@@ -31,6 +31,8 @@ targets:
       - package: LimitBar
         product: LimitBarCloud
       - target: LimitBarWidgets
+      - target: LimitBarWatch
+        embed: true
     entitlements:
       path: Config/App.entitlements
       properties:

@@ -155,7 +155,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
                        || store.snaps[.duet]?.state == .signedOut) else { continue }
             } else {
                 let st = store.snaps[vendor]?.state
-                guard st == .expired || st == .signedOut else { continue }
+                guard st == nil || st == .expired || st == .signedOut else { continue }
             }
             MainActor.assumeIsolated {
                 SignInWindow.show(vendor, autoCloseOnVerify: true) { [weak self] in self?.store.refreshOne(vendor) }

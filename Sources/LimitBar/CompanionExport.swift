@@ -19,6 +19,8 @@ enum CompanionExport {
         return d
     }
     static var outboxPath: String { "\(directory)/outbox.v1.json" }
+    /// Non-secret companion-to-Mac provider commands written by LimitBarSync from private CloudKit.
+    static var commandsPath: String { "\(directory)/commands.v1.json" }
 
     /// A random id made once for this Mac (not a hardware id), so several Macs can publish side by side.
     static var sourceID: String {
@@ -83,14 +85,38 @@ enum CompanionExport {
         p.issue = s.error
         p.isCarriedOver = failedCarry || expiredCarry
         if let shared = s.sharedWith { p.sharedWith = ProviderID(shared.rawValue) }
+        p.billingPoolID = s.billingPoolID
         return p
+    }
+
+    /// Links Grok Build (`grok`) and Grok Bot (`grokbot`) when either confirms unified xAI billing so
+    /// shared-pool totals never double-count capacity while both surfaces remain visible.
+    static func linkingSharedPools(_ snaps: [Vendor: Snapshot]) -> [Vendor: Snapshot] {
+        var out = snaps
+        if let g = out[.grok], let gb = out[.grokBot],
+           g.state != .disabled, gb.state != .disabled,
+           (g.billingPoolID == "xai-unified" || gb.billingPoolID == "xai-unified") {
+            var gCopy = g
+            var gbCopy = gb
+            gCopy.billingPoolID = "xai-unified"
+            gbCopy.billingPoolID = "xai-unified"
+            if gbCopy.state == .ok && !gbCopy.windows.isEmpty {
+                gCopy.sharedWith = .grokBot
+            } else if gCopy.state == .ok && !gCopy.windows.isEmpty {
+                gbCopy.sharedWith = .grok
+            }
+            out[.grok] = gCopy
+            out[.grokBot] = gbCopy
+        }
+        return out
     }
 
     /// Every provider the panel would list (enabled; missing CLIs included so the phone can say why).
     static func envelope(_ snaps: [Vendor: Snapshot], source: SourceDevice, now: Date,
                          origin: DataOrigin = .collector) -> QuotaEnvelope {
+        let linked = linkingSharedPools(snaps)
         let providers = Vendor.allCases.compactMap { v -> ProviderQuota? in
-            guard let s = snaps[v], s.state != .disabled else { return nil }
+            guard let s = linked[v], s.state != .disabled else { return nil }
             return provider(s)
         }
         return QuotaEnvelope(origin: origin, generatedAt: now, source: source, providers: providers)

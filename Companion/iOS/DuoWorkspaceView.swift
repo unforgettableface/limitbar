@@ -227,6 +227,29 @@ struct DuoCoverWorkspaceView: View {
                     .padding(.vertical, 8)
                     .phoneGlassCard(cornerRadius: 14)
                 }
+                if !store.availableCatalogProviders.isEmpty {
+                    ForEach(store.availableCatalogProviders) { entry in
+                        let pending = store.pendingProviderActions[entry.id]
+                        HStack(spacing: 10) {
+                            RoomVendorMark(id: entry.id, size: 18)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.name).font(.subheadline.weight(.semibold))
+                                Text(pending == .enable ? "Queued for Mac…" : entry.product)
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(pending == .enable ? "Queued" : "Enable") {
+                                Task { await store.requestProviderAction(entry.id, action: .enable) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(pending == .enable)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .phoneGlassCard(cornerRadius: 14)
+                    }
+                }
                 Button("Banked resets", systemImage: "clock.arrow.circlepath") { showBanked = true }
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 14)
@@ -701,6 +724,25 @@ struct DuoBookWorkspaceView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
+                }
+                if !store.availableCatalogProviders.isEmpty {
+                    Divider().opacity(0.4).padding(.vertical, 4)
+                    ForEach(store.availableCatalogProviders) { entry in
+                        let pending = store.pendingProviderActions[entry.id]
+                        HStack(spacing: 10) {
+                            RoomVendorMark(id: entry.id, size: 18)
+                            Text(entry.name).font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Button(pending == .enable ? "Queued" : "Enable") {
+                                Task { await store.requestProviderAction(entry.id, action: .enable) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(pending == .enable)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
                 }
             }
             .phoneGlassCard(cornerRadius: 18)

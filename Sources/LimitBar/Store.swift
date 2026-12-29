@@ -237,6 +237,7 @@ final class Store: ObservableObject {
             snaps[.duet] = nil
             saveCache()
         }
+        processCompanionCommands()
         CompanionExport.publish(snaps)          // heartbeat: re-written at most every 10 min when unchanged
         for v in Vendor.allCases where v.kind != .shared && shouldPoll(v, force: force, olderThan: olderThan) {
             schedule(v, force: force)
@@ -433,11 +434,74 @@ final class Store: ObservableObject {
     private func saveCache() {
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
         // Only readings worth showing again: never an error-only snapshot. No raw response is ever kept.
-        let keep = snaps.filter { $0.value.state == .ok || ($0.value.state == .expired && !$0.value.windows.isEmpty) || $0.key.kind == .cli }
+        // Enabled web providers without a session yet keep their explicit `signedOut` status in `state-web.json`
+        // so the companion app immediately shows why no numbers are present.
+        let keep = snaps.filter {
+            $0.value.state == .ok
+            || ($0.value.state == .expired && !$0.value.windows.isEmpty)
+            || ($0.key.kind == .web && ProviderSettings.enabled($0.key) && ($0.value.state == .signedOut || $0.value.state == .expired))
+            || $0.key.kind == .cli
+        }
         let cli = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind == .cli && $0.value.state != .disabled }.map { ($0.key.rawValue, $0.value) })
-        let web = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind != .cli }.map { ($0.key.rawValue, $0.value) })
+        let web = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind != .cli && $0.value.state != .disabled }.map { ($0.key.rawValue, $0.value) })
         if let d = try? enc.encode(cli) { Paths.write(d, to: cacheFile) }
         if let d = try? enc.encode(web) { Paths.write(d, to: webCacheFile) }
         CompanionExport.publish(snaps)          // iPhone companion outbox (no-op when unchanged)
+    }
+
+    // MARK: companion-to-Mac enablement & reconnect commands
+
+    private static let handledCommandsKey = "companion.handledCommands.v1"
+
+    /// Processes non-secret enable/disable/reconnect requests relayed from iOS via private CloudKit (`LimitBarSync`).
+    func processCompanionCommands() {
+        let path = CompanionExport.commandsPath
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        guard let batches = try? dec.decode([ProviderCommandBatch].self, from: data) else { return }
+        let now = Date()
+        var handled = Set(UserDefaults.standard.stringArray(forKey: Self.handledCommandsKey) ?? [])
+        let allRequests = batches
+            .flatMap { $0.pruningExpired(now: now).requests }
+            .sorted { $0.requestedAt < $1.requestedAt }
+        var changed = false
+        for req in allRequests {
+            let key = req.id.uuidString
+            guard !handled.contains(key) else { continue }
+            handled.insert(key)
+            changed = true
+            guard let vendor = Vendor(rawValue: req.providerID.rawValue), vendor != .duet else { continue }
+            switch req.action {
+            case .enable:
+                ProviderSettings.setEnabled(vendor, true)
+                if vendor.kind == .web && !ProviderSettings.signedIn(vendor) {
+                    snaps[vendor] = .status(vendor, .signedOut)
+                    saveCache()
+                    MainActor.assumeIsolated {
+                        SignInWindow.show(vendor, autoCloseOnVerify: true) { [weak self] in self?.refreshOne(vendor) }
+                    }
+                } else {
+                    settingsChanged(vendor)
+                }
+            case .disable:
+                ProviderSettings.setEnabled(vendor, false)
+                settingsChanged(vendor)
+            case .reconnect:
+                ProviderSettings.setEnabled(vendor, true)
+                if vendor.kind == .web {
+                    MainActor.assumeIsolated {
+                        SignInWindow.show(vendor, autoCloseOnVerify: true) { [weak self] in self?.refreshOne(vendor) }
+                    }
+                } else {
+                    refreshOne(vendor)
+                }
+            }
+        }
+        if changed {
+            // Keep bounded history of handled command UUIDs so UserDefaults never grows unbounded.
+            let kept = Array(handled.suffix(256))
+            UserDefaults.standard.set(kept, forKey: Self.handledCommandsKey)
+        }
     }
 }

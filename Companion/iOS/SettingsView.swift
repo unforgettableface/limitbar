@@ -29,14 +29,12 @@ struct SettingsView: View {
                         LabeledContent("Banked resets", value: "\(upcomingResets) upcoming")
                     }
                     .accessibilityIdentifier("settings-banked-resets")
-                    if !store.readings.isEmpty {
-                        NavigationLink {
-                            trackedProviders
-                        } label: {
-                            LabeledContent("Tracked providers", value: "\(store.trackedReadings.count)")
-                        }
-                        .accessibilityIdentifier("settings-providers")
+                    NavigationLink {
+                        trackedProviders
+                    } label: {
+                        LabeledContent("Tracked providers", value: "\(store.trackedReadings.count)")
                     }
+                    .accessibilityIdentifier("settings-providers")
                     NavigationLink("Appearance") {
                         Form { HomeScreenOverlayControls().padding(.vertical, 4) }
                             .navigationTitle("Appearance")
@@ -184,6 +182,35 @@ struct SettingsView: View {
             } footer: {
                 if let limit = store.tier.providerLimit {
                     Text("The free plan tracks up to \(limit) providers.")
+                }
+            }
+
+            if !store.availableCatalogProviders.isEmpty {
+                Section {
+                    ForEach(store.availableCatalogProviders) { entry in
+                        let pending = store.pendingProviderActions[entry.id]
+                        HStack(spacing: 10) {
+                            PhoneVendorMark(id: entry.id, size: 18)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.name)
+                                Text(pending == .enable ? "Requested on Mac…" : entry.setupHint)
+                                    .font(.caption2)
+                                    .foregroundStyle(pending == .enable ? .orange : .secondary)
+                            }
+                            Spacer()
+                            Button(pending == .enable ? "Queued" : "Enable") {
+                                Task { await store.requestProviderAction(entry.id, action: .enable) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(pending == .enable)
+                            .accessibilityIdentifier("settings-enable-" + entry.id.rawValue)
+                        }
+                    }
+                } header: {
+                    Text("Enable on Mac")
+                } footer: {
+                    Text("Queues a non-secret enable request to your Mac over iCloud.")
                 }
             }
         }

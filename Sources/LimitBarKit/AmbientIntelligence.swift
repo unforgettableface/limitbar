@@ -388,13 +388,30 @@ public struct ModelAllowanceItem: Identifiable, Hashable, Sendable {
 
 public enum AmbientIntelligence {
 
-    /// Deduplicates shared quota pools so shared providers (e.g., Claude Duet → Claude) are NEVER double-counted.
+    /// Deduplicates shared quota pools so shared providers (e.g., Claude Duet → Claude, or Grok Build ↔ Grok Bot on
+    /// unified xAI billing) are NEVER double-counted.
     public static func deduplicatedReadings(_ readings: [ProviderReading], now: Date) -> [ProviderReading] {
         let merged = ClaudeDuetMerge.apply(readings, now: now)
         let presentIDs = Set(merged.map(\.id))
-        return merged.filter { r in
+        let withoutExplicitChildren = merged.filter { r in
             guard let host = r.quota.sharedWith else { return true }
             return !presentIDs.contains(host)
+        }
+        // Also deduplicate readings carrying the same non-empty `billingPoolID` (keeps the best reading per pool).
+        var bestByPool: [String: ProviderReading] = [:]
+        for r in withoutExplicitChildren {
+            guard let pool = r.quota.billingPoolID, !pool.isEmpty else { continue }
+            if let existing = bestByPool[pool] {
+                if QuotaMerge.better(r, than: existing) { bestByPool[pool] = r }
+            } else {
+                bestByPool[pool] = r
+            }
+        }
+        var seenPools = Set<String>()
+        return withoutExplicitChildren.filter { r in
+            guard let pool = r.quota.billingPoolID, !pool.isEmpty else { return true }
+            guard bestByPool[pool]?.id == r.id else { return false }
+            return seenPools.insert(pool).inserted
         }
     }
 
@@ -405,10 +422,24 @@ public enum AmbientIntelligence {
         macSilent: Bool = false,
         policy: FreshnessPolicy = .standard
     ) -> [EvaluatedPool] {
-        let sharedChildrenByHost: [ProviderID: [ProviderID]] = readings.reduce(into: [:]) { acc, r in
-            if let host = r.quota.sharedWith { acc[host, default: []].append(r.id) }
-        }
         let deduped = deduplicatedReadings(readings, now: now)
+        let dedupedIDs = Set(deduped.map(\.id))
+        var sharedChildrenByHost: [ProviderID: [ProviderID]] = readings.reduce(into: [:]) { acc, r in
+            if let host = r.quota.sharedWith, dedupedIDs.contains(host), r.id != host {
+                acc[host, default: []].append(r.id)
+            }
+        }
+        // Record pool siblings collapsed via `billingPoolID` as well.
+        let hostByPool: [String: ProviderID] = Dictionary(uniqueKeysWithValues: deduped.compactMap { r in
+            guard let p = r.quota.billingPoolID, !p.isEmpty else { return nil }
+            return (p, r.id)
+        })
+        for r in readings where !dedupedIDs.contains(r.id) {
+            if let p = r.quota.billingPoolID, let host = hostByPool[p], host != r.id,
+               !(sharedChildrenByHost[host]?.contains(r.id) ?? false) {
+                sharedChildrenByHost[host, default: []].append(r.id)
+            }
+        }
         return deduped.map { reading in
             evaluateSinglePool(reading, now: now, macSilent: macSilent, policy: policy,
                                mergedSharedIDs: sharedChildrenByHost[reading.id] ?? [])

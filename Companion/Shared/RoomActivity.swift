@@ -35,9 +35,11 @@ enum RingColor: String, Codable, CaseIterable, Hashable, Sendable {
 /// Island (others shrink to minimal), so several providers share one activity: up to two rings each side.
 struct RoomActivityAttributes: ActivityAttributes {
     struct Ring: Codable, Hashable, Identifiable, Sendable {
-        var id: String              // provider id
+        var id: String              // provider id (or account-scoped key)
         var name: String
         var window: String          // "5-hour", "Week", …
+        /// Stable window ID when a specific window is pinned (e.g. "5-hour"); nil for legacy activities.
+        var windowID: String? = nil
         var usedPercent: Double?
         /// Operational expiry boundary. For a date-only reset this is the end of the raw provider day.
         var resetsAt: Date?
@@ -49,8 +51,7 @@ struct RoomActivityAttributes: ActivityAttributes {
         var takenAt: Date? = nil
 
         /// The ring as it should look at `now`, without the app running: a window whose reset has passed shows
-        /// no stale percentage, and a reading older than the Live threshold (or an activity iOS marked stale) is
-        /// dimmed. The Lock Screen and Dynamic Island are redrawn by the system, not by the app.
+        /// no stale percentage and never falsely claims verified replenishment before a fresh reading arrives.
         func asOf(_ now: Date, systemStale: Bool = false, policy: FreshnessPolicy = .standard) -> Ring {
             var r = self
             if let reset = resetsAt, reset <= now {

@@ -264,8 +264,9 @@ struct DashboardView: View {
                 reading: r,
                 now: store.now,
                 live: tracking.isLive(r.id),
-                alerting: AlertWindow.allCases.contains { tracking.alert(r.id, $0) != nil },
-                addReset: appearance.givesResets(r.id) ? { quickAddProvider = r.quota.name } : nil
+                alerting: tracking.hasAnyAlert(for: r.id),
+                addReset: appearance.givesResets(r.id) ? { quickAddProvider = r.quota.name } : nil,
+                onAlertTap: r.quota.windows.contains(where: { $0.resetsAt != nil && !$0.resetIsDateOnly }) ? { notifyFor = r } : nil
             )
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -322,6 +323,33 @@ struct DashboardView: View {
                 .padding(.bottom, 6)
                 .phoneGlassCard(cornerRadius: 20)
 
+                if !store.availableCatalogProviders.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack {
+                            Text("Available to enable on Mac")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if let issue = store.providerActionIssue {
+                                Text(issue)
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 8)
+
+                        ForEach(Array(store.availableCatalogProviders.enumerated()), id: \.element.id) { idx, entry in
+                            if idx > 0 { Divider().opacity(0.4).padding(.leading, 48) }
+                            catalogProviderRow(entry)
+                        }
+                    }
+                    .padding(.bottom, 6)
+                    .phoneGlassCard(cornerRadius: 20)
+                }
+
                 Color.clear.frame(height: 64)
             }
             .padding(.horizontal, 16)
@@ -332,7 +360,12 @@ struct DashboardView: View {
 
     private func providerSettingRow(_ r: ProviderReading) -> some View {
         let on = store.tracked.contains(r.id)
+        let pendingAction = store.pendingProviderActions[r.id]
+        let needsReconnect = r.quota.status == .signedOut || r.quota.status == .expired || r.quota.status == .failed || r.quota.status == .missing
         let statusNote: String = {
+            if let pending = pendingAction {
+                return pending == .reconnect ? "Reconnect requested on Mac…" : "Enabling on Mac…"
+            }
             switch r.quota.status {
             case .ok: return "" // no redundant "OK" clutter
             default: return QuotaFormat.status(r.quota)
@@ -348,10 +381,20 @@ struct DashboardView: View {
                     if !statusNote.isEmpty {
                         Text(statusNote)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(r.quota.status == .expired ? .red : (needsReconnect ? .orange : .secondary))
                     }
                 }
                 Spacer()
+                if needsReconnect {
+                    Button(pendingAction == .reconnect ? "Requested" : (r.quota.kind == .web ? "Reconnect" : "Retry")) {
+                        Task { await store.requestProviderAction(r.id, action: .reconnect) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(pendingAction == .reconnect)
+                    .accessibilityIdentifier("providers-reconnect-" + r.id.rawValue)
+                }
                 PhoneLiquidGlassSwitch(
                     isOn: Binding(
                         get: { on },
@@ -374,6 +417,32 @@ struct DashboardView: View {
                 }
                 .padding(.leading, 30)
             }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func catalogProviderRow(_ entry: ProviderCatalogEntry) -> some View {
+        let pending = store.pendingProviderActions[entry.id]
+        return HStack(spacing: 10) {
+            PhoneVendorMark(id: entry.id, size: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(.subheadline.weight(.semibold))
+                Text(pending == .enable ? "Requested — Mac will enable & sync shortly" : entry.setupHint)
+                    .font(.caption2)
+                    .foregroundStyle(pending == .enable ? .orange : .secondary)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button(pending == .enable ? "Queued" : "Enable") {
+                Task { await store.requestProviderAction(entry.id, action: .enable) }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .controlSize(.mini)
+            .disabled(pending == .enable)
+            .accessibilityIdentifier("providers-enable-" + entry.id.rawValue)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -513,6 +582,7 @@ struct ProviderCard: View {
     var live = false
     var alerting = false
     var addReset: (() -> Void)? = nil
+    var onAlertTap: (() -> Void)? = nil
 
     var body: some View {
         let q = reading.quota
@@ -530,12 +600,33 @@ struct ProviderCard: View {
                     PhoneGlassPlusButton(providerName: q.name, action: addReset)
                 }
                 Spacer(minLength: 4)
-                if live {
-                    Image(systemName: "smallcircle.filled.circle").font(.caption)
-                        .foregroundStyle(RoomTracking.shared.color(reading.id).color)
-                }
-                if alerting {
-                    Image(systemName: "bell.fill").font(.caption).foregroundStyle(.orange)
+                if let onAlertTap {
+                    Button(action: onAlertTap) {
+                        HStack(spacing: 4) {
+                            if live {
+                                Image(systemName: "timer")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(RoomTracking.shared.color(reading.id).color)
+                            }
+                            Image(systemName: alerting ? "bell.badge.fill" : "bell")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(alerting ? Color.orange : Color.secondary)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.primary.opacity(live || alerting ? 0.10 : 0.06)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Countdown and refill alerts for \(q.name)")
+                    .accessibilityIdentifier("card-alerts-" + reading.id.rawValue)
+                } else {
+                    if live {
+                        Image(systemName: "smallcircle.filled.circle").font(.caption)
+                            .foregroundStyle(RoomTracking.shared.color(reading.id).color)
+                    }
+                    if alerting {
+                        Image(systemName: "bell.fill").font(.caption).foregroundStyle(.orange)
+                    }
                 }
                 if let m = q.measuredAt {
                     Text(f == .fresh ? QuotaFormat.age(m, now: now) : "\(f.label) · \(QuotaFormat.age(m, now: now))")
@@ -659,7 +750,11 @@ struct EmptyStateView: View {
 
 struct ProviderDetailView: View {
     @EnvironmentObject private var store: CompanionStore
+    @StateObject private var tracking = RoomTracking.shared
     var id: ProviderID
+    @State private var alertWindowID: String?
+    @State private var showAlerts = false
+    @State private var showColor = false
 
     var body: some View {
         if let r = store.snapshot.reading(id) ?? store.readings.first(where: { $0.id == id }) {
@@ -668,6 +763,7 @@ struct ProviderDetailView: View {
                 !SyncedUsageSummary.isInternalBalance($0)
                 && (store.now < ClaudeDuetMerge.promoCutoff || !ClaudeDuetMerge.isDuetPromoBalance($0))
             }
+            let timedWindows = q.windows.filter { $0.resetsAt != nil && !$0.resetIsDateOnly }
             let showGeminiGroups = id == .gemini && AntigravityWindowDisplay.showsModelGroups(labels: q.windows.map(\.label))
 
             ZStack {
@@ -710,6 +806,74 @@ struct ProviderDetailView: View {
                         .padding(16)
                         .phoneGlassCard(cornerRadius: 20)
 
+                        if !timedWindows.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("Countdown & Refill Alerts")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button {
+                                        showColor = true
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Circle().fill(tracking.color(id).color).frame(width: 10, height: 10)
+                                            Text("Ring Color").font(.caption.weight(.medium))
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                ForEach(timedWindows) { w in
+                                    let liveOn = tracking.isLive(id, windowID: w.id)
+                                    let rule = tracking.rule(for: id, windowID: w.id)
+                                    HStack(spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(w.label).font(.subheadline.weight(.semibold))
+                                            let subtitle: String = {
+                                                var parts: [String] = []
+                                                if liveOn { parts.append("Dynamic Island live") }
+                                                if rule.beforeRefillEnabled { parts.append("\(RoomTracking.lead(rule.beforeRefillMinutes)) before") }
+                                                if rule.atRefillEnabled { parts.append("At refill") }
+                                                if parts.isEmpty {
+                                                    return QuotaFormat.reset(w, now: store.now) ?? "No alerts set"
+                                                }
+                                                return parts.joined(separator: " · ")
+                                            }()
+                                            Text(subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle((liveOn || rule.hasAnyAlert) ? Color.accentColor : Color.secondary)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            tracking.toggleLive(id, windowID: w.id)
+                                        } label: {
+                                            Label(liveOn ? "Live" : "Countdown", systemImage: liveOn ? "timer.circle.fill" : "timer")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .tint(liveOn ? tracking.color(id).color : .secondary)
+                                        .controlSize(.mini)
+                                        .accessibilityIdentifier("detail-live-" + id.rawValue + "-" + w.id)
+
+                                        Button {
+                                            alertWindowID = w.id
+                                            showAlerts = true
+                                        } label: {
+                                            Label(rule.hasAnyAlert ? "Alerts" : "Notify", systemImage: rule.hasAnyAlert ? "bell.badge.fill" : "bell")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(rule.hasAnyAlert ? .orange : .accentColor)
+                                        .controlSize(.mini)
+                                        .accessibilityIdentifier("detail-notify-" + id.rawValue + "-" + w.id)
+                                    }
+                                }
+                            }
+                            .padding(16)
+                            .phoneGlassCard(cornerRadius: 20)
+                        }
+
                         if !visibleBalances.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Balances").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -739,8 +903,17 @@ struct ProviderDetailView: View {
                                 LabeledContent("Promo credit expires", value: promoExp.formatted(date: .abbreviated, time: .shortened))
                             }
                             if let shared = q.sharedWith { LabeledContent("Shares limits with", value: shared.rawValue.capitalized) }
+                            if let pool = q.billingPoolID { LabeledContent("Billing pool", value: pool) }
                             if let m = q.measuredAt { LabeledContent("Measured", value: m.formatted(date: .abbreviated, time: .shortened)) }
                             LabeledContent("From", value: r.source.name)
+                            if q.status == .signedOut || q.status == .expired || q.status == .failed {
+                                Button(q.kind == .web ? "Reconnect on Mac" : "Retry on Mac") {
+                                    Task { await store.requestProviderAction(id, action: .reconnect) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .padding(.top, 2)
+                            }
                             if let issue = q.issue { Text(issue).font(.footnote).foregroundStyle(.secondary) }
                             ForEach(q.notes, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
                         }
@@ -753,6 +926,12 @@ struct ProviderDetailView: View {
             }
             .navigationTitle(q.name)
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showAlerts) {
+                NotifySheet(reading: r, initialWindowID: alertWindowID).presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showColor) {
+                RingColorSheet(reading: r).presentationDetents([.medium, .large])
+            }
         } else {
             ContentUnavailableView("Provider not found", systemImage: "questionmark")
         }

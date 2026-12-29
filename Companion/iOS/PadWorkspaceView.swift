@@ -66,7 +66,7 @@ struct RoomiesProviderInspector: View {
                                 tracking.toggleLive(providerID)
                             }
                             inspectorActionButton(
-                                title: AlertWindow.allCases.contains { tracking.alert(providerID, $0) != nil } ? "Alerts On" : "Notify",
+                                title: tracking.hasAnyAlert(for: providerID) ? "Alerts On" : "Notify",
                                 symbol: "bell.fill",
                                 tint: .orange
                             ) {
@@ -743,6 +743,35 @@ struct PadWorkspaceView: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
+                    }
+                    if !store.availableCatalogProviders.isEmpty {
+                        Divider().opacity(0.4).padding(.vertical, 4)
+                        Text("Enable on Mac")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 6)
+                        ForEach(store.availableCatalogProviders) { entry in
+                            let pending = store.pendingProviderActions[entry.id]
+                            HStack(spacing: 12) {
+                                RoomVendorMark(id: entry.id, size: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name).font(.subheadline.weight(.semibold))
+                                    Text(pending == .enable ? "Requested on Mac…" : entry.setupHint)
+                                        .font(.caption2)
+                                        .foregroundStyle(pending == .enable ? .orange : .secondary)
+                                }
+                                Spacer()
+                                Button(pending == .enable ? "Queued" : "Enable") {
+                                    Task { await store.requestProviderAction(entry.id, action: .enable) }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(pending == .enable)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                        }
                     }
                 }
                 .phoneGlassCard(cornerRadius: 22)

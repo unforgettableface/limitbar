@@ -182,8 +182,11 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
     public var issue: String?
     /// The Mac could not refresh and is re-sending its last good reading (failed read or expired session).
     public var isCarriedOver: Bool
-    /// This entry is another provider's pool (Claude Duet → Claude), not an extra allowance.
+    /// This entry is another provider's pool (Claude Duet → Claude, Grok Build ↔ Grok Bot), not an extra allowance.
     public var sharedWith: ProviderID?
+    /// Stable shared billing pool identifier (e.g. `"xai-unified"` when Grok Build & Grok Bot draw from one xAI pool).
+    /// Optional v1 field; older readers ignore unknown keys and decode missing keys as `nil`.
+    public var billingPoolID: String?
     /// When each banked free reset this provider reports expires, one entry per reset. Nil = it doesn't report them
     /// (or a Mac older than V14); empty = it reports none left.
     public var bankedResets: [Date]?
@@ -197,18 +200,19 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
     public init(id: ProviderID, name: String, product: String? = nil, kind: ProviderKind, status: ProviderStatus,
                 plan: String? = nil, headlineWindowID: String? = nil, windows: [QuotaWindow] = [],
                 balances: [QuotaBalance] = [], notes: [String] = [], measuredAt: Date? = nil, issue: String? = nil,
-                isCarriedOver: Bool = false, sharedWith: ProviderID? = nil, bankedResets: [Date]? = nil,
+                isCarriedOver: Bool = false, sharedWith: ProviderID? = nil, billingPoolID: String? = nil,
+                bankedResets: [Date]? = nil,
                 subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil) {
         self.id = id; self.name = name; self.product = product; self.kind = kind; self.status = status
         self.plan = plan; self.headlineWindowID = headlineWindowID; self.windows = windows; self.balances = balances
         self.notes = notes; self.measuredAt = measuredAt; self.issue = issue; self.isCarriedOver = isCarriedOver
-        self.sharedWith = sharedWith; self.bankedResets = bankedResets
+        self.sharedWith = sharedWith; self.billingPoolID = billingPoolID; self.bankedResets = bankedResets
         self.subscriptionRenewalAt = subscriptionRenewalAt; self.promoExpiresAt = promoExpiresAt
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, product, kind, status, plan, headlineWindowID, windows, balances, notes, measuredAt, issue,
-             isCarriedOver, sharedWith, bankedResets, subscriptionRenewalAt, promoExpiresAt
+             isCarriedOver, sharedWith, billingPoolID, bankedResets, subscriptionRenewalAt, promoExpiresAt
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -226,6 +230,7 @@ public struct ProviderQuota: Codable, Hashable, Sendable, Identifiable {
         issue = try c.decodeIfPresent(String.self, forKey: .issue)
         isCarriedOver = try c.decodeIfPresent(Bool.self, forKey: .isCarriedOver) ?? false
         sharedWith = try c.decodeIfPresent(ProviderID.self, forKey: .sharedWith)
+        billingPoolID = try c.decodeIfPresent(String.self, forKey: .billingPoolID)
         bankedResets = try c.decodeIfPresent([Date].self, forKey: .bankedResets)
         subscriptionRenewalAt = try c.decodeIfPresent(Date.self, forKey: .subscriptionRenewalAt)
         promoExpiresAt = try c.decodeIfPresent(Date.self, forKey: .promoExpiresAt)

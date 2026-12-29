@@ -68,6 +68,7 @@ public final class CloudQuotaSync: @unchecked Sendable {
     public let container: CKContainer
     private var db: CKDatabase { container.privateCloudDatabase }
     private var zoneReady = false
+    private var commandZoneReady = false
 
     public init(containerID: String) { container = CKContainer(identifier: containerID) }
 
@@ -182,5 +183,77 @@ public final class CloudQuotaSync: @unchecked Sendable {
         }
         let data = current.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
         return FetchResult(envelopes: envelopes, rejected: rejected, newToken: data)
+    }
+
+    // MARK: companion-to-Mac provider commands (dedicated `LimitBarCommands` zone)
+
+    public func ensureCommandZone() async throws {
+        if commandZoneReady { return }
+        let zone = CKRecordZone(zoneID: CloudCommandRecord.zoneID)
+        do {
+            let (results, _) = try await db.modifyRecordZones(saving: [zone], deleting: [])
+            try CloudPublishFailure.requireResult(results, for: zone.zoneID)
+        } catch {
+            throw CloudPublishFailure(stage: .ensureZone, underlying: error)
+        }
+        commandZoneReady = true
+    }
+
+    /// Saves a companion device's pending enable/reconnect command batch to the user's private database.
+    public func publishCommands(_ batch: ProviderCommandBatch) async throws {
+        try await ensureCommandZone()
+        let recordID = CloudCommandRecord.recordID(deviceID: batch.deviceID)
+        var existing: CKRecord?
+        do {
+            existing = try await db.record(for: recordID)
+        } catch let err as CKError where err.code == .unknownItem {
+            existing = nil
+        } catch let err as CKError where err.code == .zoneNotFound {
+            commandZoneReady = false
+            try await ensureCommandZone()
+            existing = nil
+        } catch {
+            throw CloudPublishFailure(stage: .fetchRecord, underlying: error)
+        }
+        let record: CKRecord
+        do {
+            if let existing {
+                try CloudCommandRecord.fill(existing, with: batch)
+                record = existing
+            } else {
+                record = try CloudCommandRecord.makeRecord(batch)
+            }
+        } catch {
+            throw CloudPublishFailure(stage: .encodeRecord, underlying: error)
+        }
+        do {
+            let (saved, _) = try await db.modifyRecords(saving: [record], deleting: [], savePolicy: .changedKeys, atomically: true)
+            try CloudPublishFailure.requireResult(saved, for: record.recordID)
+        } catch {
+            throw CloudPublishFailure(stage: .saveRecord, underlying: error)
+        }
+    }
+
+    /// Fetches all non-expired provider command batches from companion devices.
+    public func fetchCommands() async throws -> [ProviderCommandBatch] {
+        do {
+            var batches: [ProviderCommandBatch] = []
+            var current: CKServerChangeToken? = nil
+            var more = true
+            while more {
+                let r = try await db.recordZoneChanges(inZoneWith: CloudCommandRecord.zoneID, since: current)
+                for (_, result) in r.modificationResultsByID {
+                    guard case .success(let mod) = result else { continue }
+                    if let batch = try? CloudCommandRecord.batch(from: mod.record) {
+                        batches.append(batch.pruningExpired())
+                    }
+                }
+                current = r.changeToken
+                more = r.moreComing
+            }
+            return batches
+        } catch let err as CKError where err.code == .zoneNotFound {
+            return []
+        }
     }
 }

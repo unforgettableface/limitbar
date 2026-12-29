@@ -3,7 +3,7 @@ import Foundation
 import LimitBarKit
 import UserNotifications
 
-/// Which reset an alert is for: the 5-hour window, or the long one (weekly, else monthly).
+/// Legacy window bucket kept for migration and backwards compatibility with existing swipe/alert callers.
 enum AlertWindow: String, Codable, CaseIterable, Hashable {
     case fiveHour, long
 
@@ -24,26 +24,88 @@ struct ResetAlert: Codable, Hashable, Identifiable {
     var id: String { "room.alert.\(provider).\(window.rawValue)" }
 }
 
-/// Per-provider choices made by swiping a card: Live Activity tracking, reset alerts and the ring colour.
-/// Kept on this iPhone only (standard defaults); reapplied whenever new numbers arrive.
+/// Single ActivityKit & local notification engine for Roomies on iPhone/iPad:
+/// - Per-window Dynamic Island & Lock Screen Live Activity countdowns (`live`, `liveWindowByProvider`, `colors`)
+/// - Independent per-window Before-Refill & At-Refill notifications (`refillRules`)
+/// - Quiet hours suppression, exact rescheduling on reset-time updates, stale-data guard, and cycle deduplication
+/// - Banked reset multi-reminders (`bankedReminders`)
 @MainActor
 final class RoomTracking: ObservableObject {
     static let shared = RoomTracking()
 
-    @Published private(set) var live: [String] = []                 // provider ids, in the order added
+    @Published private(set) var live: [String] = []                             // provider keys, in order added
+    @Published private(set) var liveWindowByProvider: [String: String] = [:]    // provider key -> pinned windowID
     @Published private(set) var colors: [String: RingColor] = [:]
-    @Published private(set) var alerts: [String: ResetAlert] = [:]  // by alert id
+    @Published private(set) var refillRules: [String: RefillAlertRule] = [:]    // rule.id -> rule
+    @Published private(set) var quietHours = QuietHoursPolicy()
+    @Published private(set) var dedupeLedger = RefillAlertDedupeLedger()
     @Published private(set) var bankedReminders = ResetReminderSelections()
     @Published var message: String?
 
+    /// Legacy mirror retained for backwards compatibility with older callers.
+    var alerts: [String: ResetAlert] {
+        var out: [String: ResetAlert] = [:]
+        for rule in refillRules.values where rule.hasAnyAlert {
+            if rule.windowID == "fiveHour" || rule.windowID.contains("5-hour") || rule.windowID.contains("5h") {
+                let a = ResetAlert(provider: rule.providerKey, window: .fiveHour,
+                                   leadMinutes: rule.beforeRefillEnabled ? rule.beforeRefillMinutes : 0)
+                out[a.id] = a
+            } else {
+                let a = ResetAlert(provider: rule.providerKey, window: .long,
+                                   leadMinutes: rule.beforeRefillEnabled ? rule.beforeRefillMinutes : 0)
+                out[a.id] = a
+            }
+        }
+        return out
+    }
+
     private let defaults = UserDefaults.standard
     private var lastReadings: [ProviderReading] = []
+    private var lastMacIsSilent = false
+    /// Maps pending notification identifier -> cycle dedupe key + planned fire date so we record delivered cycles cleanly.
+    private var scheduledCycles: [String: ScheduledCycleRecord] = [:]
+
+    private struct ScheduledCycleRecord: Codable, Equatable {
+        var dedupeKey: String
+        var fireDate: Date
+    }
 
     private init() {
         live = defaults.stringArray(forKey: "room.live") ?? []
+        liveWindowByProvider = (defaults.dictionary(forKey: "room.liveWindows.v1") as? [String: String]) ?? [:]
         colors = (defaults.data(forKey: "room.colors")).flatMap { try? JSONDecoder().decode([String: RingColor].self, from: $0) } ?? [:]
-        let list = (defaults.data(forKey: "room.alerts")).flatMap { try? JSONDecoder().decode([ResetAlert].self, from: $0) } ?? []
-        alerts = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        if let qhData = defaults.data(forKey: "room.quietHours.v1"),
+           let qh = try? JSONDecoder().decode(QuietHoursPolicy.self, from: qhData) {
+            quietHours = qh
+        }
+        if let ledData = defaults.data(forKey: "room.refillDedupe.v1"),
+           let led = try? JSONDecoder().decode(RefillAlertDedupeLedger.self, from: ledData) {
+            dedupeLedger = led
+        }
+        if let scData = defaults.data(forKey: "room.scheduledCycles.v1"),
+           let sc = try? JSONDecoder().decode([String: ScheduledCycleRecord].self, from: scData) {
+            scheduledCycles = sc
+        }
+        if let rulesData = defaults.data(forKey: "room.refillRules.v2"),
+           let list = try? JSONDecoder().decode([RefillAlertRule].self, from: rulesData) {
+            refillRules = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        } else if let legacyData = defaults.data(forKey: "room.alerts"),
+                  let legacyList = try? JSONDecoder().decode([ResetAlert].self, from: legacyData) {
+            // Migrate legacy v1 single-lead ResetAlerts to v2 independent before/at rules without losing user settings.
+            var migrated: [String: RefillAlertRule] = [:]
+            for a in legacyList {
+                let rule = RefillAlertRule(
+                    providerKey: a.provider,
+                    windowID: a.window.rawValue,
+                    beforeRefillEnabled: a.leadMinutes > 0,
+                    beforeRefillMinutes: max(5, a.leadMinutes > 0 ? a.leadMinutes : 30),
+                    atRefillEnabled: a.leadMinutes == 0
+                )
+                migrated[rule.id] = rule
+            }
+            refillRules = migrated
+            save()
+        }
         if let remData = defaults.data(forKey: "room.bankedReminders.v1"),
            let decoded = try? JSONDecoder().decode(ResetReminderSelections.self, from: remData) {
             bankedReminders = decoded
@@ -62,36 +124,70 @@ final class RoomTracking: ObservableObject {
         Task { await updateActivity() }
     }
 
-    // MARK: Live Activity
+    // MARK: Live Activity (per-provider & per-window countdown)
 
     func isLive(_ id: ProviderID) -> Bool { live.contains(id.rawValue) }
 
+    func pinnedWindowID(for id: ProviderID) -> String? { liveWindowByProvider[id.rawValue] }
+
+    func isLive(_ id: ProviderID, windowID: String) -> Bool {
+        guard live.contains(id.rawValue) else { return false }
+        if let pinned = liveWindowByProvider[id.rawValue] {
+            return pinned == windowID
+        }
+        guard let r = lastReadings.first(where: { $0.id == id }) else { return false }
+        return (r.quota.headline ?? r.quota.windows.first)?.id == windowID
+    }
+
     func toggleLive(_ id: ProviderID) {
-        if isLive(id) {
-            live.removeAll { $0 == id.rawValue }
+        setLive(id, windowID: liveWindowByProvider[id.rawValue], enabled: !isLive(id))
+    }
+
+    func toggleLive(_ id: ProviderID, windowID: String) {
+        if isLive(id, windowID: windowID) {
+            setLive(id, windowID: nil, enabled: false)
+        } else {
+            setLive(id, windowID: windowID, enabled: true)
+        }
+    }
+
+    func setLive(_ id: ProviderID, windowID: String?, enabled: Bool) {
+        let key = id.rawValue
+        if !enabled {
+            live.removeAll { $0 == key }
+            liveWindowByProvider[key] = nil
         } else {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else {
                 message = "Live Activities are off for Roomies. Turn them on in Settings → Roomies."
                 return
             }
-            guard live.count < RoomActivityAttributes.maxRings else {
-                message = "Up to \(RoomActivityAttributes.maxRings) providers can be live at once. Stop one first."
-                return
+            if !live.contains(key) {
+                guard live.count < RoomActivityAttributes.maxRings else {
+                    message = "Up to \(RoomActivityAttributes.maxRings) providers can be live at once. Stop one first."
+                    return
+                }
+                live.append(key)
             }
-            live.append(id.rawValue)
+            liveWindowByProvider[key] = windowID
         }
         save()
         Task { await updateActivity() }
     }
 
     static func activityRing(id: String, reading r: ProviderReading, now: Date,
-                             ringColor: RingColor) -> RoomActivityAttributes.Ring {
+                             ringColor: RingColor, preferredWindowID: String? = nil) -> RoomActivityAttributes.Ring {
         let q = r.quota
-        let w = q.headline ?? q.windows.first
+        let w: QuotaWindow? = {
+            if let pref = preferredWindowID, let exact = RefillAlertPlanner.matchingWindow(id: pref, in: q) {
+                return exact
+            }
+            return q.headline ?? q.windows.first
+        }()
         let passed = w?.resetPassed(at: now) ?? false
         let resetText = !passed && w?.resetIsDateOnly == true ? w.flatMap { QuotaFormat.reset($0, now: now) } : nil
-        return .init(id: id, name: q.name, window: w?.label ?? "",
-                     usedPercent: passed ? 0 : w?.usedPercent, resetsAt: passed ? nil : w?.effectiveReset,
+        return .init(id: id, name: q.name, window: passed ? "Reset" : (w?.label ?? ""),
+                     windowID: w?.id,
+                     usedPercent: passed ? nil : w?.usedPercent, resetsAt: passed ? nil : w?.effectiveReset,
                      resetText: resetText,
                      color: ringColor, stale: r.freshness(now: now) >= .stale,
                      takenAt: q.measuredAt ?? r.generatedAt)
@@ -101,7 +197,8 @@ final class RoomTracking: ObservableObject {
         let now = Date()
         return live.compactMap { id in
             guard let r = lastReadings.first(where: { $0.id.rawValue == id }) else { return nil }
-            return Self.activityRing(id: id, reading: r, now: now, ringColor: color(r.id))
+            return Self.activityRing(id: id, reading: r, now: now, ringColor: color(r.id),
+                                     preferredWindowID: liveWindowByProvider[id])
         }
     }
 
@@ -126,59 +223,198 @@ final class RoomTracking: ObservableObject {
         }
     }
 
-    // MARK: reset alerts
+    // MARK: per-window refill alerts (before refill, at refill, quiet hours, dedupe)
 
-    func alert(_ id: ProviderID, _ w: AlertWindow) -> ResetAlert? { alerts[ResetAlert(provider: id.rawValue, window: w, leadMinutes: 0).id] }
+    func rule(for id: ProviderID, windowID: String) -> RefillAlertRule {
+        let exact = RefillAlertRule(providerKey: id.rawValue, windowID: windowID)
+        if let existing = refillRules[exact.id] { return existing }
+        // Check legacy AlertWindow key fallback so migrated rules pre-populate the sheet cleanly.
+        if let reading = lastReadings.first(where: { $0.id == id }) {
+            for legacy in AlertWindow.allCases {
+                if legacy.window(in: reading.quota)?.id == windowID,
+                   let found = refillRules["\(id.rawValue)::\(legacy.rawValue)"] {
+                    return RefillAlertRule(
+                        providerKey: id.rawValue,
+                        windowID: windowID,
+                        beforeRefillEnabled: found.beforeRefillEnabled,
+                        beforeRefillMinutes: found.beforeRefillMinutes,
+                        atRefillEnabled: found.atRefillEnabled
+                    )
+                }
+            }
+        }
+        return exact
+    }
+
+    func hasAnyAlert(for id: ProviderID) -> Bool {
+        refillRules.values.contains { $0.providerKey == id.rawValue && $0.hasAnyAlert }
+    }
+
+    func hasAlert(for id: ProviderID, windowID: String) -> Bool {
+        rule(for: id, windowID: windowID).hasAnyAlert
+    }
+
+    func setRefillRule(_ rule: RefillAlertRule) async {
+        if rule.hasAnyAlert {
+            let granted = await requestNotificationPermissionIfNeeded()
+            guard granted else { return }
+        }
+        // Remove any legacy AlertWindow duplicate for the same provider+window.
+        if let reading = lastReadings.first(where: { $0.id.rawValue == rule.providerKey }) {
+            for legacy in AlertWindow.allCases where legacy.window(in: reading.quota)?.id == rule.windowID {
+                let legacyKey = "\(rule.providerKey)::\(legacy.rawValue)"
+                if legacyKey != rule.id, let old = refillRules.removeValue(forKey: legacyKey) {
+                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [
+                        old.notificationID(for: .beforeRefill),
+                        old.notificationID(for: .atRefill),
+                        "room.alert.\(rule.providerKey).\(legacy.rawValue)",
+                    ])
+                }
+            }
+        }
+        if rule.hasAnyAlert {
+            refillRules[rule.id] = rule
+        } else {
+            refillRules[rule.id] = nil
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [
+                rule.notificationID(for: .beforeRefill),
+                rule.notificationID(for: .atRefill),
+            ])
+        }
+        save()
+        await scheduleRefillAlerts()
+    }
+
+    func setQuietHours(_ policy: QuietHoursPolicy) {
+        quietHours = policy
+        save()
+        Task { await scheduleRefillAlerts() }
+    }
+
+    // Legacy helpers kept for callers using AlertWindow
+    func alert(_ id: ProviderID, _ w: AlertWindow) -> ResetAlert? {
+        alerts[ResetAlert(provider: id.rawValue, window: w, leadMinutes: 0).id]
+    }
 
     func setAlert(_ a: ResetAlert) async {
-        let center = UNUserNotificationCenter.current()
-        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-        guard granted else {
-            message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
-            return
-        }
-        alerts[a.id] = a
-        save()
-        schedule()
+        let resolvedWindowID: String = {
+            if let r = lastReadings.first(where: { $0.id.rawValue == a.provider }),
+               let w = a.window.window(in: r.quota) {
+                return w.id
+            }
+            return a.window.rawValue
+        }()
+        let rule = RefillAlertRule(
+            providerKey: a.provider,
+            windowID: resolvedWindowID,
+            beforeRefillEnabled: a.leadMinutes > 0,
+            beforeRefillMinutes: max(1, a.leadMinutes > 0 ? a.leadMinutes : 30),
+            atRefillEnabled: a.leadMinutes == 0
+        )
+        await setRefillRule(rule)
     }
 
     func removeAlert(_ id: ProviderID, _ w: AlertWindow) {
-        let key = ResetAlert(provider: id.rawValue, window: w, leadMinutes: 0).id
-        alerts[key] = nil
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [key])
+        let resolvedWindowID = lastReadings.first(where: { $0.id == id })
+            .flatMap { w.window(in: $0.quota)?.id } ?? w.rawValue
+        let key = "\(id.rawValue)::\(resolvedWindowID)"
+        let legacyKey = "\(id.rawValue)::\(w.rawValue)"
+        var idsToRemove = ["room.alert.\(id.rawValue).\(w.rawValue)"]
+        for k in [key, legacyKey] {
+            if let old = refillRules.removeValue(forKey: k) {
+                idsToRemove.append(old.notificationID(for: .beforeRefill))
+                idsToRemove.append(old.notificationID(for: .atRefill))
+            }
+        }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: idsToRemove)
         save()
     }
 
-    /// One pending notification per alert, at the window's next reset minus the lead time. Rescheduled whenever
-    /// new numbers arrive, because reset times move.
-    private func schedule() {
+    private func requestNotificationPermissionIfNeeded() async -> Bool {
+        #if DEBUG
+        if ScreenshotData.isOn || ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest") {
+            return true
+        }
+        #endif
+        let center = UNUserNotificationCenter.current()
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        if !granted {
+            message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
+        }
+        return granted
+    }
+
+    /// Reconciles delivered refill notifications into the dedupe ledger and reschedules all active rules via `RefillAlertPlanner`.
+    func scheduleRefillAlerts() async {
         let center = UNUserNotificationCenter.current()
         let now = Date()
-        for a in alerts.values {
-            guard let r = lastReadings.first(where: { $0.id.rawValue == a.provider }),
-                  let w = a.window.window(in: r.quota), let reset = w.effectiveReset,
-                  case let fire = reset.addingTimeInterval(-Double(a.leadMinutes) * 60), fire > now else {
-                center.removePendingNotificationRequests(withIdentifiers: [a.id])
-                continue
+
+        // 1. Mark any delivered or past-fire-date scheduled notifications in the dedupe ledger so they never fire twice.
+        let delivered = await center.deliveredNotifications()
+        var ledgerChanged = false
+        for n in delivered {
+            let reqID = n.request.identifier
+            if let rec = scheduledCycles[reqID] {
+                if !dedupeLedger.contains(rec.dedupeKey) {
+                    dedupeLedger.mark(rec.dedupeKey, at: n.date)
+                    ledgerChanged = true
+                }
+                scheduledCycles[reqID] = nil
+            } else if let key = n.request.content.userInfo["dedupeKey"] as? String, !dedupeLedger.contains(key) {
+                dedupeLedger.mark(key, at: n.date)
+                ledgerChanged = true
             }
-            let c = UNMutableNotificationContent()
-            c.title = "\(r.quota.name) \(w.label.lowercased()) resets in \(Self.lead(a.leadMinutes))"
-            if let left = w.remainingPercent { c.body = "\(QuotaFormat.percent(left)) left to use before it resets." }
-            c.sound = .default
-            c.threadIdentifier = "room.alerts"
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fire)
-            center.add(UNNotificationRequest(identifier: a.id, content: c,
-                                             trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
         }
+        for (reqID, rec) in scheduledCycles where rec.fireDate <= now {
+            if !dedupeLedger.contains(rec.dedupeKey) {
+                dedupeLedger.mark(rec.dedupeKey, at: now)
+                ledgerChanged = true
+            }
+            scheduledCycles[reqID] = nil
+        }
+        let beforePrune = dedupeLedger.recorded.count
+        dedupeLedger.prune(now: now)
+        if dedupeLedger.recorded.count != beforePrune { ledgerChanged = true }
+
+        // 2. Plan exact notifications using pure RefillAlertPlanner.
+        let readingsByKey = Dictionary(uniqueKeysWithValues: lastReadings.map { ($0.id.rawValue, $0) })
+        let result = RefillAlertPlanner.plan(
+            rules: Array(refillRules.values),
+            readingsByKey: readingsByKey,
+            quietHours: quietHours,
+            dedupe: dedupeLedger,
+            macIsSilent: lastMacIsSilent,
+            now: now
+        )
+
+        if !result.cancelIdentifiers.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: result.cancelIdentifiers)
+            for id in result.cancelIdentifiers { scheduledCycles[id] = nil }
+        }
+
+        for item in result.schedule {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.body
+            content.sound = .default
+            content.threadIdentifier = "room.alerts"
+            content.userInfo = ["dedupeKey": item.dedupeKey, "providerKey": item.providerKey, "windowID": item.windowID]
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: item.fireDate)
+            let req = UNNotificationRequest(
+                identifier: item.identifier,
+                content: content,
+                trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            )
+            try? await center.add(req)
+            scheduledCycles[item.identifier] = ScheduledCycleRecord(dedupeKey: item.dedupeKey, fireDate: item.fireDate)
+            ledgerChanged = true
+        }
+
+        if ledgerChanged { save() }
     }
 
     static func lead(_ minutes: Int) -> String {
-        let h = minutes / 60, m = minutes % 60
-        switch (h, m) {
-        case (0, _): return "\(m) min"
-        case (_, 0): return h == 1 ? "1 hour" : "\(h) hours"
-        default: return "\(h) h \(m) min"
-        }
+        RefillAlertPlanner.formatLead(minutes)
     }
 
     // MARK: banked reset multi-reminders
@@ -194,19 +430,8 @@ final class RoomTracking: ObservableObject {
     func toggleBankedReminder(_ lead: ResetReminderLead, for reset: BankedReset) async {
         let turningOn = !bankedReminders.isSelected(lead, for: reset.id)
         if turningOn {
-            let center = UNUserNotificationCenter.current()
-            #if DEBUG
-            let skipAuthPrompt = ScreenshotData.isOn || ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest")
-            #else
-            let skipAuthPrompt = false
-            #endif
-            if !skipAuthPrompt {
-                let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-                guard granted else {
-                    message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
-                    return
-                }
-            }
+            let granted = await requestNotificationPermissionIfNeeded()
+            guard granted else { return }
         }
         bankedReminders.toggle(lead, for: reset.id)
         save()
@@ -251,16 +476,23 @@ final class RoomTracking: ObservableObject {
 
     // MARK: new numbers
 
-    func refresh(_ readings: [ProviderReading]) {
+    func refresh(_ readings: [ProviderReading], macIsSilent: Bool = false) {
         lastReadings = readings
-        schedule()
-        Task { await updateActivity() }
+        lastMacIsSilent = macIsSilent
+        Task {
+            await scheduleRefillAlerts()
+            await updateActivity()
+        }
     }
 
     private func save() {
         defaults.set(live, forKey: "room.live")
+        defaults.set(liveWindowByProvider, forKey: "room.liveWindows.v1")
         defaults.set(try? JSONEncoder().encode(colors), forKey: "room.colors")
-        defaults.set(try? JSONEncoder().encode(Array(alerts.values)), forKey: "room.alerts")
+        defaults.set(try? JSONEncoder().encode(Array(refillRules.values)), forKey: "room.refillRules.v2")
+        defaults.set(try? JSONEncoder().encode(quietHours), forKey: "room.quietHours.v1")
+        defaults.set(try? JSONEncoder().encode(dedupeLedger), forKey: "room.refillDedupe.v1")
+        defaults.set(try? JSONEncoder().encode(scheduledCycles), forKey: "room.scheduledCycles.v1")
         defaults.set(try? JSONEncoder().encode(bankedReminders), forKey: "room.bankedReminders.v1")
     }
 }

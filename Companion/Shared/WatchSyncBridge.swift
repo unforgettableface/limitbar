@@ -32,15 +32,12 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
 
     #if os(iOS)
-    func push(snapshot: CompanionSnapshot, settings: CompanionSettings, bankedResetsData: Data? = nil) {
+    private func buildPayload(snapshot: CompanionSnapshot, settings: CompanionSettings, bankedResetsData: Data?) -> [String: Any]? {
         #if DEBUG
-        if ScreenshotData.isOn { return }
+        if ScreenshotData.isOn { return nil }
         #endif
-        guard WCSession.isSupported() else { return }
-        let session = WCSession.default
-        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
         // Only mirror real collector data (never push sample/fixture payloads over real data).
-        if let nonReal = snapshot.nonRealOrigin, !nonReal.isReal { return }
+        if let nonReal = snapshot.nonRealOrigin, !nonReal.isReal { return nil }
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         var payload: [String: Any] = [Key.updatedAt: Date().timeIntervalSince1970]
@@ -53,7 +50,24 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         if let bankedResetsData {
             payload[Key.banked] = bankedResetsData
         }
+        return payload
+    }
+
+    func push(snapshot: CompanionSnapshot, settings: CompanionSettings, bankedResetsData: Data? = nil) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        guard let payload = buildPayload(snapshot: snapshot, settings: settings, bankedResetsData: bankedResetsData) else { return }
         try? session.updateApplicationContext(payload)
+    }
+
+    @MainActor
+    private func pushCurrentStoreState() {
+        push(
+            snapshot: CompanionStore.shared.snapshot,
+            settings: CompanionStore.shared.settings,
+            bankedResetsData: UserDefaults.standard.data(forKey: BankedResetUpkeep.storageKey)
+        )
     }
     #endif
 
@@ -62,7 +76,11 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         guard session.activationState == .activated, session.isReachable else { return }
-        session.sendMessage([Key.requestSync: true], replyHandler: nil, errorHandler: nil)
+        session.sendMessage([Key.requestSync: true], replyHandler: { [weak self] reply in
+            if !reply.isEmpty {
+                self?.applyIncomingContext(reply)
+            }
+        }, errorHandler: nil)
     }
     #endif
 
@@ -70,10 +88,17 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
 
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         guard activationState == .activated else { return }
-        #if os(watchOS)
+        #if os(iOS)
+        Task { @MainActor in
+            self.pushCurrentStoreState()
+        }
+        #elseif os(watchOS)
         let ctx = session.receivedApplicationContext
         if !ctx.isEmpty {
             applyIncomingContext(ctx)
+        }
+        if session.isReachable {
+            requestPhoneRefresh()
         }
         #endif
     }
@@ -84,16 +109,45 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         session.activate()
     }
 
+    func sessionWatchStateDidChange(_ session: WCSession) {
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        Task { @MainActor in
+            self.pushCurrentStoreState()
+        }
+    }
+
+    func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.activationState == .activated, session.isReachable else { return }
+        Task { @MainActor in
+            self.pushCurrentStoreState()
+        }
+    }
+
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         if message[Key.requestSync] as? Bool == true {
             Task { @MainActor in
                 await CompanionStore.shared.sync(reason: "watch-request")
-                WatchSyncBridge.shared.push(
-                    snapshot: CompanionStore.shared.snapshot,
-                    settings: CompanionStore.shared.settings,
-                    bankedResetsData: UserDefaults.standard.data(forKey: BankedResetUpkeep.storageKey)
-                )
+                self.pushCurrentStoreState()
             }
+        }
+    }
+
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        guard message[Key.requestSync] as? Bool == true else {
+            replyHandler([:])
+            return
+        }
+        nonisolated(unsafe) let reply = replyHandler
+        Task { @MainActor in
+            await CompanionStore.shared.sync(reason: "watch-request")
+            let banked = UserDefaults.standard.data(forKey: BankedResetUpkeep.storageKey)
+            let payload = self.buildPayload(snapshot: CompanionStore.shared.snapshot,
+                                            settings: CompanionStore.shared.settings,
+                                            bankedResetsData: banked) ?? [:]
+            if !payload.isEmpty {
+                try? WCSession.default.updateApplicationContext(payload)
+            }
+            reply(payload)
         }
     }
     #endif

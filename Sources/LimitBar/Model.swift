@@ -112,7 +112,8 @@ struct Snapshot: Codable, Equatable {
     var error: String?            // last failure, shown dimmed; previous numbers are kept
     var extras: [Extra]? = nil    // balances outside the quota windows (web providers)
     var resetCredits: [Date]? = nil // expiry of each banked free reset; nil = not reported
-    var sharedWith: Vendor? = nil // this entry is another vendor's pool (Claude Duet → Claude), not its own
+    var sharedWith: Vendor? = nil // this entry is another vendor's pool (Claude Duet → Claude, Grok ↔ Grok Bot), not its own
+    var billingPoolID: String? = nil // shared billing pool identifier (e.g. "xai-unified")
     var subscriptionRenewalAt: Date? = nil // billing-cycle renewal date when explicitly reported
     var promoExpiresAt: Date? = nil        // promotional / bonus credit expiration when explicitly reported
 

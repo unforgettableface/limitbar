@@ -331,6 +331,8 @@ enum Fetch {
             error: parsed.issue,
             extras: extras.isEmpty ? nil : extras,
             resetCredits: parsed.bankedResets,
+            sharedWith: parsed.sharedWith.flatMap { Vendor(rawValue: $0.rawValue) },
+            billingPoolID: parsed.billingPoolID,
             subscriptionRenewalAt: parsed.subscriptionRenewalAt,
             promoExpiresAt: parsed.promoExpiresAt
         )

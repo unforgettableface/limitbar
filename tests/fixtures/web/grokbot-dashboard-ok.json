@@ -1,0 +1,16 @@
+{
+  "outcome": "ok",
+  "data": {
+    "billingBrand": "Grok Super",
+    "hasNonZeroIncludedLimit": true,
+    "isUnified": true,
+    "individualUsed": 3500,
+    "individualLimit": 10000,
+    "prepaidAvailableCents": 1850,
+    "billingCycleEnd": "2026-12-31T00:00:00Z",
+    "nextResetTimestampUtc": {
+      "seconds": "1797292800",
+      "nanos": 0
+    }
+  }
+}

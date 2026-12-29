@@ -14,14 +14,55 @@ struct RoomLiveActivity: Widget {
         } dynamicIsland: { context in
             let rings = Self.shown(context.state.rings, stale: context.isStale)
             let (lead, trail) = Self.split(rings)
+            let singleRing = rings.count == 1 ? rings.first : nil
             return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    if let first = singleRing {
+                        HStack(spacing: 6) {
+                            ActivityRing(ring: first, lineWidth: 3)
+                                .frame(width: 22, height: 22)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(first.name).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(first.window).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    if let first = singleRing {
+                        if first.resetText == nil, let reset = first.resetsAt, reset > Date(), !first.stale {
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text("Refills in").font(.system(size: 9)).foregroundStyle(.secondary)
+                                Text(timerInterval: Date()...reset, countsDown: true)
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(first.color.color)
+                                    .frame(maxWidth: 68, alignment: .trailing)
+                            }
+                        } else if let text = first.resetText, !first.stale {
+                            Text(text)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        } else if first.window == "Reset" {
+                            Text("Pending sync")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 DynamicIslandExpandedRegion(.bottom) {
                     LockScreenRings(rings: rings).padding(.top, 4)
                 }
             } compactLeading: {
                 CompactRings(rings: lead)
             } compactTrailing: {
-                CompactRings(rings: trail)
+                if let first = singleRing, first.resetText == nil, let reset = first.resetsAt, reset > Date(), !first.stale {
+                    Text(timerInterval: Date()...reset, countsDown: true)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(first.color.color)
+                        .frame(maxWidth: 48, alignment: .trailing)
+                } else {
+                    CompactRings(rings: trail)
+                }
             } minimal: {
                 if let first = rings.first { ActivityRing(ring: first, lineWidth: 3).padding(2) }
             }

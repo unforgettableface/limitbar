@@ -1,95 +1,269 @@
 import LimitBarKit
 import SwiftUI
 
-/// "Notify": an alert a set time before a window resets. Pick the window, then the lead time on the wheel or by
-/// typing minutes.
+/// Unified per-window countdown & refill alert sheet ("Track & Notify").
+/// Independently controls:
+/// 1. Dynamic Island & Lock Screen live countdown (per window)
+/// 2. Pre-refill notification nudge (with preset chips, wheel, or typed minutes)
+/// 3. At-refill notification nudge
+/// 4. Quiet hours suppression window
 struct NotifySheet: View {
     @StateObject private var tracking = RoomTracking.shared
     @Environment(\.dismiss) private var dismiss
     var reading: ProviderReading
+    var initialWindowID: String? = nil
 
-    @State private var window: AlertWindow = .fiveHour
-    @State private var hours = 1
-    @State private var minutes = 0
+    @State private var selectedWindowID: String = ""
+    @State private var liveCountdownOn = false
+    @State private var beforeEnabled = false
+    @State private var beforeMinutes = 30
+    @State private var atRefillEnabled = false
+    @State private var hours = 0
+    @State private var minutes = 30
     @State private var typed = ""
+    @State private var quietEnabled = false
+    @State private var quietStart = Date()
+    @State private var quietEnd = Date()
     @FocusState private var typing: Bool
 
-    private var available: [AlertWindow] { AlertWindow.allCases.filter { $0.window(in: reading.quota) != nil } }
-    private var lead: Int { hours * 60 + minutes }
+    private var timedWindows: [QuotaWindow] {
+        reading.quota.windows.filter { $0.resetsAt != nil && !$0.resetIsDateOnly }
+    }
+    private var selectedWindow: QuotaWindow? {
+        timedWindows.first(where: { $0.id == selectedWindowID }) ?? timedWindows.first
+    }
+    private var leadTotalMinutes: Int {
+        if let custom = Int(typed.filter(\.isNumber)), custom > 0 {
+            return min(custom, isShortWindow ? 295 : 4320)
+        }
+        return max(1, hours * 60 + minutes)
+    }
+    private var isShortWindow: Bool { selectedWindow?.period == .fiveHour }
 
     var body: some View {
         NavigationStack {
             Form {
-                if available.isEmpty {
-                    Text("\(reading.quota.name) has no 5-hour, weekly or monthly window with a reset time.")
-                        .foregroundStyle(.secondary)
+                if timedWindows.isEmpty {
+                    Section {
+                        Text("\(reading.quota.name) currently has no timed quota reset window to track or notify on.")
+                            .foregroundStyle(.secondary)
+                    }
                 } else {
                     Section("Window") {
-                        Picker("Window", selection: $window) {
-                            ForEach(available, id: \.self) { Text($0.title).tag($0) }
+                        if timedWindows.count <= 3 {
+                            Picker("Window", selection: $selectedWindowID) {
+                                ForEach(timedWindows) { w in
+                                    Text(w.label).tag(w.id)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        } else {
+                            Picker("Window", selection: $selectedWindowID) {
+                                ForEach(timedWindows) { w in
+                                    Text(w.label).tag(w.id)
+                                }
+                            }
                         }
-                        .pickerStyle(.segmented)
-                        if let w = window.window(in: reading.quota), let r = QuotaFormat.reset(w, now: Date()) {
-                            Text(r).font(.footnote).foregroundStyle(.secondary)
+                        if let w = selectedWindow, let r = QuotaFormat.reset(w, now: Date()) {
+                            HStack {
+                                Text(r).font(.footnote).foregroundStyle(.secondary)
+                                Spacer()
+                                if let left = w.remainingPercent {
+                                    Text("\(QuotaFormat.percent(left)) left")
+                                        .font(.footnote.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
+
                     Section {
-                        HStack(spacing: 0) {
-                            Picker("Hours", selection: $hours) {
-                                ForEach(0..<(window == .fiveHour ? 5 : 72), id: \.self) { Text("\($0) h").tag($0) }
+                        Toggle(isOn: $liveCountdownOn) {
+                            Label("Live countdown", systemImage: "timer")
+                        }
+                        .accessibilityIdentifier("refill-toggle-live")
+                    } header: {
+                        Text("Dynamic Island & Lock Screen")
+                    } footer: {
+                        Text("Shows this window's live refill countdown on your Lock Screen and Dynamic Island.")
+                    }
+
+                    Section {
+                        Toggle(isOn: $beforeEnabled) {
+                            Label("Notify before refill", systemImage: "bell.badge")
+                        }
+                        .accessibilityIdentifier("refill-toggle-before")
+
+                        if beforeEnabled {
+                            HStack(spacing: 8) {
+                                ForEach(isShortWindow ? [15, 30, 60, 120] : [30, 60, 180, 360], id: \.self) { preset in
+                                    let active = leadTotalMinutes == preset
+                                    Button(RoomTracking.lead(preset)) {
+                                        hours = preset / 60
+                                        minutes = preset % 60
+                                        typed = ""
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Capsule().fill(active ? Color.accentColor : Color.secondary.opacity(0.16)))
+                                    .foregroundStyle(active ? Color.white : Color.primary)
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            Picker("Minutes", selection: $minutes) {
-                                ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { Text("\($0) min").tag($0) }
+                            .padding(.vertical, 2)
+
+                            HStack(spacing: 0) {
+                                Picker("Hours", selection: $hours) {
+                                    ForEach(0..<(isShortWindow ? 5 : 72), id: \.self) { Text("\($0) h").tag($0) }
+                                }
+                                Picker("Minutes", selection: $minutes) {
+                                    ForEach(Array(stride(from: 0, to: 60, by: 5)), id: \.self) { Text("\($0) min").tag($0) }
+                                }
+                            }
+                            .pickerStyle(.wheel)
+                            .frame(height: 120)
+
+                            HStack {
+                                Text("Custom minutes")
+                                TextField("30", text: $typed)
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                                    .focused($typing)
+                                    .onChange(of: typed) { _, v in
+                                        guard let m = Int(v.filter(\.isNumber)), m > 0 else { return }
+                                        hours = min(m / 60, isShortWindow ? 4 : 71)
+                                        minutes = (m % 60) / 5 * 5
+                                        if hours == 0 && minutes == 0 { minutes = 5 }
+                                    }
                             }
                         }
-                        .pickerStyle(.wheel)
-                        .frame(height: 140)
-                        HStack {
-                            Text("Or type minutes")
-                            TextField("90", text: $typed)
-                                .keyboardType(.numberPad).multilineTextAlignment(.trailing).focused($typing)
-                                .onChange(of: typed) { _, v in
-                                    guard let m = Int(v.filter(\.isNumber)), m > 0 else { return }
-                                    hours = min(m / 60, window == .fiveHour ? 4 : 71); minutes = (m % 60) / 5 * 5
-                                }
+
+                        Toggle(isOn: $atRefillEnabled) {
+                            Label("Notify at refill", systemImage: "sparkles")
+                        }
+                        .accessibilityIdentifier("refill-toggle-at")
+                    } header: {
+                        Text("Refill Notifications")
+                    } footer: {
+                        if reading.freshness(now: Date()) >= .stale {
+                            Text("Data is currently stale — notifications pause until your Mac syncs fresh quota.")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("Automatically rescheduled if the reset time shifts and deduplicated per cycle. Never fires on stale data.")
+                        }
+                    }
+
+                    Section {
+                        Toggle("Quiet hours", isOn: $quietEnabled)
+                            .accessibilityIdentifier("refill-toggle-quiet-hours")
+                        if quietEnabled {
+                            DatePicker("Start", selection: $quietStart, displayedComponents: .hourAndMinute)
+                            DatePicker("End", selection: $quietEnd, displayedComponents: .hourAndMinute)
                         }
                     } header: {
-                        Text("Alert me before it resets")
+                        Text("Quiet Hours")
                     } footer: {
-                        Text(lead == 0 ? "At the reset." : "\(RoomTracking.lead(lead)) before the reset.")
-                    }
-                    if tracking.alert(reading.id, window) != nil {
-                        Section {
-                            Button("Remove this alert", role: .destructive) {
-                                tracking.removeAlert(reading.id, window); dismiss()
-                            }
-                        }
+                        Text("Mutes refill nudges scheduled during quiet hours.")
                     }
                 }
             }
-            .navigationTitle("Notify · \(reading.quota.name)")
+            .navigationTitle("Refill Alerts · \(reading.quota.name)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        Task {
-                            await tracking.setAlert(ResetAlert(provider: reading.id.rawValue, window: window, leadMinutes: lead))
-                            dismiss()
-                        }
+                        saveChanges()
                     }
-                    .disabled(available.isEmpty)
+                    .disabled(timedWindows.isEmpty)
+                    .accessibilityIdentifier("refill-save-button")
                 }
             }
-            .onAppear { load(available.first ?? .fiveHour) }
-            .onChange(of: window) { _, w in load(w) }
+            .onAppear {
+                let firstID = resolvedInitialWindowID()
+                loadQuietHours()
+                loadWindow(firstID)
+            }
+            .onChange(of: selectedWindowID) { _, newID in
+                loadWindow(newID)
+            }
         }
     }
 
-    private func load(_ w: AlertWindow) {
-        window = w
-        let existing = tracking.alert(reading.id, w)?.leadMinutes ?? (w == .fiveHour ? 30 : 60)
-        hours = existing / 60; minutes = existing % 60 / 5 * 5
+    private func resolvedInitialWindowID() -> String {
+        let windows = timedWindows
+        if let id = initialWindowID, let match = windows.first(where: { $0.id == id }) {
+            return match.id
+        }
+        if let id = tracking.pinnedWindowID(for: reading.id), let match = windows.first(where: { $0.id == id }) {
+            return match.id
+        }
+        if let h = reading.quota.headline, let match = windows.first(where: { $0.id == h.id }) {
+            return match.id
+        }
+        return windows.first?.id ?? ""
+    }
+
+    private func loadQuietHours() {
+        let qh = tracking.quietHours
+        quietEnabled = qh.enabled
+        quietStart = dateFromMinuteOfDay(qh.startMinuteOfDay)
+        quietEnd = dateFromMinuteOfDay(qh.endMinuteOfDay)
+    }
+
+    private func loadWindow(_ id: String) {
+        selectedWindowID = id
+        guard !id.isEmpty else { return }
+        liveCountdownOn = tracking.isLive(reading.id, windowID: id)
+        let rule = tracking.rule(for: reading.id, windowID: id)
+        beforeEnabled = rule.beforeRefillEnabled
+        atRefillEnabled = rule.atRefillEnabled
+        let defaultLead = timedWindows.first(where: { $0.id == id })?.period == .fiveHour ? 30 : 60
+        let mins = rule.beforeRefillEnabled ? rule.beforeRefillMinutes : defaultLead
+        hours = mins / 60
+        minutes = (mins % 60) / 5 * 5
+        if hours == 0 && minutes == 0 { minutes = 5 }
+        typed = (mins % 5 == 0) ? "" : "\(mins)"
+    }
+
+    private func saveChanges() {
+        guard let win = selectedWindow else { dismiss(); return }
+        let qh = QuietHoursPolicy(
+            enabled: quietEnabled,
+            startMinuteOfDay: minuteOfDay(from: quietStart),
+            endMinuteOfDay: minuteOfDay(from: quietEnd)
+        )
+        tracking.setQuietHours(qh)
+
+        // Apply Live Activity countdown state for this window.
+        if liveCountdownOn {
+            tracking.setLive(reading.id, windowID: win.id, enabled: true)
+        } else if tracking.isLive(reading.id, windowID: win.id) {
+            tracking.setLive(reading.id, windowID: nil, enabled: false)
+        }
+
+        let rule = RefillAlertRule(
+            providerKey: reading.id.rawValue,
+            windowID: win.id,
+            beforeRefillEnabled: beforeEnabled,
+            beforeRefillMinutes: leadTotalMinutes,
+            atRefillEnabled: atRefillEnabled
+        )
+        Task {
+            await tracking.setRefillRule(rule)
+            dismiss()
+        }
+    }
+
+    private func dateFromMinuteOfDay(_ minute: Int) -> Date {
+        let comps = DateComponents(hour: minute / 60, minute: minute % 60)
+        return Calendar.current.date(from: comps) ?? Date()
+    }
+
+    private func minuteOfDay(from date: Date) -> Int {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
     }
 }
 

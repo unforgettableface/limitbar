@@ -18,6 +18,21 @@ import ServiceManagement
 enum SyncAgent {
     static let outbox = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Caches/limitbar/companion/outbox.v1.json")
+    static let commandsFile = URL(fileURLWithPath: NSHomeDirectory())
+        .appendingPathComponent("Library/Caches/limitbar/companion/commands.v1.json")
+
+    static func writeCommands(_ batches: [ProviderCommandBatch]) {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.sortedKeys]
+        guard let data = try? enc.encode(batches) else { return }
+        let dir = commandsFile.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let tmp = commandsFile.path + ".\(getpid())"
+        guard FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) else { return }
+        if rename(tmp, commandsFile.path) != 0 { unlink(tmp) }
+    }
     static var containerID: String {
         Bundle.main.object(forInfoDictionaryKey: "LBCloudContainer") as? String ?? "iCloud.com.joseledea.roomies"
     }
@@ -77,6 +92,8 @@ final class SyncLoop {
     private var policy = SyncPublishPolicy()
     private var timer: Timer?
     private var activity: NSObjectProtocol?
+    private var commandPollInFlight = false
+    private var lastCommandPoll = Date.distantPast
 
     func start() {
         // No windows: without this App Nap can stretch the timer far past its interval.
@@ -100,6 +117,7 @@ final class SyncLoop {
 
     func tick() {
         let now = Date()
+        pollCommandsIfNeeded(now: now)
         let outbox = try? SyncAgent.readOutbox()
         switch policy.evaluateTick(now: now, outbox: outbox) {
         case .exitStuck:
@@ -122,6 +140,19 @@ final class SyncLoop {
                     let context = (error as? CloudPublishFailure).map { " \($0)" } ?? ""
                     SyncAgent.log("publish failed (\(issue)\(context)); retrying in \(Int(wait)) s")
                 }
+            }
+        }
+    }
+
+    /// Pulls pending non-secret enable/reconnect requests written by iOS/iPad companions into `LimitBarCommands`.
+    private func pollCommandsIfNeeded(now: Date) {
+        guard !commandPollInFlight, now.timeIntervalSince(lastCommandPoll) >= 15 else { return }
+        commandPollInFlight = true
+        lastCommandPoll = now
+        Task { @MainActor in
+            defer { self.commandPollInFlight = false }
+            if let batches = try? await cloud.fetchCommands(), !batches.isEmpty {
+                SyncAgent.writeCommands(batches)
             }
         }
     }

@@ -33,12 +33,15 @@ public struct ParsedProviderReading: Equatable, Sendable {
     public var subscriptionRenewalAt: Date?
     public var promoExpiresAt: Date?
     public var bankedResets: [Date]?
+    public var sharedWith: ProviderID?
+    public var billingPoolID: String?
 
     public init(status: ProviderStatus, plan: String = "", headlineIndex: Int? = nil,
                 windows: [ParsedProviderWindow] = [], balances: [QuotaBalance] = [],
                 notes: [String] = [], measuredAt: Date? = nil, issue: String? = nil,
                 subscriptionRenewalAt: Date? = nil, promoExpiresAt: Date? = nil,
-                bankedResets: [Date]? = nil) {
+                bankedResets: [Date]? = nil, sharedWith: ProviderID? = nil,
+                billingPoolID: String? = nil) {
         self.status = status
         self.plan = plan
         self.headlineIndex = headlineIndex
@@ -50,6 +53,8 @@ public struct ParsedProviderReading: Equatable, Sendable {
         self.subscriptionRenewalAt = subscriptionRenewalAt
         self.promoExpiresAt = promoExpiresAt
         self.bankedResets = bankedResets
+        self.sharedWith = sharedWith
+        self.billingPoolID = billingPoolID
     }
 
     public static func status(_ s: ProviderStatus, issue: String? = nil) -> ParsedProviderReading {
@@ -61,12 +66,20 @@ public struct ParsedProviderReading: Equatable, Sendable {
 
 enum ParserHelpers {
     static func isoDate(_ any: Any?) -> Date? {
-        if let n = (any as? NSNumber)?.doubleValue, n.isFinite, n > 1_000_000_000 {
+        if let n = finiteDouble(any), n > 1_000_000_000 {
             return Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
+        }
+        // Protobuf Timestamp JSON form: {"seconds": "1798700000", "nanos": 0}
+        if let dict = any as? [String: Any], let secs = finiteDouble(dict["seconds"]), secs > 1_000_000_000 {
+            let nanos = finiteDouble(dict["nanos"]) ?? 0
+            return Date(timeIntervalSince1970: secs + nanos / 1_000_000_000.0)
         }
         guard let raw = any as? String else { return nil }
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return nil }
+        if let n = Double(s), n.isFinite, n > 1_000_000_000 {
+            return Date(timeIntervalSince1970: n > 1e12 ? n / 1000 : n)
+        }
         let frac = ISO8601DateFormatter()
         frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = frac.date(from: s) { return d }
@@ -681,26 +694,35 @@ public enum GrokUsageParser {
 
         if let kind = (obj["kind"] as? String)?.lowercased() {
             if kind == "signed_out" || kind == "signedout" { return .status(.signedOut) }
-            if kind == "nobillingdata" || kind == "apikey" || kind == "modelendpoint" {
+            if kind == "nobillingdata" || kind == "apikey" || kind == "modelendpoint" || kind == "selfmetered" {
                 return .status(.failed, issue: "Grok account reports no plan quota (\(kind))")
             }
         }
 
+        let cfg = obj["config"] as? [String: Any]
+        let periodObj = cfg?["currentPeriod"] as? [String: Any]
         let plan = (obj["plan"] as? String) ?? (obj["subscription_tier"] as? String) ?? ""
-        let periodStr = ((obj["period"] as? String) ?? "weekly").lowercased()
+        let periodStr = ((obj["period"] as? String) ?? (periodObj?["type"] as? String) ?? "weekly").lowercased()
         let isMonthly = periodStr.contains("month")
         let isWeekly = periodStr.contains("week") || !isMonthly
-        let resetAt = ParserHelpers.isoDate(obj["resetsAtMs"] ?? obj["resetsAt"] ?? obj["resets_at"])
+        let resetAt = ParserHelpers.isoDate(obj["resetsAtMs"] ?? obj["resetsAt"] ?? obj["resets_at"]
+                                            ?? periodObj?["end"] ?? cfg?["billingPeriodEnd"])
 
         var windows: [ParsedProviderWindow] = []
         var balances: [QuotaBalance] = []
         var notes: [String] = []
+        let isUnified = ParserHelpers.boolValue(obj["isUnifiedBillingUser"] ?? cfg?["isUnifiedBillingUser"] ?? obj["isUnified"]) == true
 
+        let onDemandObj = obj["onDemand"] as? [String: Any]
+        let spendObj = obj["spend"] as? [String: Any]
+        let onDemandKind = (onDemandObj?["kind"] as? String)?.lowercased()
         let unlimited = ParserHelpers.boolValue(obj["unlimited"]) == true
+            || (onDemandKind == "unlimited" && obj["usedPercent"] == nil && cfg?["creditUsagePercent"] == nil)
+
         if unlimited {
             balances.append(QuotaBalance(label: "Grok Build plan", value: "Unlimited", usedPercent: nil,
                                          footnote: plan.isEmpty ? nil : plan))
-        } else if let usedPct = ParserHelpers.finiteDouble(obj["usedPercent"] ?? obj["creditUsagePercent"]),
+        } else if let usedPct = ParserHelpers.finiteDouble(obj["usedPercent"] ?? obj["creditUsagePercent"] ?? cfg?["creditUsagePercent"]),
                   usedPct >= 0, usedPct <= 100 {
             windows.append(ParsedProviderWindow(
                 label: isMonthly ? "Monthly credits" : (isWeekly ? "Weekly credits" : "Credits"),
@@ -709,8 +731,8 @@ public enum GrokUsageParser {
                 usedPercent: usedPct,
                 resetsAt: resetAt
             ))
-        } else if let usedCents = ParserHelpers.finiteDouble(obj["usedCents"]),
-                  let limitCents = ParserHelpers.finiteDouble(obj["limitCents"]),
+        } else if let usedCents = ParserHelpers.finiteDouble(obj["usedCents"] ?? spendObj?["usedCents"]),
+                  let limitCents = ParserHelpers.finiteDouble(obj["limitCents"] ?? spendObj?["limitCents"]),
                   limitCents > 0, usedCents >= 0 {
             let pct = max(0, min(100, usedCents / limitCents * 100.0))
             windows.append(ParsedProviderWindow(
@@ -728,7 +750,28 @@ public enum GrokUsageParser {
             ))
         }
 
-        if let prepaid = ParserHelpers.finiteDouble(obj["prepaidBalance"]), prepaid >= 0 {
+        // Separate on-demand spend nested under `onDemand` (Grok Build 2.x `planUsage`)
+        if let od = onDemandObj,
+           let usedCents = ParserHelpers.finiteDouble(od["usedCents"]), usedCents >= 0 {
+            if let limitCents = ParserHelpers.finiteDouble(od["limitCents"]), limitCents > 0 {
+                let pct = max(0, min(100, usedCents / limitCents * 100.0))
+                balances.append(QuotaBalance(
+                    label: "On-demand spend",
+                    value: String(format: "$%.2f / $%.0f", usedCents / 100.0, limitCents / 100.0),
+                    usedPercent: pct,
+                    footnote: "Billed beyond included plan"
+                ))
+            } else if usedCents > 0 {
+                balances.append(QuotaBalance(
+                    label: "On-demand spend",
+                    value: String(format: "$%.2f", usedCents / 100.0),
+                    usedPercent: nil,
+                    footnote: onDemandKind == "unlimited" ? "Unlimited on-demand" : "Billed beyond included plan"
+                ))
+            }
+        }
+
+        if let prepaid = ParserHelpers.finiteDouble(obj["prepaidBalance"] ?? cfg?["prepaidBalance"]), prepaid >= 0 {
             balances.append(QuotaBalance(
                 label: "Prepaid balance",
                 value: String(format: "$%.2f", prepaid > 500 ? prepaid / 100.0 : prepaid),
@@ -736,7 +779,7 @@ public enum GrokUsageParser {
                 footnote: "Prepaid credits"
             ))
         }
-        if ParserHelpers.boolValue(obj["isUnifiedBillingUser"]) == true {
+        if isUnified {
             notes.append("Unified xAI billing — shared across Grok Build and Grok Bot")
         }
         if ParserHelpers.boolValue(obj["partialFailure"]) == true {
@@ -754,7 +797,8 @@ public enum GrokUsageParser {
             windows: windows,
             balances: balances,
             notes: notes,
-            measuredAt: now
+            measuredAt: now,
+            billingPoolID: isUnified ? "xai-unified" : nil
         )
     }
 }
@@ -774,10 +818,13 @@ public enum GrokBotUsageParser {
             return .status(.failed, issue: "Grok Bot uses pooled enterprise allowance (individual % unavailable)")
         }
 
+        let billingBrandRaw = (d["billingBrand"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let billingBrand = billingBrandRaw.lowercased()
+        let isUnified = ParserHelpers.boolValue(d["isUnified"]) == true || billingBrand.contains("xai") || billingBrand.contains("grok")
         let plan = formatPlan(
             grokLabel: d["grokPlanLabel"] as? String ?? d["includedUsageSuperGrokPlan"] as? String,
-            planName: d["planName"] as? String ?? d["plan"] as? String,
-            isUnified: ParserHelpers.boolValue(d["isUnified"]) == true
+            planName: d["planName"] as? String ?? d["plan"] as? String ?? d["membershipType"] as? String ?? (billingBrandRaw.isEmpty ? nil : billingBrandRaw),
+            isUnified: isUnified
         )
         let resetAt = ParserHelpers.isoDate(d["nextResetTimestampUtc"] ?? d["nextResetMs"] ?? d["resetsAt"])
         let renewalAt = ParserHelpers.isoDate(d["billingCycleEndMs"] ?? d["billingCycleEnd"] ?? d["renewalAt"])
@@ -797,6 +844,38 @@ public enum GrokBotUsageParser {
                 period: .week,
                 usedPercent: pct,
                 resetsAt: resetAt
+            ))
+        } else if hasIncluded,
+                  let ind = d["individualUsage"] as? [String: Any],
+                  let planObj = ind["plan"] as? [String: Any] {
+            let pct: Double? = {
+                if let p = ParserHelpers.finiteDouble(planObj["totalPercentUsed"]), p >= 0, p <= 100 { return p }
+                if let u = ParserHelpers.finiteDouble(planObj["used"]),
+                   let lim = ParserHelpers.finiteDouble(planObj["limit"]), lim > 0, lim < 2_000_000_000, u >= 0 {
+                    return max(0, min(100, u / lim * 100.0))
+                }
+                return nil
+            }()
+            if let pct {
+                windows.append(ParsedProviderWindow(
+                    label: "Included plan",
+                    shortLabel: "m",
+                    period: .month,
+                    usedPercent: pct,
+                    resetsAt: resetAt ?? renewalAt
+                ))
+            }
+        } else if hasIncluded,
+                  let u = ParserHelpers.finiteDouble(d["individualUsed"]),
+                  let lim = ParserHelpers.finiteDouble(d["individualLimit"]),
+                  lim > 0, lim < 2_000_000_000, u >= 0 {
+            let pct = max(0, min(100, u / lim * 100.0))
+            windows.append(ParsedProviderWindow(
+                label: resetAt != nil ? "Weekly usage" : "Included plan",
+                shortLabel: resetAt != nil ? "w" : "m",
+                period: resetAt != nil ? .week : .month,
+                usedPercent: pct,
+                resetsAt: resetAt ?? renewalAt
             ))
         }
 
@@ -825,12 +904,24 @@ public enum GrokBotUsageParser {
             }
         }
 
-        // On-demand / additional spend limit (separate from included weekly quota)
+        // Prepaid available credits (distinct from recurring plan quota)
+        if let prepaidCents = ParserHelpers.finiteDouble(d["prepaidAvailableCents"]), prepaidCents > 0 {
+            balances.append(QuotaBalance(
+                label: "Prepaid credits",
+                value: String(format: "$%.2f", prepaidCents / 100.0),
+                usedPercent: nil,
+                footnote: "Available prepaid balance"
+            ))
+        }
+
+        // On-demand / additional spend limit (supports both `{usedCents, limitCents}` and Connect-RPC `{individualUsed, individualLimit}`)
         if let spend = (d["spendLimitUsage"] ?? d["onDemandUsage"]) as? [String: Any],
-           let usedCents = ParserHelpers.finiteDouble(spend["usedCents"]), usedCents >= 0 {
-            let limitCents = ParserHelpers.finiteDouble(spend["limitCents"])
-            let spendRenewal = ParserHelpers.isoDate(spend["resetTimestampMs"] ?? spend["billingCycleEndMs"])
-            if let lim = limitCents, lim > 0 {
+           let usedCents = ParserHelpers.finiteDouble(spend["usedCents"] ?? spend["individualUsed"]), usedCents >= 0 {
+            let rawLimit = ParserHelpers.finiteDouble(spend["limitCents"] ?? spend["individualLimit"])
+            // Anysphere Connect-RPC uses Int32.max (2_147_483_647) to represent unlimited individual cap.
+            let limitCents = rawLimit.flatMap { ($0 > 0 && $0 < 2_000_000_000) ? $0 : nil }
+            let spendRenewal = ParserHelpers.isoDate(spend["resetTimestampMs"] ?? spend["billingCycleEndMs"]) ?? renewalAt
+            if let lim = limitCents {
                 let pct = max(0, min(100, usedCents / lim * 100.0))
                 balances.append(QuotaBalance(
                     label: "Additional usage",
@@ -859,8 +950,8 @@ public enum GrokBotUsageParser {
             if !parsed.isEmpty { bankedDates = parsed }
         }
 
-        if ParserHelpers.boolValue(d["isUnified"]) == true {
-            notes.append("Unified billing plan — verify shared pool overlap with Grok Build")
+        if isUnified {
+            notes.append("Unified xAI billing pool — shared with Grok Build (deduplicated in fleet totals)")
         }
 
         guard !windows.isEmpty || !balances.isEmpty else {
@@ -878,7 +969,8 @@ public enum GrokBotUsageParser {
             measuredAt: now,
             subscriptionRenewalAt: isPaid ? renewalAt : nil,
             promoExpiresAt: promoExpiry,
-            bankedResets: bankedDates
+            bankedResets: bankedDates,
+            billingPoolID: isUnified ? "xai-unified" : nil
         )
     }
 

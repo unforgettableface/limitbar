@@ -109,6 +109,7 @@ pcheck duetpromo-ratelimited.json "d['read']=='failed' and any('rate limiting' i
 # --- Grok Bot (first-party grok.com billing read) ---
 check grokbot grokbot-ok.json "d['state']=='ok' and d['bar']['used']==42 and d['plan']=='SuperGrok' and len(d.get('resetCredits',[]))==1" "weekly %, plan label, banked resets"
 check grokbot grokbot-ok.json "d.get('promoExpiresAt')=='2026-12-15T23:59:59Z' and d.get('subscriptionRenewalAt')=='2026-12-31T00:00:00Z' and d['bar']['resetsAt']=='2026-12-09T00:00:00Z'" "separates quota reset, trial credit expiry, and subscription renewal"
+check grokbot grokbot-dashboard-ok.json "d['state']=='ok' and round(d['bar']['used'])==35 and d['plan']=='Grok Super' and d.get('billingPoolID')=='xai-unified' and any('18.50' in e['value'] for e in d.get('extras',[]))" "live dashboard API shape: individualUsed/individualLimit, protobuf reset, prepaid balance, xai-unified pool"
 check grokbot grokbot-pooled.json "d['state']=='failed' and $W==[]" "pooled enterprise allowance without individual limit refuses fake 0% capacity"
 
 # --- OpenRouter (prepaid multi-model credits) ---

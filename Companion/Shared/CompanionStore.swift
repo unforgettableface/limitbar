@@ -28,6 +28,8 @@ final class CompanionStore: ObservableObject {
     @Published private(set) var resetPacing = ResetPacing()
     @Published private(set) var quotaHistory = QuotaHistoryStore()
     @Published var isSceneActive = true
+    @Published private(set) var pendingProviderActions: [ProviderID: ProviderActionKind] = [:]
+    @Published private(set) var providerActionIssue: String?
 
     private let files = CompanionConfig.files
     private lazy var cloud = CloudQuotaSync(containerID: CompanionConfig.cloudContainer)
@@ -35,6 +37,9 @@ final class CompanionStore: ObservableObject {
     private var syncAgain = false
     private let tokenKey = "cloud.changeToken"
     private let pacingKey = "local.resetPacing.v1"
+    private let commandDeviceKey = "companion.commandDeviceID.v1"
+    private let pendingCommandsKey = "companion.pendingCommands.v1"
+    private var pendingCommandRequests: [ProviderActionRequest] = []
 
     private init() {
         snapshot = files.loadState()
@@ -52,11 +57,12 @@ final class CompanionStore: ObservableObject {
         #endif
         if let data = UserDefaults.standard.data(forKey: pacingKey),
            let prior = try? JSONDecoder().decode(ResetPacing.self, from: data) { resetPacing = prior }
+        loadPendingCommands()
         quotaHistory = QuotaHistoryMirror.load()
         recordResetPacing(in: snapshot.readings)
         recordQuotaHistory(in: snapshot.readings)
         #if os(iOS)
-        RoomTracking.shared.refresh(snapshot.readings)
+        RoomTracking.shared.refresh(readings, macIsSilent: macIsSilent && snapshot.hasRealData)
         #endif
         #if DEBUG
         importDebugEnvelope()
@@ -96,6 +102,11 @@ final class CompanionStore: ObservableObject {
     var tracked: [ProviderID] { ClaudeDuetMerge.tracked(settings.selection.tracked(available: readings, tier: tier)) }
     var trackedReadings: [ProviderReading] { tracked.compactMap { id in readings.first { $0.id == id } } }
     var lockedReadings: [ProviderReading] { readings.filter { !tracked.contains($0.id) } }
+    /// Known Roomies providers not yet exported by the user's Mac (so iOS can discover & enable Grok, Grok Bot, etc.).
+    var availableCatalogProviders: [ProviderCatalogEntry] {
+        let syncedIDs = Set(readings.map(\.id))
+        return ProviderCatalogEntry.all.filter { !syncedIDs.contains($0.id) }
+    }
     /// Fixture-safe readings for AmbientIntelligence surfaces (simulator fixtures explicitly tagged `.fixture`).
     var intelligenceReadings: [ProviderReading] {
         #if DEBUG
@@ -212,7 +223,10 @@ final class CompanionStore: ObservableObject {
             snapshot.lastSyncSuccess = Date()
             snapshot.lastSyncError = cloudIssue
             persist(reloadWidgets: changed)
-            if changed { BankedResetUpkeep.run(snapshot.readings) }
+            if changed {
+                reconcilePendingCommandsWithReadings()
+                BankedResetUpkeep.run(snapshot.readings)
+            }
             do {
                 try await cloud.ensureSubscription()
             } catch {
@@ -274,6 +288,88 @@ final class CompanionStore: ObservableObject {
         let r = settings.selection.toggle(id, available: readings, tier: tier)
         saveSettings()
         return r
+    }
+
+    // MARK: companion-to-Mac provider enablement & reconnect
+
+    private var commandDeviceID: String {
+        if let existing = UserDefaults.standard.string(forKey: commandDeviceKey), UUID(uuidString: existing) != nil {
+            return existing
+        }
+        let fresh = UUID().uuidString
+        UserDefaults.standard.set(fresh, forKey: commandDeviceKey)
+        return fresh
+    }
+
+    private func loadPendingCommands() {
+        guard let data = UserDefaults.standard.data(forKey: pendingCommandsKey) else { return }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        if let list = try? dec.decode([ProviderActionRequest].self, from: data) {
+            let now = Date()
+            pendingCommandRequests = list.filter { now.timeIntervalSince($0.requestedAt) <= ProviderCommandBatch.maxAge }
+            rebuildPendingActionMap()
+        }
+    }
+
+    private func savePendingCommands() {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        if let data = try? enc.encode(pendingCommandRequests) {
+            UserDefaults.standard.set(data, forKey: pendingCommandsKey)
+        }
+        rebuildPendingActionMap()
+    }
+
+    private func rebuildPendingActionMap() {
+        var map: [ProviderID: ProviderActionKind] = [:]
+        for req in pendingCommandRequests {
+            map[req.providerID] = req.action
+        }
+        pendingProviderActions = map
+    }
+
+    private func reconcilePendingCommandsWithReadings() {
+        let syncedByID = Dictionary(uniqueKeysWithValues: readings.map { ($0.id, $0) })
+        var autoTrackIDs: [ProviderID] = []
+        let before = pendingCommandRequests.count
+        pendingCommandRequests.removeAll { req in
+            guard let reading = syncedByID[req.providerID] else { return false }
+            switch req.action {
+            case .enable:
+                autoTrackIDs.append(req.providerID)
+                return true
+            case .reconnect:
+                return reading.quota.status == .ok && (reading.quota.measuredAt ?? reading.generatedAt) >= req.requestedAt
+            case .disable:
+                return false
+            }
+        }
+        for id in autoTrackIDs where !tracked.contains(id) {
+            _ = settings.selection.toggle(id, available: readings, tier: tier)
+            saveSettings()
+        }
+        if pendingCommandRequests.count != before {
+            savePendingCommands()
+        }
+    }
+
+    /// Queues a non-secret enable, disable, or reconnect command for the Mac via private CloudKit (`LimitBarCommands`).
+    func requestProviderAction(_ id: ProviderID, action: ProviderActionKind, accountID: String? = nil) async {
+        providerActionIssue = nil
+        let req = ProviderActionRequest(providerID: id, accountID: accountID, action: action, requestedAt: Date(), deviceName: "iPhone")
+        pendingCommandRequests.removeAll { $0.providerID == id }
+        pendingCommandRequests.append(req)
+        savePendingCommands()
+        #if DEBUG
+        if ScreenshotData.isOn || ProcessInfo.processInfo.arguments.contains("-RoomiesOfflineUITest") { return }
+        #endif
+        let batch = ProviderCommandBatch(deviceID: commandDeviceID, updatedAt: Date(), requests: pendingCommandRequests)
+        do {
+            try await cloud.publishCommands(batch)
+        } catch {
+            providerActionIssue = CloudSyncIssue(error).description
+        }
     }
 
     func setShowSampleData(_ on: Bool) {
@@ -347,7 +443,7 @@ final class CompanionStore: ObservableObject {
     private func persist(reloadWidgets: Bool) {
         try? files.saveState(snapshot)
         #if os(iOS)
-        RoomTracking.shared.refresh(readings)
+        RoomTracking.shared.refresh(readings, macIsSilent: macIsSilent && snapshot.hasRealData)
         #if canImport(WatchConnectivity)
         WatchSyncBridge.shared.push(
             snapshot: snapshot,

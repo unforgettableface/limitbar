@@ -642,7 +642,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         web.navigationDelegate = self
         web.uiDelegate = self
         window.contentView = web
-        if v == .duet || v == .geminiApp {   // collect the page's own API paths (redacted) while the user browses
+        if v == .duet || v == .geminiApp || v == .grokBot {   // collect the page's own API paths (redacted) while the user browses
             poll = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.collect(nil) }
             }
@@ -669,7 +669,8 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     /// Automatically closes the Porter-opened window only after an authoritative `.ok` read succeeds.
     private func runAutoVerifyProbe() {
         guard autoCloseOnVerify, Self.open[vendor] === self, !verifyInFlight else { return }
-        guard Site.isFirstParty(web.url, vendor) else { return }
+        let grokUnifiedHost = vendor == .grokBot && web.url?.host?.lowercased() == "cursor.com"
+        guard Site.isFirstParty(web.url, vendor) || grokUnifiedHost else { return }
         guard Date().timeIntervalSince(lastVerifyProbe) >= 4.5 else { return }
         verifyInFlight = true
         lastVerifyProbe = Date()
@@ -694,7 +695,8 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView === web, autoCloseOnVerify, Site.isFirstParty(webView.url, vendor) else { return }
+        let grokUnifiedHost = vendor == .grokBot && webView.url?.host?.lowercased() == "cursor.com"
+        guard webView === web, autoCloseOnVerify, Site.isFirstParty(webView.url, vendor) || grokUnifiedHost else { return }
         scheduleVerifyProbe()
     }
 
@@ -757,7 +759,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         verifyDebounce?.invalidate(); verifyDebounce = nil
         for (v, w) in popups { v.stopLoading(); w.orderOut(nil); w.contentView = nil }
         popups = [:]
-        if vendor == .duet || vendor == .geminiApp { let me = self; collect { me.saveDiscovery() } }
+        if vendor == .duet || vendor == .geminiApp || vendor == .grokBot { let me = self; collect { me.saveDiscovery() } }
         web.stopLoading()
         Self.open[vendor] = nil
         if !autoCloseOnVerify || probeVerified {
@@ -1160,63 +1162,128 @@ enum WebScripts {
     """#
 
     /// Grok Bot: first-party usage/billing read inside Grok Bot's isolated WKWebsiteDataStore on `https://grok.com`.
-    /// Whitelists only numeric usage %, reset/renewal timestamps, trial credits, and plan label — never cookies or emails.
+    /// Calls the verified `grok.com/dashboard/api` endpoints (`get-sand-usage-status`, `get-current-period-usage`,
+    /// and `/dashboard/api/usage-summary`), whitelisting only numeric quota %, reset/renewal timestamps, trial credits,
+    /// spend limits, banked resets, and plan/unified-billing flags — never cookies, tokens, emails, or user IDs.
     static let grokBot = #"""
     try {
       if (location.origin !== 'https://grok.com') return {outcome: 'changed', detail: 'origin'};
-      const paths = ['/rest/billing/usage-summary', '/rest/sand/usage-status', '/api/billing/usage'];
-      let body = null, lastStatus = 0;
-      for (const p of paths) {
-        const r = await fetch(p, {
-          credentials: 'include',
-          redirect: 'manual',
-          cache: 'no-store',
-          headers: {'Accept': 'application/json'}
-        });
-        if (r.type === 'opaqueredirect' || r.status === 401 || r.status === 403) return {outcome: 'signedOut', status: r.status || null};
-        if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
-        lastStatus = r.status;
-        if (r.ok) {
-          try { body = await r.json(); break; } catch (_) {}
-        }
-      }
-      if (!body || typeof body !== 'object') {
+      const away = r => r.type === 'opaqueredirect' || r.status === 401 || r.status === 403;
+      const limited = r => ({outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null});
+      const postJSON = async p => fetch(p, {
+        method: 'POST',
+        credentials: 'include',
+        redirect: 'manual',
+        cache: 'no-store',
+        headers: {'Accept': 'application/json', 'Content-Type': 'application/json'},
+        body: '{}'
+      });
+      const getJSON = async p => fetch(p, {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'manual',
+        cache: 'no-store',
+        headers: {'Accept': 'application/json'}
+      });
+
+      let sand = null, period = null, summary = null;
+      let sawAuthFail = false, lastStatus = 0;
+
+      const rSand = await postJSON('/dashboard/api/dashboard/get-sand-usage-status');
+      if (rSand.status === 429) return limited(rSand);
+      if (away(rSand)) { sawAuthFail = true; lastStatus = rSand.status || 401; }
+      else if (rSand.ok) { try { sand = await rSand.json(); } catch (_) {} }
+      else { lastStatus = rSand.status; }
+
+      const rPeriod = await postJSON('/dashboard/api/dashboard/get-current-period-usage');
+      if (rPeriod.status === 429) return limited(rPeriod);
+      if (away(rPeriod)) { sawAuthFail = true; if (!lastStatus) lastStatus = rPeriod.status || 401; }
+      else if (rPeriod.ok) { try { period = await rPeriod.json(); } catch (_) {} }
+      else if (!lastStatus) { lastStatus = rPeriod.status; }
+
+      const rSummary = await getJSON('/dashboard/api/usage-summary');
+      if (rSummary.status === 429) return limited(rSummary);
+      if (away(rSummary)) { sawAuthFail = true; if (!lastStatus) lastStatus = rSummary.status || 401; }
+      else if (rSummary.ok) { try { summary = await rSummary.json(); } catch (_) {} }
+      else if (!lastStatus) { lastStatus = rSummary.status; }
+
+      if (!sand && !period && !summary) {
+        if (sawAuthFail) return {outcome: 'signedOut', status: lastStatus || null};
+        try {
+          const me = await getJSON('/dashboard/api/auth/me');
+          if (away(me) || me.status === 204) return {outcome: 'signedOut', status: me.status || null};
+        } catch (_) {}
         return lastStatus >= 400 ? {outcome: 'http', status: lastStatus} : {outcome: 'changed', detail: 'no usage payload'};
       }
-      const N = v => typeof v === 'number' && isFinite(v) ? v : null;
-      const S = v => typeof v === 'string' && v.length <= 64 ? v : null;
+
+      if (typeof wantShape !== 'undefined' && wantShape === true) {
+        const KEEP = /(type|tier|plan|brand|unit|kind|status|state|reset|expir|end|start|period|window|pool|credit|unified|limit|percent|used|remaining|trial)/i;
+        const walk = (v, k, d) => {
+          if (d > 6) return '<deep>';
+          if (v === null || typeof v === 'number' || typeof v === 'boolean') return v;
+          if (typeof v === 'string') return KEEP.test(k) && !/email|account|display|user|id|token/i.test(k) && v.length <= 48 && !v.includes('@') ? v : `<str:${v.length}>`;
+          if (Array.isArray(v)) return {_len: v.length, items: v.slice(0, 3).map(x => walk(x, k, d + 1))};
+          const o = {}; for (const [kk, vv] of Object.entries(v)) o[kk] = walk(vv, kk, d + 1); return o;
+        };
+        return {outcome: 'ok', data: {sand: sand ? walk(sand, '', 0) : null, period: period ? walk(period, '', 0) : null, summary: summary ? walk(summary, '', 0) : null}};
+      }
+
+      const N = v => typeof v === 'number' && isFinite(v) ? v : (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : null);
+      const S = v => typeof v === 'string' && v.length <= 64 && !v.includes('@') ? v : null;
       const B = v => typeof v === 'boolean' ? v : null;
+      const T = v => {
+        if (typeof v === 'string' && v.length <= 48) return v;
+        if (typeof v === 'number' && isFinite(v)) return v;
+        if (v && typeof v === 'object' && N(v.seconds) !== null) return {seconds: N(v.seconds), nanos: N(v.nanos) ?? 0};
+        return null;
+      };
+
+      const body = sand || {};
       const trial = body.sandTrialCredits || null;
-      const spend = body.spendLimitUsage || body.onDemandUsage || null;
+      const spend = (period && period.spendLimitUsage) || body.spendLimitUsage || body.onDemandUsage || null;
+      const ind = summary && summary.individualUsage ? summary.individualUsage : null;
+      const indPlan = ind && ind.plan ? ind.plan : null;
+
       return {
         outcome: 'ok',
         data: {
           grokPlanLabel: S(body.grokPlanLabel || body.includedUsageSuperGrokPlan),
-          planName: S(body.planName || body.plan),
+          planName: S(body.planName || body.plan || (summary && summary.membershipType)),
+          membershipType: S(summary && summary.membershipType),
+          billingBrand: S(body.billingBrand),
           usagePercent: N(body.usagePercent ?? body.percentUsed),
-          nextResetTimestampUtc: S(body.nextResetTimestampUtc || body.resetsAt),
+          nextResetTimestampUtc: T(body.nextResetTimestampUtc || body.resetsAt),
           nextResetMs: N(body.nextResetMs),
-          billingCycleEndMs: N(body.billingCycleEndMs),
-          billingCycleEnd: S(body.billingCycleEnd),
+          billingCycleEndMs: N((period && period.billingCycleEnd) ?? body.billingCycleEndMs),
+          billingCycleEnd: T(body.billingCycleEnd || (summary && summary.billingCycleEnd)),
           hasNonZeroIncludedLimit: B(body.hasNonZeroIncludedLimit),
           usesPooledEnterpriseAllowance: B(body.usesPooledEnterpriseAllowance),
           isUnified: B(body.isUnified),
+          prepaidAvailableCents: N(body.prepaidAvailableCents),
+          individualUsage: indPlan ? {
+            plan: {
+              used: N(indPlan.used),
+              limit: N(indPlan.limit),
+              remaining: N(indPlan.remaining),
+              totalPercentUsed: N(indPlan.totalPercentUsed)
+            }
+          } : null,
           sandTrialCredits: trial ? {
             totalCents: N(trial.totalCents),
             remainingCents: N(trial.remainingCents),
             expiresMs: N(trial.expiresMs),
-            expiresAt: S(trial.expiresAt)
+            expiresAt: T(trial.expiresAt)
           } : null,
           spendLimitUsage: spend ? {
-            usedCents: N(spend.usedCents),
-            limitCents: N(spend.limitCents),
+            usedCents: N(spend.usedCents ?? spend.individualUsed),
+            limitCents: N(spend.limitCents ?? spend.individualLimit),
             resetTimestampMs: N(spend.resetTimestampMs),
-            billingCycleEndMs: N(spend.billingCycleEndMs)
+            billingCycleEndMs: N(spend.billingCycleEndMs ?? (period && period.billingCycleEnd))
           } : null,
           bankedResets: Array.isArray(body.bankedResets) ? body.bankedResets.slice(0, 16).map(x => {
             if (typeof x === 'number' && isFinite(x)) return x;
             if (typeof x === 'string' && x.length <= 40) return x;
-            if (x && typeof x === 'object') return {expiresAt: S(x.expiresAt), expiresMs: N(x.expiresMs)};
+            if (x && typeof x === 'object') return {expiresAt: T(x.expiresAt), expiresMs: N(x.expiresMs)};
             return null;
           }).filter(x => x !== null) : null
         }

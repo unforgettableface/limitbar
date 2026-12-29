@@ -203,6 +203,34 @@ final class LiveActivityFreshnessTests: XCTestCase {
         let activityRing = RoomTracking.activityRing(id: "claude", reading: reading, now: t0, ringColor: .orange)
         XCTAssertNil(activityRing.resetText)
         XCTAssertEqual(activityRing.resetsAt, reset)
+        XCTAssertEqual(activityRing.windowID, "5-hour")
+    }
+
+    @MainActor
+    func testTrackedRingPinsSpecificWindowAndRefusesZeroAfterReset() {
+        let r5 = t0.addingTimeInterval(1800)
+        let rWeek = t0.addingTimeInterval(3 * 86_400)
+        let w5 = QuotaWindow(id: "5-hour", label: "5-hour", shortLabel: "5h", period: .fiveHour,
+                             usedPercent: 68, resetsAt: r5)
+        let wWeek = QuotaWindow(id: "week", label: "Week", shortLabel: "w", period: .week,
+                                usedPercent: 34, resetsAt: rWeek)
+        let q = ProviderQuota(id: .codex, name: "Codex", kind: .cli, status: .ok,
+                              headlineWindowID: "5-hour", windows: [w5, wWeek], measuredAt: t0)
+        let reading = ProviderReading(quota: q, source: SourceDevice(id: "mac", name: "Mac"),
+                                      generatedAt: t0, origin: .collector)
+
+        // Pinning secondary weekly window uses weekly reset & usedPercent instead of headline.
+        let pinned = RoomTracking.activityRing(id: "codex", reading: reading, now: t0, ringColor: .blue, preferredWindowID: "week")
+        XCTAssertEqual(pinned.windowID, "week")
+        XCTAssertEqual(pinned.window, "Week")
+        XCTAssertEqual(pinned.usedPercent, 34)
+        XCTAssertEqual(pinned.resetsAt, rWeek)
+
+        // Passed reset must hide percentage (nil, never fake 0%) and clear countdown.
+        let passed = RoomTracking.activityRing(id: "codex", reading: reading, now: r5.addingTimeInterval(10), ringColor: .blue, preferredWindowID: "5-hour")
+        XCTAssertNil(passed.usedPercent)
+        XCTAssertNil(passed.resetsAt)
+        XCTAssertEqual(passed.window, "Reset")
     }
 
     func testOldReadingOrSystemStaleIsDimmed() {
