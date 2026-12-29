@@ -2,7 +2,27 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 28, 2026)
+## State (December 29, 2026)
+
+- **Candidate:** `codex/roomies-accounts-charts-20261229` on Roomies main `351494f54a33eaebb245374c9e4f7bfb530c56ae`, which includes Porter and AGY's existing provider commit `9b63a81`. Tested source `fd815114322c012b1c6629a9b7ed40c4c85d3d2f` (Mac app 1.1.0).
+- **Accounts:** Original account and WebKit preference keys are preserved. Web providers can add and switch isolated login slots and remove a single slot. Quota cache, polling and backoff, settings, tracking and alerts use account keys. Explicit billing-pool membership is separate from logins. The v1 CloudKit record carries an optional account extension and the legacy projection.
+- **Models:** iPhone Frontier, Speed, Reasoning and Benchmarks use separate saved X/Y ranges, pinch, pan, reset, and tap details. The roster, metric sources and missing-data behavior are preserved.
+- **Verification:** 155 Swift tests passed, including isolated persistent WebKit cookies, legacy migration, two collector accounts, CloudKit record round-trip and chart range math. Mac ad-hoc signing and all five fixture shell suites passed. The iPhone 17 Pro simulator passed the chart captures, independent X/Y range controls, tap selection, pinch, reset and range restoration. The chart captures use offline fixture data.
+- **Open gates:** AGY owns the in-flight Grok, Watch and refill branch. Physical iPhone/Watch acceptance and live private CloudKit sync require the reconciled, signed collector, helper and companion. No physical candidate was installed from this branch.
+
+## Decisions
+
+- An original login keeps its existing keys and WebKit UUID. Every added web login gets its own persistent store. CLI providers stay bound to their existing profile until the underlying adapter supports explicit profiles.
+- Pool membership must be declared with a common opaque UUID. A shared pool gets one presentation entry while its logins, health, and alert preferences retain their own identity. The existing Claude Duet promotional-credit behavior stays with the original Claude account.
+- The original Porter reconnect URL still refers to the original slot. Native account reauthentication takes an explicit account ID. Live authentication and device work follow AGY's ownership.
+- The account extension stays within the current private CloudKit quota record type. Update the Mac collector, sync helper and companion together for account sync.
+
+## Next
+
+1. Reconcile with `agy/roomies-grok-watch-refill-20261229` after AGY publishes its tested checkpoint. Preserve account scope at remote enable/reconnect entry points, use a proven pool UUID for any shared Grok entitlement, and carry forward existing reset-alert preferences.
+2. Build the reconciled candidate and rerun account, Porter, refill, charts and CloudKit tests. AGY then owns signed install/readback and the on-device checks for two independent accounts, a shared pool, refill alerts and chart legibility.
+
+## Porter V1 state (December 28, 2026)
 
 - **Branch & version:** `dot/porter-muse-reconnect-20261228` (reconciled over `origin/main` `a0c03dd` / V32 and Muse Porter leaf `7af9d90`, promoted cleanly without rewriting history; Mac Roomies app remains `1.1.0`, Porter V1 broker `porter-auth-broker` `1.0.0`).
 - **What shipped — Porter Universal Authentication Broker V1 (`PorterKit`, `porter` CLI/MCP, `scripts/porter-messages-helper.py`, `docs/PORTER.md`):**
@@ -81,7 +101,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - Live account reads for `grok`, `kiro-cli`, `amp`, `grokbot`, `cursor`, and `openrouter` await interactive user sign-in.
   - `scripts/leakcheck.sh` still fails on historical commits (pre-existing); `origin/main..HEAD` checked clean.
 
-## Decisions
+## Earlier decisions
 
 - All work stays in this fork. Never push to the upstream LimitBar repo.
 - Never push a lowercase `v*` tag. It starts the public release workflow. Use `test/roomies-V<n>`.
@@ -91,7 +111,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - Claude is one provider, usage shows whole dollars, and the Rainbow edge is off by default.
 - The upstream MIT notice ships with every copy.
 
-## Next
+## Earlier follow-ups
 
 1. Provision the new multiplatform bundle IDs (`com.joseledea.roomies.watchkitapp`, `.vision`, `.tv`) in Apple Developer portal, connect paired test devices, and install/read back signed V32 builds (including WatchConnectivity and CloudKit sync checks).
 2. Install the `iOS 27.3` simulator runtime when available to verify native dual-display `iPhone Duo` Cover/Book/Tent transitions and live `UIHingeInteraction` events.
