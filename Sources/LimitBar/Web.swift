@@ -237,13 +237,23 @@ enum WebParse {
         default: return .failed("claude.ai changed its usage data — Roomies needs an update", nil)
         }
     }
-    static func isoDate(_ any: Any?) -> Date? {
-        guard let s = any as? String else { return nil }
+    private static let isoLock = NSLock()
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f.date(from: s) { return d }
+        return f
+    }()
+    private static let isoStandardFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
-        return f.date(from: s)
+        return f
+    }()
+
+    static func isoDate(_ any: Any?) -> Date? {
+        guard let s = any as? String else { return nil }
+        return isoLock.withLock {
+            isoFractionalFormatter.date(from: s) ?? isoStandardFormatter.date(from: s)
+        }
     }
 
     /// Gemini app (consumer subscription): `{tier, pools: [{type, used (fraction 0–1), resetsAt (RFC 3339)}]}` —
@@ -475,7 +485,18 @@ enum Backoff {
 
 @MainActor
 final class WebFetcher: NSObject, WKNavigationDelegate {
-    private static var running: [Vendor: WebFetcher] = [:]
+    private struct PendingRequest {
+        let vendor: Vendor
+        let script: String?
+        let args: [String: Any]
+        let anchor: URL
+        let store: WKWebsiteDataStore
+        let timeout: TimeInterval
+        let completion: (Envelope) -> Void
+    }
+
+    private static var active: WebFetcher?
+    private static var pendingQueue: [PendingRequest] = []
     private let vendor: Vendor
     private var web: WKWebView?
     private var timer: Timer?
@@ -491,38 +512,65 @@ final class WebFetcher: NSObject, WKNavigationDelegate {
         ProviderSettings.storeID(v, create: true).map { WKWebsiteDataStore(forIdentifier: $0) }
     }
 
-    /// One usage read. Calls back on the main thread exactly once, within `timeout`.
+    /// One usage read. Serializes hidden WKWebViews one at a time so startup/wake never spawns
+    /// a multi-process com.apple.WebKit.WebContent storm across 4-7 providers simultaneously.
     static func run(_ v: Vendor, script: String? = nil, args: [String: Any] = [:], anchor page: URL? = nil,
                     timeout: TimeInterval = 30, _ completion: @escaping (Envelope) -> Void) {
-        guard running[v] == nil, let anchor = page ?? Site.anchor(v), Site.isFirstParty(anchor, v),
+        let alreadyInFlight = (active?.vendor == v) || pendingQueue.contains(where: { $0.vendor == v })
+        guard !alreadyInFlight, let anchor = page ?? Site.anchor(v), Site.isFirstParty(anchor, v),
               let store = dataStore(v) else {
             completion(.failure("network", "busy")); return
         }
-        let f = WebFetcher(v, completion)
-        running[v] = f
-        f.script = script; f.args = args
+        let req = PendingRequest(vendor: v, script: script, args: args, anchor: anchor,
+                                 store: store, timeout: timeout, completion: completion)
+        if active != nil {
+            pendingQueue.append(req)
+            return
+        }
+        start(req)
+    }
+
+    private static func start(_ item: PendingRequest) {
+        let f = WebFetcher(item.vendor, item.completion)
+        active = f
+        f.script = item.script; f.args = item.args
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = store
+        cfg.websiteDataStore = item.store
         cfg.mediaTypesRequiringUserActionForPlayback = .all
         cfg.suppressesIncrementalRendering = true
         let w = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: cfg)
         w.navigationDelegate = f
         f.web = w
-        f.timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { _ in
+        f.timer = Timer.scheduledTimer(withTimeInterval: item.timeout, repeats: false) { _ in
             MainActor.assumeIsolated { f.finish(.failure("timeout")) }
         }
-        var req = URLRequest(url: anchor, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        var req = URLRequest(url: item.anchor, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: item.timeout)
         req.setValue("text/plain", forHTTPHeaderField: "Accept")
         w.load(req)
+    }
+
+    private static func drainNextIfNeeded() {
+        guard active == nil, !pendingQueue.isEmpty else { return }
+        let next = pendingQueue.removeFirst()
+        start(next)
     }
 
     private func finish(_ e: Envelope) {
         guard let done = completion else { return }
         completion = nil
         timer?.invalidate(); timer = nil
-        web?.stopLoading(); web?.navigationDelegate = nil; web = nil      // the web view lives only for this fetch
-        Self.running[vendor] = nil
+        if let w = web {
+            w.stopLoading()
+            w.navigationDelegate = nil
+            // Navigate to empty document before dropping WKWebView so WebContent releases vendor DOM/JS heap.
+            w.loadHTMLString("", baseURL: nil)
+        }
+        web = nil
+        if Self.active === self {
+            Self.active = nil
+        }
         done(e)
+        Self.drainNextIfNeeded()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -682,8 +730,7 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
         }
         if vendor == .duet {
             let org = ProviderSettings.duetOrg
-            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""],
-                           anchor: org == nil ? URL(string: "https://claude.ai/new") : nil, timeout: 25) { env in
+            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""], timeout: 25) { env in
                 if case .ok = WebParse.duetPromo(env) { finishProbe(true) } else { finishProbe(false) }
             }
         } else {
@@ -748,17 +795,44 @@ final class SignInWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindow
     }
     func webViewDidClose(_ webView: WKWebView) {
         guard let win = popups.removeValue(forKey: webView) else { return }
-        webView.stopLoading(); win.orderOut(nil); win.contentView = nil
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.loadHTMLString("", baseURL: nil)
+        win.orderOut(nil)
+        win.contentView = nil
     }
 
     func windowWillClose(_ notification: Notification) {
         poll?.invalidate(); poll = nil
         verifyTimer?.invalidate(); verifyTimer = nil
         verifyDebounce?.invalidate(); verifyDebounce = nil
-        for (v, w) in popups { v.stopLoading(); w.orderOut(nil); w.contentView = nil }
+        for (v, w) in popups {
+            v.stopLoading()
+            v.navigationDelegate = nil
+            v.uiDelegate = nil
+            v.loadHTMLString("", baseURL: nil)
+            w.orderOut(nil)
+            w.contentView = nil
+        }
         popups = [:]
-        if vendor == .duet || vendor == .geminiApp { let me = self; collect { me.saveDiscovery() } }
-        web.stopLoading()
+        let releaseMainWeb = { [weak self] in
+            guard let self else { return }
+            self.web.stopLoading()
+            self.web.navigationDelegate = nil
+            self.web.uiDelegate = nil
+            self.web.loadHTMLString("", baseURL: nil)
+            self.window.contentView = nil
+        }
+        if vendor == .duet || vendor == .geminiApp {
+            let me = self
+            collect {
+                me.saveDiscovery()
+                releaseMainWeb()
+            }
+        } else {
+            releaseMainWeb()
+        }
         Self.open[vendor] = nil
         if !autoCloseOnVerify || probeVerified {
             ProviderSettings.setSignedIn(vendor, true)
@@ -891,30 +965,52 @@ enum WebScripts {
     try {
       if (location.origin !== 'https://claude.ai') return {outcome: 'changed', detail: 'origin'};
       const UUID = /^[0-9a-f-]{36}$/;
-      let org = UUID.test(org0 || '') ? org0 : null;
-      for (let i = 0; i < 60 && !org; i++) {
-        if (location.pathname.startsWith('/login')) return {outcome: 'signedOut'};
-        for (const e of performance.getEntriesByType('resource')) {
-          const m = /\/api\/organizations\/([0-9a-f-]{36})\//.exec(e.name); if (m) { org = m[1]; break; }
-        }
-        if (!org) await new Promise(r => setTimeout(r, 250));
-      }
-      if (!org) return {outcome: 'noOrg'};
-      const r = await fetch(`/api/organizations/${org}/usage`, {credentials: 'include', redirect: 'error', headers: {accept: 'application/json'}});
-      if (r.status === 401) return {outcome: 'signedOut', status: 401};
-      if ((r.status === 403 || r.status === 404) && org0) return {outcome: 'noOrg', detail: 'stale', status: r.status};
-      if (r.status === 403) return {outcome: 'signedOut', status: 403};
-      if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
-      if (!r.ok) return {outcome: 'http', status: r.status};
-      const b = await r.json();
+      const away = r => r.type === 'opaqueredirect' || r.status === 401 || r.status === 403;
       const N = v => typeof v === 'number' && isFinite(v) ? v : null;
       const S = v => typeof v === 'string' && v.length <= 40 ? v : null;
       const isPromo = o => o && typeof o === 'object' && N(o.limit_dollars) !== null && N(o.remaining_dollars) !== null && S(o.ends_at);
-      // Seen 2026-12-02 under the codename key "maple_sundial"; any other key with the same shape also counts.
-      let p = isPromo(b.maple_sundial) ? b.maple_sundial : Object.values(b || {}).find(isPromo) || null;
-      const promo = p ? {limit: N(p.limit_dollars), remaining: N(p.remaining_dollars), utilization: N(p.utilization),
-                         resetsAt: S(p.resets_at), endsAt: S(p.ends_at), started: p.started !== false} : null;
-      return {outcome: 'ok', data: {org, promo}};
+      const parsePromo = b => {
+        let p = isPromo(b && b.maple_sundial) ? b.maple_sundial : Object.values(b || {}).find(isPromo) || null;
+        return p ? {limit: N(p.limit_dollars), remaining: N(p.remaining_dollars), utilization: N(p.utilization),
+                    resetsAt: S(p.resets_at), endsAt: S(p.ends_at), started: p.started !== false} : null;
+      };
+      let orgs = UUID.test(org0 || '') ? [org0] : [];
+      if (!orgs.length) {
+        const or = await fetch('/api/organizations', {credentials: 'include', redirect: 'manual', headers: {accept: 'application/json'}});
+        if (away(or)) return {outcome: 'signedOut', status: or.status || null};
+        if (or.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(or.headers.get('retry-after')) || null};
+        if (or.ok) {
+          const list = await or.json();
+          if (Array.isArray(list)) {
+            orgs = list.filter(x => x && UUID.test(x.uuid || '')).map(x => x.uuid).slice(0, 8);
+          }
+        }
+      }
+      if (!orgs.length && location.pathname !== '/robots.txt') {
+        for (let i = 0; i < 60 && !orgs.length; i++) {
+          if (location.pathname.startsWith('/login')) return {outcome: 'signedOut'};
+          for (const e of performance.getEntriesByType('resource')) {
+            const m = /\/api\/organizations\/([0-9a-f-]{36})\//.exec(e.name); if (m) { orgs = [m[1]]; break; }
+          }
+          if (!orgs.length) await new Promise(r => setTimeout(r, 250));
+        }
+      }
+      if (!orgs.length) return {outcome: 'noOrg'};
+      let fallback = null, lastStatus = 0;
+      for (const org of orgs) {
+        const r = await fetch(`/api/organizations/${org}/usage`, {credentials: 'include', redirect: 'manual', headers: {accept: 'application/json'}});
+        if (r.type === 'opaqueredirect' || r.status === 401) return {outcome: 'signedOut', status: r.status || 401};
+        if ((r.status === 403 || r.status === 404) && org0) return {outcome: 'noOrg', detail: 'stale', status: r.status};
+        if (r.status === 429) return {outcome: 'rateLimited', status: 429, retryAfter: Number(r.headers.get('retry-after')) || null};
+        lastStatus = r.status;
+        if (!r.ok) continue;
+        const promo = parsePromo(await r.json());
+        if (promo) return {outcome: 'ok', data: {org, promo}};
+        if (!fallback) fallback = {outcome: 'ok', data: {org, promo: null}};
+      }
+      if (fallback) return fallback;
+      if (lastStatus === 403) return {outcome: 'signedOut', status: 403};
+      return {outcome: 'http', status: lastStatus};
     } catch (e) { return {outcome: 'changed', detail: String(e && e.name || 'error').slice(0, 40)}; }
     """#
 
