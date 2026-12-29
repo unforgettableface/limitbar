@@ -728,7 +728,7 @@ public enum RosterHierarchyBuilder {
         var keys = Set<String>()
         var sawRouter = false
         for r in pool {
-            switch r.id {
+            switch r.quota.id {
             case .claude, .duet: keys.insert("anthropic")
             case .codex: keys.insert("openai")
             case .gemini, .geminiApp: keys.insert("google")

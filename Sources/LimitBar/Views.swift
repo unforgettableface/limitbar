@@ -96,7 +96,7 @@ struct TrayView: View {
                 // A site session ended (Muse, Devin…): flag it in the menu bar so it is signed in again.
                 Image(systemName: "exclamationmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.red)
-                    .accessibilityLabel("Sign in again: \(lapsed.map(\.name).joined(separator: ", "))")
+                    .accessibilityLabel("Sign in again: \(lapsed.joined(separator: ", "))")
             }
         }
         .padding(.horizontal, 7)
@@ -105,10 +105,13 @@ struct TrayView: View {
     }
 
     /// Enabled site providers (plus active Duet promo session) whose saved session expired.
-    private var lapsed: [Vendor] {
-        Vendor.allCases.filter {
-            ($0.kind == .web && ProviderSettings.enabled($0) && store.snaps[$0]?.state == .expired)
-            || ($0 == .duet && ProviderSettings.enabled(.claude) && ProviderSettings.duetPromoActive() && store.snaps[.duet]?.state == .expired)
+    private var lapsed: [String] {
+        Vendor.allCases.flatMap { vendor in
+            store.accounts.accounts(for: vendor).compactMap { account in
+                guard ProviderSettings.enabled(vendor, account: account.id),
+                      store.snapshot(vendor, account: account.id)?.state == .expired else { return nil }
+                return store.accountLabel(vendor, id: account.id)
+            }
         }
     }
 
@@ -310,9 +313,11 @@ struct PanelView: View {
         let cards = limitsVendors
         let now = Date()
         let typed = Set(store.manualResets.map(\.id))
-        let resetVendors = cards.filter { ProviderSettings.givesResets($0) }
+        let resetVendors = cards.filter { ProviderSettings.givesResets($0, account: store.accounts.selected(for: $0)) }
         if let v = ui.addingReset {
             AddResetForm(vendors: resetVendors.isEmpty ? cards : resetVendors, vendor: v,
+                         account: { store.accounts.selected(for: $0) },
+                         name: { store.accountLabel($0, id: store.accounts.selected(for: $0)) },
                          add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
                 .panelCard()
         }
@@ -328,12 +333,15 @@ struct PanelView: View {
                           remove: { store.removeReset(b.id) })
                     .panelCard()
             case .card(let v):
+                let account = store.accounts.selected(for: v)
                 VendorSection(vendor: v, snap: limitsSnapshot(for: v), busy: limitsBusy(for: v),
+                              accountName: store.accountLabel(v, id: account),
                               signIn: {
                                   let target: Vendor = v == .claude ? .duet : v
-                                  SignInWindow.show(target) { store.refreshOne(target) }
+                                  store.openAccount(target, id: target == v ? account : target.legacyAccount)
                               },
-                              addReset: (ProviderSettings.givesResets(v) && ui.addingReset == nil) ? { ui.addingReset = v } : nil)
+                              addReset: (ProviderSettings.givesResets(v, account: account) && ui.addingReset == nil)
+                                  ? { ui.addingReset = v } : nil)
                     .panelCard()
             }
         }
@@ -1421,7 +1429,13 @@ private struct AddResetForm: View {
     @State private var text = ""
     @FocusState private var focused: Bool
 
-    init(vendors: [Vendor], vendor: Vendor, add: @escaping (BankedReset) -> Void, cancel: @escaping () -> Void) {
+    let account: (Vendor) -> ProviderAccountID
+    let name: (Vendor) -> String
+
+    init(vendors: [Vendor], vendor: Vendor, account: @escaping (Vendor) -> ProviderAccountID,
+         name: @escaping (Vendor) -> String, add: @escaping (BankedReset) -> Void, cancel: @escaping () -> Void) {
+        self.account = account
+        self.name = name
         self.vendors = vendors
         self._vendor = State(initialValue: vendor)
         self.add = add
@@ -1439,9 +1453,9 @@ private struct AddResetForm: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Menu {
-                    ForEach(vendors, id: \.self) { v in Button(v.name) { vendor = v } }
+                    ForEach(vendors, id: \.self) { v in Button(name(v)) { vendor = v } }
                 } label: {
-                    Text("\(vendor.name) reset expires").font(.system(size: 12, weight: .semibold))
+                    Text("\(name(vendor)) reset expires").font(.system(size: 12, weight: .semibold))
                 }
                 .menuStyle(.borderlessButton).fixedSize()
                 Spacer(minLength: 4)
@@ -1476,7 +1490,7 @@ private struct AddResetForm: View {
 
     private func submit() {
         guard let p = try? reading.get() else { return }
-        add(BankedReset(provider: vendor.name, count: p.count, date: p.date, includesTime: true, timeZone: .current))
+        add(BankedReset(provider: name(vendor), accountID: account(vendor), count: p.count, date: p.date, includesTime: true, timeZone: .current))
     }
 }
 
@@ -1663,6 +1677,7 @@ private struct VendorSection: View {
     let vendor: Vendor
     let snap: Snapshot?
     let busy: Bool
+    var accountName: String? = nil
     var signIn: () -> Void = {}
     /// Shown as a small button next to the name when this provider's resets have to be typed in.
     var addReset: (() -> Void)? = nil
@@ -1671,11 +1686,11 @@ private struct VendorSection: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 7) {
                 VendorMark(vendor: vendor).frame(width: 18, height: 18)
-                Text(vendor.name)
+                Text(accountName ?? vendor.name)
                     .font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.main)
                     .lineLimit(1)
                 if let addReset {
-                    ExpandableAddResetButton(vendorName: vendor.name, action: addReset)
+                    ExpandableAddResetButton(vendorName: accountName ?? vendor.name, action: addReset)
                 }
                 Spacer(minLength: 4)
                 Text(ageText)
@@ -1877,6 +1892,11 @@ private struct ExtraRow: View {
 private struct ProvidersPage: View {
     @ObservedObject var store: Store
     @ObservedObject var ui: PanelState
+    private struct AccountRemoval: Identifiable {
+        let vendor: Vendor
+        let id: ProviderAccountID
+    }
+    @State private var removal: AccountRemoval?
     @State private var tick = 0          // redraw after a toggle (settings live in UserDefaults)
 
     var body: some View {
@@ -1886,7 +1906,10 @@ private struct ProvidersPage: View {
                 let providers = Vendor.allCases.filter { $0 != .duet }
                 ForEach(providers, id: \.self) { v in
                     if v != providers.first { Hairline().padding(.leading, 36) }
-                    row(v)
+                    if v.allowsAdditionalAccounts { webAccountRow(v) } else { row(v) }
+                }
+                if let issue = store.accountIssue {
+                    Text(issue).font(.system(size: 11)).foregroundStyle(.orange).padding(8)
                 }
             }
             .panelCard()
@@ -1933,6 +1956,111 @@ private struct ProvidersPage: View {
             }
             .panelCard()
         }
+        .alert(item: $removal) { target in
+            Alert(title: Text("Remove \(store.accountLabel(target.vendor, id: target.id))?"),
+                  message: Text("This clears this account’s Roomies web session and quota."),
+                  primaryButton: .destructive(Text("Remove")) { store.signOut(target.vendor, account: target.id, remove: true) },
+                  secondaryButton: .cancel())
+        }
+    }
+
+    private func webAccountRow(_ v: Vendor) -> some View {
+        let id = store.accounts.selected(for: v)
+        let entries = store.accounts.accounts(for: v)
+        let on = ProviderSettings.enabled(v, account: id)
+        let reading = store.snapshot(v, account: id)
+        let signedIn = ProviderSettings.signedIn(v, account: id)
+        let connected = signedIn && reading?.state != .expired && reading?.state != .signedOut
+        let pool = entries.first { $0.id == id }?.sharedPool
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                VendorMark(vendor: v).frame(width: 16, height: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(store.accountLabel(v, id: id)).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Text(webAccountStatus(reading, enabled: on, signedIn: signedIn))
+                        .font(.system(size: 10)).foregroundStyle(Ink.detail).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if !connected {
+                    FooterButton(title: signedIn ? "Reconnect" : "Sign in…") { store.openAccount(v, id: id) }
+                }
+                Menu {
+                    ForEach(entries) { account in
+                        Button {
+                            store.selectAccount(account.id, for: v)
+                        } label: {
+                            if account.id == id { Label(account.nickname, systemImage: "checkmark") }
+                            else { Text(account.nickname) }
+                        }
+                    }
+                    Divider()
+                    Button("Add account…") { store.addAccount(for: v) }
+                    if entries.count > 1 {
+                        Menu("Billing pool") {
+                            Button("Independent allowance") { store.setPool(v, id: id, sharedWith: nil) }
+                            ForEach(entries.filter { $0.id != id }) { other in
+                                Button {
+                                    store.setPool(v, id: id, sharedWith: other.id)
+                                } label: {
+                                    if let pool, other.sharedPool == pool {
+                                        Label("Shared with \(other.nickname)", systemImage: "checkmark")
+                                    } else {
+                                        Text("Share with \(other.nickname)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if signedIn { Button("Sign out", role: .destructive) { store.signOut(v, account: id) } }
+                    if signedIn || on || id.slot != nil {
+                        Button("Remove account…", role: .destructive) { removal = AccountRemoval(vendor: v, id: id) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.system(size: 14))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("\(v.name) accounts")
+                LiquidGlassSwitch(isOn: Binding(get: { on }, set: {
+                    ProviderSettings.setEnabled(v, $0, account: id)
+                    store.settingsChanged(v, account: id)
+                    tick += 1
+                }), label: store.accountLabel(v, id: id))
+            }
+            if on {
+                HStack(spacing: 14) {
+                    Toggle("In menu bar", isOn: Binding(get: { ProviderSettings.inBar(v, account: id) }, set: {
+                        ProviderSettings.setInBar(v, $0, account: id)
+                        store.objectWillChange.send()
+                        tick += 1
+                    }))
+                    Toggle("Gives resets?", isOn: Binding(get: { ProviderSettings.givesResets(v, account: id) }, set: {
+                        ProviderSettings.setGivesResets(v, $0, account: id)
+                        store.objectWillChange.send()
+                        tick += 1
+                    }))
+                    if pool != nil, entries.filter({ $0.sharedPool == pool }).count > 1 {
+                        Text("Shared pool").font(.system(size: 10)).foregroundStyle(Ink.detail)
+                    }
+                }
+                .toggleStyle(CircularCheckboxStyle(size: 12.5))
+                .font(.system(size: 10.5))
+                .foregroundStyle(Ink.detail)
+                .padding(.leading, 24)
+            }
+        }
+        .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
+    }
+
+    private func webAccountStatus(_ snapshot: Snapshot?, enabled: Bool, signedIn: Bool) -> String {
+        guard enabled else { return signedIn ? "Paused" : "Not signed in" }
+        switch snapshot?.state {
+        case .expired: return "Session expired"
+        case .signedOut: return "Signed out"
+        case .failed: return "Couldn’t read"
+        case .ok: return snapshot.flatMap { $0.plan.isEmpty ? nil : $0.plan } ?? "Connected"
+        default: return signedIn ? "Waiting for quota" : "Not signed in"
+        }
     }
 
     private func row(_ v: Vendor) -> some View {
@@ -1949,18 +2077,7 @@ private struct ProvidersPage: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if v.kind == .web {
-                    let lapsed = store.snaps[v]?.state == .expired || store.snaps[v]?.state == .signedOut
-                    if lapsed && on {
-                        SignInAlertButton(title: "Sign in again", tint: store.snaps[v]?.state == .expired ? .red : .orange) {
-                            SignInWindow.show(v) { store.refreshOne(v); tick += 1 }
-                        }
-                    } else if ProviderSettings.signedIn(v) {
-                        FooterButton(title: "Sign out") { store.signOut(v); tick += 1 }
-                    } else {
-                        FooterButton(title: "Sign in…") { SignInWindow.show(v) { store.refreshOne(v); tick += 1 } }
-                    }
-                } else if showDuetAuth {
+                if showDuetAuth {
                     let lapsed = store.snaps[.duet]?.state == .expired
                         || (ProviderSettings.signedIn(.duet) && store.snaps[.duet]?.state == .signedOut)
                     if lapsed && on {

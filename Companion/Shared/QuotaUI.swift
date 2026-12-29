@@ -220,7 +220,7 @@ extension LifecycleEventKind {
 
 enum ProviderPalette {
     static func color(for id: ProviderID) -> Color {
-        switch id {
+        switch id.vendorID {
         case .claude, .duet: return Color(red: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255)
         case .codex: return Color(red: 0x2F / 255, green: 0xA3 / 255, blue: 0x7C / 255)
         case .gemini, .geminiApp: return Color(red: 0x4A / 255, green: 0x67 / 255, blue: 0xE8 / 255)
@@ -238,7 +238,7 @@ enum ProviderPalette {
     }
 
     static func symbol(for id: ProviderID) -> String {
-        switch id {
+        switch id.vendorID {
         case .claude, .duet: return "sparkle"
         case .codex: return "terminal.fill"
         case .gemini, .geminiApp: return "sparkles"

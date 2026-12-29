@@ -93,7 +93,7 @@ if let i = args.firstIndex(of: "--export-envelope") {
 // would publish), without starting the app or asking any provider. Prints where it wrote.
 if args.contains("--publish-outbox") {
     let store = Store(live: false)
-    CompanionExport.publish(store.snaps, now: Date())
+    store.publish()
     print(CompanionExport.outboxPath)
     exit(0)
 }
@@ -168,7 +168,7 @@ if let i = args.firstIndex(of: "--shape"), i + 1 < args.count, args[i + 1] == "g
     _ = NSApplication.shared
     var env: Envelope?
     MainActor.assumeIsolated { WebFetcher.run(.geminiApp, script: WebScripts.geminiApp,
-                                                args: ["qid0": ProviderSettings.geminiQueryID ?? "", "wantShape": true],
+                                                args: ["qid0": ProviderSettings.geminiQueryID(Vendor.geminiApp.legacyAccount) ?? "", "wantShape": true],
                                                 anchor: nil, timeout: 45) { env = $0 } }
     while env == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
     let e = env!

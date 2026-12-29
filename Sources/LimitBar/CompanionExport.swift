@@ -22,12 +22,20 @@ enum CompanionExport {
 
     /// A random id made once for this Mac (not a hardware id), so several Macs can publish side by side.
     static var sourceID: String {
+        let defaults = UserDefaults.standard
+        let key = "companion.sourceID.v1"
+        if let stored = defaults.string(forKey: key), UUID(uuidString: stored) != nil { return stored }
         let path = "\(directory)/source-id"
-        if let s = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-           UUID(uuidString: s) != nil { return s }
-        let s = UUID().uuidString
-        Paths.write(Data(s.utf8), to: path)
-        return s
+        let imported = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let id: String
+        if let imported, UUID(uuidString: imported) != nil {
+            id = imported
+        } else {
+            id = UUID().uuidString
+            Paths.write(Data(id.utf8), to: path)
+        }
+        defaults.set(id, forKey: key)
+        return id
     }
 
     static var source: SourceDevice {
@@ -67,7 +75,7 @@ enum CompanionExport {
         }
         // Store.merge re-sends the last good numbers after a failure with this fixed text, or as `expired`.
         let failedCarry: Bool = s.error?.hasPrefix("Couldn't read") ?? false
-        let expiredCarry: Bool = s.state == .expired && !s.windows.isEmpty
+        let expiredCarry = s.state == .expired && (!s.windows.isEmpty || !(s.extras ?? []).isEmpty)
         var p = ProviderQuota(id: ProviderID(s.vendor.rawValue), name: s.vendor.name, kind: kind,
                               status: ProviderStatus(rawValue: s.state.rawValue) ?? .unknown)
         p.product = s.vendor.product
@@ -102,10 +110,15 @@ enum CompanionExport {
 
     /// Writes the outbox when the content changed, or at least every heartbeat so the phone can tell a live Mac
     /// from a silent one. Cheap: a few KB, only on the main thread's existing save points and the 30 s timer.
-    static func publish(_ snaps: [Vendor: Snapshot], now: Date = Date(), policy: FreshnessPolicy = .standard) {
+    static func publish(quotas: [ProviderQuota], now: Date = Date(), policy: FreshnessPolicy = .standard) {
         guard enabled else { return }
-        var e = envelope(snaps, source: source, now: now)
-        e.providers = ManualResets.adding(ManualResets.load(now: now), to: e.providers)
+        let extra = quotas.filter { $0.accountSlot != nil }
+        var e = QuotaEnvelope(origin: .collector, generatedAt: now, source: source,
+                              providers: quotas.filter { $0.accountSlot == nil },
+                              additionalAccounts: extra.isEmpty ? nil : extra, accountScoped: true)
+        let manual = ManualResets.load(now: now)
+        e.providers = ManualResets.adding(manual, to: e.providers)
+        if let extras = e.additionalAccounts { e.additionalAccounts = ManualResets.adding(manual, to: extras) }
         e.providers = addingCachedUsage(to: e.providers, now: now)
         if let last = lastWritten, last.sameContent(as: e), now.timeIntervalSince(last.generatedAt) < policy.heartbeat { return }
         guard let data = try? QuotaCodec.encode(e) else { return }

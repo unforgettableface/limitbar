@@ -47,7 +47,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         button.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                               owner: self, userInfo: ["zone": "item"]))
         resizeItem()
-        store.$snaps.receive(on: RunLoop.main).sink { [weak self] _ in
+        store.$accountSnapshots.combineLatest(store.$accounts).receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.resizeItem(); self.resizePanel()
@@ -60,7 +60,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
                 MacResetReminders.shared.sync(resets: self.store.bankedResets)
             }
         }.store(in: &subs)
-        store.$busy.receive(on: RunLoop.main).sink { [weak self] _ in
+        store.$polling.receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.resizePanel() }
         }.store(in: &subs)
         store.$barResetTimes.combineLatest(store.$barBankedReset).dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
@@ -154,7 +154,7 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
                        || store.snaps[.duet]?.state == .expired
                        || store.snaps[.duet]?.state == .signedOut) else { continue }
             } else {
-                let st = store.snaps[vendor]?.state
+                let st = store.snapshot(vendor)?.state
                 guard st == .expired || st == .signedOut else { continue }
             }
             MainActor.assumeIsolated {

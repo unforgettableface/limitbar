@@ -3,7 +3,7 @@ import Combine
 import Foundation
 import LimitBarKit
 
-/// Keeps one Snapshot per vendor fresh at the lowest cost:
+/// Keeps one Snapshot per configured account fresh at the lowest cost:
 /// - one CLI at a time on a serial queue, hard 20–40 s deadlines, whole process group killed;
 /// - a source is re-polled only when its own activity files moved since the last poll (or its reset time
 ///   passed), plus a slow safety interval; hovering refreshes anything older than 90 s;
@@ -11,8 +11,69 @@ import LimitBarKit
 ///   when that file is missing or stale;
 /// - paused while the Mac sleeps, refreshed on wake; last good values cached on disk, never shown as 0.
 final class Store: ObservableObject {
-    @Published private(set) var snaps: [Vendor: Snapshot] = [:]
-    @Published private(set) var busy: Set<Vendor> = []
+    @Published private(set) var accounts = CollectorAccounts.load()
+    @Published private(set) var accountSnapshots: [ProviderAccountID: Snapshot] = [:]
+    @Published private(set) var polling: Set<ProviderAccountID> = []
+    @Published private(set) var accountIssue: String?
+    private var removing: Set<ProviderAccountID> = []
+
+    /// Legacy menu/panel callers use the selected slot. The publisher reads every slot independently.
+    var snaps: [Vendor: Snapshot] {
+        Dictionary(uniqueKeysWithValues: Vendor.allCases.compactMap { vendor in
+            snapshot(vendor, account: accounts.selected(for: vendor)).map { (vendor, $0) }
+        })
+    }
+    var busy: Set<Vendor> {
+        Set(Vendor.allCases.filter { polling.contains(accounts.selected(for: $0)) })
+    }
+
+    func snapshot(_ v: Vendor, account: ProviderAccountID? = nil) -> Snapshot? {
+        accountSnapshots[v.account(account)]
+    }
+
+    func accountLabel(_ v: Vendor, id: ProviderAccountID) -> String {
+        guard let account = accounts.accounts(for: v).first(where: { $0.id == id }), id.slot != nil else { return v.name }
+        return "\(v.name) · \(account.nickname)"
+    }
+
+    func selectAccount(_ id: ProviderAccountID, for v: Vendor) {
+        accounts.select(id, for: v)
+        accounts.save()
+    }
+
+    func addAccount(for v: Vendor) {
+        guard v.allowsAdditionalAccounts else { return }
+        let id = accounts.add(for: v)
+        accounts.save()
+        saveCache()
+        openAccount(v, id: id)
+    }
+
+    func openAccount(_ v: Vendor, id: ProviderAccountID) {
+        guard accounts.contains(id, for: v), !removing.contains(id) else { return }
+        MainActor.assumeIsolated {
+            SignInWindow.show(v, account: id, label: accountLabel(v, id: id)) { [weak self] in
+                guard let self else { return }
+                WebFetcher.cancel(id)
+                self.refreshOne(v, account: id)
+            }
+        }
+    }
+
+    func setPool(_ v: Vendor, id: ProviderAccountID, sharedWith other: ProviderAccountID?) {
+        guard id != other, accounts.contains(id, for: v) else { return }
+        if let other {
+            guard let otherVendor = Vendor(rawValue: other.provider.rawValue),
+                  let entry = accounts.accounts(for: otherVendor).first(where: { $0.id == other }) else { return }
+            let pool = entry.sharedPool ?? UUID()
+            accounts.setPool(pool, for: other, vendor: otherVendor)
+            accounts.setPool(pool, for: id, vendor: v)
+        } else {
+            accounts.setPool(nil, for: id, vendor: v)
+        }
+        accounts.save()
+        saveCache()
+    }
     /// Menu bar options (Providers page): time until each shown limit resets, and until the next banked reset expires.
     @Published var barResetTimes = UserDefaults.standard.bool(forKey: "bar.resetTimes") {
         didSet { UserDefaults.standard.set(barResetTimes, forKey: "bar.resetTimes") }
@@ -37,12 +98,12 @@ final class Store: ObservableObject {
     private func setResets(_ list: [BankedReset]) {
         manualResets = list
         ManualResets.save(list)
-        CompanionExport.publish(snaps)
+        publish()
     }
 
     /// Banked resets the enabled providers report plus the typed-in ones, soonest first.
     var bankedResets: [BankedReset] {
-        let quotas = Vendor.allCases.filter { ProviderSettings.enabled($0) }.compactMap { snaps[$0] }.map(CompanionExport.provider)
+        let quotas = exportedQuotas
         let reported = BankedReset.reported(by: quotas)
         return BankedReset.active(BankedReset.unreported(manualResets, reported: reported) + reported, at: Date())
     }
@@ -50,15 +111,15 @@ final class Store: ObservableObject {
     private let queue = DispatchQueue(label: "limitbar.fetch", qos: .utility)
     private var timer: Timer?
     private var asleep = false
-    private var lastPoll: [Vendor: Date] = [:]
-    private var lastActivity: [Vendor: Date] = [:]
+    private var lastPoll: [ProviderAccountID: Date] = [:]
+    private var lastActivity: [ProviderAccountID: Date] = [:]
     private var lastClaudeUsage = Date.distantPast
     private var lastAccountCheck = Date.distantPast
     private var lastCodexServer = Date.distantPast
     private var claudeAccount: (signedIn: Bool, plan: String)?
     /// Web providers: failures in a row and the earliest next try (backoff, Retry-After).
-    private var failures: [Vendor: Int] = [:]
-    private var notBefore: [Vendor: Date] = [:]
+    private var failures: [ProviderAccountID: Int] = [:]
+    private var notBefore: [ProviderAccountID: Date] = [:]
 
     private var cacheFile: String { "\(Paths.cache)/state.json" }
     /// Muse, Devin and Claude Duet are cached apart, so state.json stays readable by upstream LimitBar (rollback).
@@ -73,7 +134,7 @@ final class Store: ObservableObject {
     private func duetSnap() -> Snapshot {
         var st = promoStatus
         if st == nil, !ProviderSettings.signedIn(.duet) { st = "sign in to claude.ai under Providers to read it" }
-        let c = snaps[.claude].flatMap { $0.state == .disabled ? nil : $0 }   // Duet's source even when Claude's row is off
+        let c = accountSnapshots[Vendor.claude.legacyAccount].flatMap { $0.state == .disabled ? nil : $0 }   // Duet's source even when Claude's row is off
         return WebParse.duet(from: c, promo: Store.duetPromo, promoStatus: st)
     }
 
@@ -114,7 +175,7 @@ final class Store: ObservableObject {
                     self.promoNotBefore = Date().addingTimeInterval(Backoff.delay(failures: self.promoFailures, retryAfter: retry))
                     self.promoStatus = "couldn't read — \(msg)"
                 }
-                if ProviderSettings.enabled(.duet) { self.snaps[.duet] = self.duetSnap() }
+                if ProviderSettings.enabled(.duet) { self.accountSnapshots[Vendor.duet.legacyAccount] = self.duetSnap() }
                 self.saveCache()
             }
         }
@@ -141,68 +202,124 @@ final class Store: ObservableObject {
     private let missingInterval: TimeInterval = 5 * 60
 
     /// Vendors the panel lists: turned on, and for CLI vendors installed. Missing ones get one quiet line.
-    var installed: [Vendor] {
+    var installed: [Vendor] { uniquePools(visibleVendors) }
+
+    /// The menu-bar toggle applies before choosing one visible representative per pool.
+    var inBar: [Vendor] {
+        uniquePools(visibleVendors.filter { ProviderSettings.inBar($0, account: accounts.selected(for: $0)) })
+    }
+
+    private var visibleVendors: [Vendor] {
         Vendor.allCases.filter { v in
-            guard ProviderSettings.enabled(v) else { return false }
-            guard let s = snaps[v] else { return true }
+            let id = accounts.selected(for: v)
+            guard ProviderSettings.enabled(v, account: id) else { return false }
+            guard let s = accountSnapshots[id] else { return true }
             return s.state != .missing && s.state != .disabled
         }
     }
-    /// Vendors the menu bar shows: the panel's, minus those switched off for the bar.
-    var inBar: [Vendor] { installed.filter { ProviderSettings.inBar($0) } }
+
+    private func uniquePools(_ vendors: [Vendor]) -> [Vendor] {
+        var positions: [UUID: Int] = [:]
+        var visible: [Vendor] = []
+        for v in vendors {
+            let selected = accounts.selected(for: v)
+            let pool = accounts.accounts(for: v).first { $0.id == selected }?.sharedPool
+            if let pool, let index = positions[pool] {
+                let current = visible[index]
+                let currentReading = accountSnapshots[accounts.selected(for: current)]
+                if accountSnapshots[selected]?.state == .ok, currentReading?.state != .ok {
+                    visible[index] = v
+                }
+            } else {
+                if let pool { positions[pool] = visible.count }
+                visible.append(v)
+            }
+        }
+        return visible
+    }
 
     /// Settings changed (Providers page): re-publish so the bar and panel redraw, fetch what was turned on.
-    func settingsChanged(_ v: Vendor) {
+    func settingsChanged(_ v: Vendor, account: ProviderAccountID? = nil) {
+        let id = v.account(account)
         if v == .claude {
             if ProviderSettings.enabled(.claude) {
-                if snaps[.claude]?.state == .disabled { snaps[.claude] = nil }
+                if accountSnapshots[Vendor.claude.legacyAccount]?.state == .disabled { accountSnapshots[Vendor.claude.legacyAccount] = nil }
                 if ProviderSettings.duetPromoActive() {
-                    if snaps[.duet]?.state == .disabled { snaps[.duet] = nil }
-                    snaps[.duet] = duetSnap()
+                    if accountSnapshots[Vendor.duet.legacyAccount]?.state == .disabled { accountSnapshots[Vendor.duet.legacyAccount] = nil }
+                    accountSnapshots[Vendor.duet.legacyAccount] = duetSnap()
                     pollPromo(force: true)
                 } else {
-                    snaps[.duet] = nil
+                    accountSnapshots[Vendor.duet.legacyAccount] = nil
                 }
                 refreshOne(.claude)
             } else {
-                snaps[.claude] = .status(.claude, .disabled)
-                snaps[.duet] = .status(.duet, .disabled)
+                accountSnapshots[Vendor.claude.legacyAccount] = .status(.claude, .disabled)
+                accountSnapshots[Vendor.duet.legacyAccount] = .status(.duet, .disabled)
             }
             objectWillChange.send()
             saveCache()
             return
         }
-        if ProviderSettings.enabled(v) {
-            if snaps[v]?.state == .disabled { snaps[v] = nil }
-            if v == .duet { snaps[.duet] = duetSnap() } else { refreshOne(v) }
-        } else {
-            snaps[v] = .status(v, .disabled)
+        if ProviderSettings.enabled(v, account: id) {
+            if accountSnapshots[id]?.state == .disabled { accountSnapshots[id] = nil }
+            if v == .duet { accountSnapshots[id] = duetSnap() } else { refreshOne(v, account: id) }
         }
         objectWillChange.send()
         saveCache()
     }
 
-    /// Explicit refresh of one provider (after sign-in), still subject to backoff.
-    func refreshOne(_ v: Vendor) {
-        if v == .duet {                       // after a claude.ai sign-in: read the promo now
+    /// Explicit reauthentication clears backoff for this account only.
+    func refreshOne(_ v: Vendor, account: ProviderAccountID? = nil) {
+        let id = v.account(account)
+        guard accounts.contains(id, for: v), !removing.contains(id), ProviderSettings.enabled(v, account: id) else { return }
+        if v == .duet {
             promoExpired = false; promoNotBefore = .distantPast; promoFailures = 0; promoStatus = nil; promoLast = .distantPast
-            snaps[.duet] = duetSnap(); pollPromo(force: true); return
+            accountSnapshots[id] = duetSnap()
+            pollPromo(force: true)
+            return
         }
-        if v.kind == .web { notBefore[v] = nil; failures[v] = 0 }
-        if !busy.contains(v) { schedule(v, force: true) }
+        if v.kind == .web { notBefore[id] = nil; failures[id] = 0 }
+        if !polling.contains(id) { schedule(v, id: id, force: true) }
     }
 
-    /// Sign-out: the provider's private web store is deleted; the last reading is dropped.
-    func signOut(_ v: Vendor) {
-        MainActor.assumeIsolated {          // called from the panel, on the main thread
-            SignInWindow.signOut(v) { [weak self] in
-                guard let self = self else { return }
-                if v == .duet {
-                    try? FileManager.default.removeItem(atPath: Store.promoFile); ProviderSettings.duetOrg = nil
-                    self.promoStatus = nil; self.snaps[.duet] = self.duetSnap(); self.saveCache(); return
+    func signOut(_ v: Vendor, account: ProviderAccountID? = nil, remove: Bool = false) {
+        let id = v.account(account)
+        guard accounts.contains(id, for: v), removing.insert(id).inserted else { return }
+        accountIssue = nil
+        MainActor.assumeIsolated {
+            SignInWindow.signOut(v, account: id) { [weak self] removed in
+                guard let self else { return }
+                self.removing.remove(id)
+                guard removed else {
+                    self.accountIssue = "Couldn’t clear \(self.accountLabel(v, id: id)). Try again."
+                    return
                 }
-                self.snaps[v] = .status(v, .signedOut)
-                self.failures[v] = 0; self.notBefore[v] = nil
+                if v == .duet {
+                    try? FileManager.default.removeItem(atPath: Store.promoFile)
+                    ProviderSettings.duetOrg = nil
+                    self.promoStatus = nil
+                    self.accountSnapshots[id] = self.duetSnap()
+                } else {
+                    self.accountSnapshots[id] = remove ? nil : .status(v, .signedOut)
+                }
+                self.failures[id] = nil
+                self.notBefore[id] = nil
+                self.lastPoll[id] = nil
+                if remove {
+                    let wasSelected = self.accounts.selected(for: v) == id
+                    self.accounts.remove(id, for: v)
+                    if id.slot == nil {
+                        ProviderSettings.setEnabled(v, false, account: id)
+                    } else {
+                        ProviderSettings.removeExtraSettings(v, account: id)
+                    }
+                    if wasSelected, let remaining = self.accounts.accounts(for: v).first(where: {
+                        ProviderSettings.enabled(v, account: $0.id)
+                    }) {
+                        self.accounts.select(remaining.id, for: v)
+                    }
+                    self.accounts.save()
+                }
                 self.saveCache()
             }
         }
@@ -233,41 +350,43 @@ final class Store: ObservableObject {
     func refresh(force: Bool = false, olderThan: TimeInterval? = nil) {
         guard !asleep else { return }
         // If Duet's promotion retired while the Mac stayed awake, drop its bar and clear it from the iPhone outbox live.
-        if !ProviderSettings.duetPromoActive(), snaps[.duet] != nil {
-            snaps[.duet] = nil
+        if !ProviderSettings.duetPromoActive(), accountSnapshots[Vendor.duet.legacyAccount] != nil {
+            accountSnapshots[Vendor.duet.legacyAccount] = nil
             saveCache()
         }
-        CompanionExport.publish(snaps)          // heartbeat: re-written at most every 10 min when unchanged
-        for v in Vendor.allCases where v.kind != .shared && shouldPoll(v, force: force, olderThan: olderThan) {
-            schedule(v, force: force)
+        publish()          // heartbeat: re-written at most every 10 min when unchanged
+        for v in Vendor.allCases where v.kind != .shared {
+            for account in accounts.accounts(for: v) where shouldPoll(v, id: account.id, force: force, olderThan: olderThan) {
+                schedule(v, id: account.id, force: force)
+            }
         }
         pollPromo(force: force)
     }
 
-    private func shouldPoll(_ v: Vendor, force: Bool, olderThan: TimeInterval?) -> Bool {
+    private func shouldPoll(_ v: Vendor, id: ProviderAccountID, force: Bool, olderThan: TimeInterval?) -> Bool {
         // Claude is read for Duet too (same plan pool), even with Claude's own row switched off.
-        let wanted = ProviderSettings.enabled(v) || (v == .claude && ProviderSettings.enabled(.duet))
-        if busy.contains(v) || !wanted { return false }
-        let last = lastPoll[v] ?? .distantPast
+        let wanted = ProviderSettings.enabled(v, account: id) || (v == .claude && ProviderSettings.enabled(.duet))
+        if polling.contains(id) || removing.contains(id) || !wanted { return false }
+        let last = lastPoll[id] ?? .distantPast
         let age = Date().timeIntervalSince(last)
         if v.kind == .web {
             // Never signed in here: nothing to ask. Backoff and a minimum gap apply even to Refresh.
-            guard ProviderSettings.signedIn(v) else { return snaps[v] == nil }
-            if snaps[v]?.state == .expired, !force { return false }    // only a new sign-in can help
-            if let nb = notBefore[v], nb > Date() { return false }
+            guard ProviderSettings.signedIn(v, account: id) else { return accountSnapshots[id] == nil }
+            if accountSnapshots[id]?.state == .expired, !force { return false }    // only a new sign-in can help
+            if let nb = notBefore[id], nb > Date() { return false }
             if age < webMinGap { return false }
             if force { return true }
             if let o = olderThan { return age > max(o, 10 * 60) }
-            if let s = snaps[v], s.windows.contains(where: { $0.resetPassed }) { return true }
+            if let s = accountSnapshots[id], s.windows.contains(where: { $0.resetPassed }) { return true }
             return age > idleInterval[v]!
         }
         if force { return true }
-        if let s = snaps[v], s.state == .missing || s.state == .untrusted { return age > missingInterval }
+        if let s = accountSnapshots[id], s.state == .missing || s.state == .untrusted { return age > missingInterval }
         if v == .claude { return age > 30 }      // the file read is free; the expensive part is gated inside
         if let o = olderThan { return age > o }
-        if let s = snaps[v], s.windows.contains(where: { $0.resetPassed }) { return age > 60 }
+        if let s = accountSnapshots[id], s.windows.contains(where: { $0.resetPassed }) { return age > 60 }
         let act = activity(v)
-        if let a = act, a > (lastActivity[v] ?? .distantPast), age > busyInterval[v]! { return true }
+        if let a = act, a > (lastActivity[id] ?? .distantPast), age > busyInterval[v]! { return true }
         return age > idleInterval[v]!
     }
 
@@ -295,41 +414,42 @@ final class Store: ObservableObject {
         return candidates.compactMap { Fetch.mtime($0) }.max()
     }
 
-    private func schedule(_ v: Vendor, force: Bool) {
-        busy.insert(v)
+    private func schedule(_ v: Vendor, id: ProviderAccountID, force: Bool) {
+        polling.insert(id)
         if v.kind == .web {
             // WebKit lives on the main thread; the fetch itself is asynchronous and bounded (30 s).
-            guard ProviderSettings.signedIn(v) else {
-                busy.remove(v); apply(v, .status(v, .signedOut)); return
+            guard ProviderSettings.signedIn(v, account: id) else {
+                polling.remove(id); apply(v, id: id, .status(v, .signedOut)); return
             }
             let started = Date()
             dispatchPrecondition(condition: .onQueue(.main))      // timer, wake, hover and panel all call on main
-            MainActor.assumeIsolated { WebFetcher.run(v) { [weak self] e in
+            MainActor.assumeIsolated { WebFetcher.run(v, account: id) { [weak self] e in
                 guard let self = self else { return }
+                self.polling.remove(id)
+                guard !self.removing.contains(id), self.accounts.contains(id, for: v) else { return }
                 let (s, retry) = WebParse.snapshot(v, e)
-                self.busy.remove(v)
-                self.lastPoll[v] = started
+                self.lastPoll[id] = started
                 if s.state == .ok {
-                    self.failures[v] = 0; self.notBefore[v] = nil
+                    self.failures[id] = 0; self.notBefore[id] = nil
                 } else if s.state == .failed {
-                    let n = (self.failures[v] ?? 0) + 1
-                    self.failures[v] = n
-                    self.notBefore[v] = Date().addingTimeInterval(Backoff.delay(failures: n, retryAfter: retry))
+                    let n = (self.failures[id] ?? 0) + 1
+                    self.failures[id] = n
+                    self.notBefore[id] = Date().addingTimeInterval(Backoff.delay(failures: n, retryAfter: retry))
                 }
-                self.apply(v, s)
+                self.apply(v, id: id, s)
             } }
             return
         }
         let act = activity(v)
-        let prev = snaps[v]                        // read on main; fetch runs on the queue
+        let prev = accountSnapshots[id]                        // read on main; fetch runs on the queue
         queue.async { [weak self] in
             guard let self = self else { return }
             let s = self.fetch(v, prev: prev, force: force)
             DispatchQueue.main.async {
-                self.busy.remove(v)
-                self.lastPoll[v] = Date()
-                if let a = act { self.lastActivity[v] = a }
-                self.apply(v, s)
+                self.polling.remove(id)
+                self.lastPoll[id] = Date()
+                if let a = act { self.lastActivity[id] = a }
+                self.apply(v, id: id, s)
             }
         }
     }
@@ -383,11 +503,13 @@ final class Store: ObservableObject {
         }
     }
 
-    private func apply(_ v: Vendor, _ s: Snapshot) {
+    private func apply(_ v: Vendor, id: ProviderAccountID, _ s: Snapshot) {
+        guard accounts.contains(id, for: v), !removing.contains(id),
+              ProviderSettings.enabled(v, account: id) || (v == .claude && ProviderSettings.enabled(.duet)) else { return }
         // "Expired" only after a good reading (kept in the cache across launches); closing the sign-in window
         // without signing in stays plain "signed out".
-        snaps[v] = Store.merge(old: snaps[v], new: s, hadSession: false)
-        if v == .claude, ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() }
+        accountSnapshots[id] = Store.merge(old: accountSnapshots[id], new: s, hadSession: false)
+        if v == .claude, ProviderSettings.enabled(.duet) { accountSnapshots[Vendor.duet.legacyAccount] = duetSnap() }
         saveCache()
     }
 
@@ -401,11 +523,14 @@ final class Store: ObservableObject {
         if s.state == .signedOut, s.vendor.kind == .web, hadSession || old?.state == .ok || old?.state == .expired {
             s.state = .expired
             s.error = "Session expired — sign in again under Providers"
-            if let o = old, !o.windows.isEmpty {
+            if let o = old, hasQuota(o) {
                 s.windows = o.windows; s.bar = o.bar; s.measuredAt = o.measuredAt; s.plan = o.plan; s.extras = o.extras
+                s.resetCredits = o.resetCredits
+                s.subscriptionRenewalAt = o.subscriptionRenewalAt
+                s.promoExpiresAt = o.promoExpiresAt
             }
         }
-        if s.state == .failed, var o = old, o.state == .ok || o.state == .expired, !o.windows.isEmpty {
+        if s.state == .failed, var o = old, o.state == .ok || o.state == .expired, hasQuota(o) {
             o.error = "Couldn't read — showing last known values" + (s.error.map { " (\($0))" } ?? "")   // our own fixed texts
             s = o
         }
@@ -413,31 +538,77 @@ final class Store: ObservableObject {
         return s
     }
 
+    private static func hasQuota(_ s: Snapshot) -> Bool {
+        !s.windows.isEmpty || !(s.extras ?? []).isEmpty || !(s.resetCredits ?? []).isEmpty
+    }
+
     // MARK: cache — percentages, reset times and plan names only
 
+    private var extraCacheFile: String { "\(Paths.cache)/state-accounts.json" }
+
     private func loadCache() {
-        for file in [cacheFile, webCacheFile] {
-        guard let d = try? Data(contentsOf: URL(fileURLWithPath: file)) else { continue }
-        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
-        if let s = try? dec.decode([String: Snapshot].self, from: d) {
-            for (k, v) in s {
-                guard let vendor = Vendor(rawValue: k), ProviderSettings.enabled(vendor) else { continue }
-                if v.state == .ok || (v.state == .expired && !v.windows.isEmpty) { snaps[vendor] = v }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for file in [cacheFile, webCacheFile, extraCacheFile] {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
+                  let cached = try? decoder.decode([String: Snapshot].self, from: data) else { continue }
+            for (key, snapshot) in cached {
+                guard let account = accounts.accounts(for: snapshot.vendor).first(where: { $0.id.storageKey == key }),
+                      snapshot.state == .ok || (snapshot.state == .expired && Store.hasQuota(snapshot)) else { continue }
+                accountSnapshots[account.id] = snapshot
             }
         }
-        }
-        // Re-derive Duet so a cached promo window never outlives the promotion.
-        if ProviderSettings.enabled(.duet) { snaps[.duet] = duetSnap() } else { snaps[.duet] = nil }
+        accountSnapshots[Vendor.duet.legacyAccount] = ProviderSettings.enabled(.duet) ? duetSnap() : nil
     }
 
     private func saveCache() {
-        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
-        // Only readings worth showing again: never an error-only snapshot. No raw response is ever kept.
-        let keep = snaps.filter { $0.value.state == .ok || ($0.value.state == .expired && !$0.value.windows.isEmpty) || $0.key.kind == .cli }
-        let cli = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind == .cli && $0.value.state != .disabled }.map { ($0.key.rawValue, $0.value) })
-        let web = Dictionary(uniqueKeysWithValues: keep.filter { $0.key.kind != .cli }.map { ($0.key.rawValue, $0.value) })
-        if let d = try? enc.encode(cli) { Paths.write(d, to: cacheFile) }
-        if let d = try? enc.encode(web) { Paths.write(d, to: webCacheFile) }
-        CompanionExport.publish(snaps)          // iPhone companion outbox (no-op when unchanged)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var cli: [String: Snapshot] = [:]
+        var web: [String: Snapshot] = [:]
+        var extras: [String: Snapshot] = [:]
+        for (id, snapshot) in accountSnapshots {
+            let readable = snapshot.state == .ok || (snapshot.state == .expired && Store.hasQuota(snapshot))
+            if id.slot != nil {
+                if readable { extras[id.storageKey] = snapshot }
+            } else if snapshot.vendor.kind == .cli && snapshot.state != .disabled {
+                cli[id.storageKey] = snapshot
+            } else if readable {
+                web[id.storageKey] = snapshot
+            }
+        }
+        for (values, file) in [(cli, cacheFile), (web, webCacheFile), (extras, extraCacheFile)] {
+            if let data = try? encoder.encode(values) { Paths.write(data, to: file) }
+        }
+        publish()
+    }
+
+    private var exportedQuotas: [ProviderQuota] {
+        Vendor.allCases.flatMap { vendor in
+            accounts.accounts(for: vendor).compactMap { account in
+                let enabled = ProviderSettings.enabled(vendor, account: account.id)
+                guard enabled || account.id.slot != nil else { return nil }
+                let snapshot: Snapshot
+                if !enabled {
+                    snapshot = .status(vendor, .disabled)
+                } else if let reading = accountSnapshots[account.id] {
+                    snapshot = reading
+                } else if vendor.kind == .web {
+                    snapshot = .status(vendor, .signedOut)
+                } else {
+                    return nil
+                }
+                guard snapshot.state != .disabled || account.id.slot != nil else { return nil }
+                var quota = CompanionExport.provider(snapshot)
+                quota.accountSlot = account.id.slot
+                quota.sharedBillingPool = account.sharedPool
+                if account.id.slot != nil { quota.name = accountLabel(vendor, id: account.id) }
+                return quota
+            }
+        }
+    }
+
+    func publish() {
+        CompanionExport.publish(quotas: exportedQuotas)
     }
 }

@@ -35,9 +35,19 @@ public struct ProviderAccount: Codable, Hashable, Sendable, Identifiable {
 /// cannot establish that two accounts draw from the same allowance.
 public enum ProviderBillingPool: Hashable, Sendable {
     case account(ProviderAccountID)
-    case shared(provider: ProviderID, id: UUID)
+    case shared(UUID)
 
     public init(account: ProviderAccountID, shared: UUID?) {
-        self = shared.map { .shared(provider: account.provider, id: $0) } ?? .account(account)
+        self = shared.map { .shared($0) } ?? .account(account)
+    }
+}
+
+
+extension ProviderID {
+    /// Branding and adapter checks use the vendor component of an account-scoped UI key.
+    public var vendorID: ProviderID {
+        guard let separator = rawValue.lastIndex(of: "/"),
+              UUID(uuidString: String(rawValue[rawValue.index(after: separator)...])) != nil else { return self }
+        return ProviderID(String(rawValue[..<separator]))
     }
 }

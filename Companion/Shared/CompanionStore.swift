@@ -45,7 +45,7 @@ final class CompanionStore: ObservableObject {
             settings.debugTier = .pro
             settings.selection = ProviderSelection()
             #if os(iOS)
-            RoomTracking.shared.refresh(snapshot.readings)
+            RoomTracking.shared.refresh(ClaudeDuetMerge.apply(snapshot.accountReadings, now: now))
             #endif
             return
         }
@@ -56,7 +56,7 @@ final class CompanionStore: ObservableObject {
         recordResetPacing(in: snapshot.readings)
         recordQuotaHistory(in: snapshot.readings)
         #if os(iOS)
-        RoomTracking.shared.refresh(snapshot.readings)
+        RoomTracking.shared.refresh(ClaudeDuetMerge.apply(snapshot.accountReadings, now: now))
         #endif
         #if DEBUG
         importDebugEnvelope()
@@ -347,7 +347,7 @@ final class CompanionStore: ObservableObject {
     private func persist(reloadWidgets: Bool) {
         try? files.saveState(snapshot)
         #if os(iOS)
-        RoomTracking.shared.refresh(readings)
+        RoomTracking.shared.refresh(ClaudeDuetMerge.apply(snapshot.accountReadings, now: now))
         #if canImport(WatchConnectivity)
         WatchSyncBridge.shared.push(
             snapshot: snapshot,

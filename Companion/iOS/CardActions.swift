@@ -14,21 +14,26 @@ struct NotifySheet: View {
     @State private var typed = ""
     @FocusState private var typing: Bool
 
-    private var available: [AlertWindow] { AlertWindow.allCases.filter { $0.window(in: reading.quota) != nil } }
+    private var available: [AlertWindow] { AlertWindow.allCases.filter { $0.window(in: reading.quota)?.effectiveReset != nil } }
     private var lead: Int { hours * 60 + minutes }
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("Quota") {
+                    Toggle("Alert at 90% used", isOn: Binding(
+                        get: { tracking.quotaAlerts.contains(reading.id.rawValue) },
+                        set: { enabled in Task { await tracking.setQuotaAlert(enabled, for: reading.id) } }
+                    ))
+                }
                 if available.isEmpty {
-                    Text("\(reading.quota.name) has no 5-hour, weekly or monthly window with a reset time.")
+                    Text("\(reading.quota.name) has no quota window with a known reset time.")
                         .foregroundStyle(.secondary)
                 } else {
                     Section("Window") {
                         Picker("Window", selection: $window) {
                             ForEach(available, id: \.self) { Text($0.title).tag($0) }
                         }
-                        .pickerStyle(.segmented)
                         if let w = window.window(in: reading.quota), let r = QuotaFormat.reset(w, now: Date()) {
                             Text(r).font(.footnote).foregroundStyle(.secondary)
                         }

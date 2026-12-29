@@ -7,7 +7,7 @@ extension BankedReset {
         quotas.flatMap { q -> [Self] in
             Dictionary(grouping: q.bankedResets ?? []) { Int(($0.timeIntervalSince1970 / 60).rounded(.down)) }
                 .map { minute, dates in
-                    Self(id: reportedID(q.id, minute), provider: q.name, count: dates.count, date: dates.min()!,
+                    Self(id: reportedID(q.selectionID, minute), provider: q.name, accountID: q.accountID, count: dates.count, date: dates.min()!,
                          includesTime: true, timeZone: .current)
                 }
         }
@@ -21,7 +21,12 @@ extension BankedReset {
     }
 
     private func isSameDeadline(as reported: Self) -> Bool {
-        guard Self.family(provider) == Self.family(reported.provider) else { return false }
+        if let accountID, let reportedAccount = reported.accountID {
+            guard accountID == reportedAccount else { return false }
+        } else {
+            guard accountID?.slot == nil, reported.accountID?.slot == nil,
+                  Self.family(provider) == Self.family(reported.provider) else { return false }
+        }
         if includesTime { return abs(date.timeIntervalSince(reported.date)) < 120 }
         return reported.date >= date && reported.date < expiryBoundary
     }

@@ -5,14 +5,25 @@ import UserNotifications
 
 /// Which reset an alert is for: the 5-hour window, or the long one (weekly, else monthly).
 enum AlertWindow: String, Codable, CaseIterable, Hashable {
-    case fiveHour, long
+    case fiveHour, long, day, credit, other
 
-    var title: String { self == .fiveHour ? "5-hour window" : "Weekly / monthly" }
+    var title: String {
+        switch self {
+        case .fiveHour: "5-hour window"
+        case .long: "Weekly / monthly"
+        case .day: "Daily"
+        case .credit: "Credits"
+        case .other: "Other"
+        }
+    }
 
     func window(in q: ProviderQuota) -> QuotaWindow? {
         switch self {
         case .fiveHour: return q.windows.first { $0.period == .fiveHour }
         case .long: return q.windows.first { $0.period == .week } ?? q.windows.first { $0.period == .month }
+        case .day: return q.windows.first { $0.period == .day }
+        case .credit: return q.windows.first { $0.period == .credit }
+        case .other: return q.windows.first { $0.period == .other }
         }
     }
 }
@@ -33,6 +44,8 @@ final class RoomTracking: ObservableObject {
     @Published private(set) var live: [String] = []                 // provider ids, in the order added
     @Published private(set) var colors: [String: RingColor] = [:]
     @Published private(set) var alerts: [String: ResetAlert] = [:]  // by alert id
+    @Published private(set) var quotaAlerts: Set<String> = []
+    private var lowQuotaWindows: [String: [String]] = [:]
     @Published private(set) var bankedReminders = ResetReminderSelections()
     @Published var message: String?
 
@@ -44,6 +57,8 @@ final class RoomTracking: ObservableObject {
         colors = (defaults.data(forKey: "room.colors")).flatMap { try? JSONDecoder().decode([String: RingColor].self, from: $0) } ?? [:]
         let list = (defaults.data(forKey: "room.alerts")).flatMap { try? JSONDecoder().decode([ResetAlert].self, from: $0) } ?? []
         alerts = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+        quotaAlerts = Set(defaults.stringArray(forKey: "room.quotaAlerts") ?? [])
+        lowQuotaWindows = (defaults.dictionary(forKey: "room.lowQuotaWindows") as? [String: [String]]) ?? [:]
         if let remData = defaults.data(forKey: "room.bankedReminders.v1"),
            let decoded = try? JSONDecoder().decode(ResetReminderSelections.self, from: remData) {
             bankedReminders = decoded
@@ -54,7 +69,7 @@ final class RoomTracking: ObservableObject {
 
     // MARK: colour
 
-    func color(_ id: ProviderID) -> RingColor { colors[id.rawValue] ?? .default(for: id) }
+    func color(_ id: ProviderID) -> RingColor { colors[id.rawValue] ?? .default(for: id.vendorID) }
 
     func setColor(_ c: RingColor, for id: ProviderID) {
         colors[id.rawValue] = c
@@ -156,6 +171,7 @@ final class RoomTracking: ObservableObject {
         let now = Date()
         for a in alerts.values {
             guard let r = lastReadings.first(where: { $0.id.rawValue == a.provider }),
+                  r.quota.status == .ok, r.origin.isReal, r.freshness(now: now) < .stale,
                   let w = a.window.window(in: r.quota), let reset = w.effectiveReset,
                   case let fire = reset.addingTimeInterval(-Double(a.leadMinutes) * 60), fire > now else {
                 center.removePendingNotificationRequests(withIdentifiers: [a.id])
@@ -170,6 +186,52 @@ final class RoomTracking: ObservableObject {
             center.add(UNNotificationRequest(identifier: a.id, content: c,
                                              trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)))
         }
+    }
+
+    func setQuotaAlert(_ enabled: Bool, for id: ProviderID) async {
+        let center = UNUserNotificationCenter.current()
+        if enabled {
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
+                message = "Notifications are off for Roomies. Turn them on in Settings → Notifications → Roomies."
+                return
+            }
+            quotaAlerts.insert(id.rawValue)
+        } else {
+            quotaAlerts.remove(id.rawValue)
+            lowQuotaWindows[id.rawValue] = nil
+        }
+        save()
+        checkQuotaAlerts()
+    }
+
+    private func checkQuotaAlerts(now: Date = Date()) {
+        guard !quotaAlerts.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        for r in lastReadings where quotaAlerts.contains(r.id.rawValue) {
+            guard r.origin.isReal, r.freshness(now: now) == .fresh else { continue }
+            let previous = Set(lowQuotaWindows[r.id.rawValue] ?? [])
+            let critical = r.quota.windows.filter { !$0.resetPassed(at: now) && ($0.usedPercent ?? -1) >= 90 }
+            let current = Set(critical.map(quotaWindowCycle))
+            guard previous != current else { continue }
+            lowQuotaWindows[r.id.rawValue] = current.sorted()
+            for window in critical where !previous.contains(quotaWindowCycle(window)) {
+                let content = UNMutableNotificationContent()
+                content.title = "\(r.quota.name) · \(window.label)"
+                if let remaining = window.remainingPercent {
+                    content.body = "\(QuotaFormat.percent(remaining)) of this quota is left."
+                }
+                content.sound = .default
+                content.threadIdentifier = "room.quota.\(r.id.rawValue)"
+                center.add(UNNotificationRequest(identifier: "room.quota.\(r.id.rawValue).\(window.id)",
+                                                 content: content, trigger: nil))
+            }
+        }
+        defaults.set(lowQuotaWindows, forKey: "room.lowQuotaWindows")
+    }
+
+    private func quotaWindowCycle(_ window: QuotaWindow) -> String {
+        let reset = window.effectiveReset.map { String(Int($0.timeIntervalSince1970 / 60)) } ?? "unknown"
+        return "\(window.id):\(reset)"
     }
 
     static func lead(_ minutes: Int) -> String {
@@ -254,11 +316,14 @@ final class RoomTracking: ObservableObject {
     func refresh(_ readings: [ProviderReading]) {
         lastReadings = readings
         schedule()
+        checkQuotaAlerts()
         Task { await updateActivity() }
     }
 
     private func save() {
         defaults.set(live, forKey: "room.live")
+        defaults.set(quotaAlerts.sorted(), forKey: "room.quotaAlerts")
+        defaults.set(lowQuotaWindows, forKey: "room.lowQuotaWindows")
         defaults.set(try? JSONEncoder().encode(colors), forKey: "room.colors")
         defaults.set(try? JSONEncoder().encode(Array(alerts.values)), forKey: "room.alerts")
         defaults.set(try? JSONEncoder().encode(bankedReminders), forKey: "room.bankedReminders.v1")
