@@ -523,7 +523,8 @@ public final class MessagesOTPLiveSource: OTPSourceProtocol, @unchecked Sendable
 
 public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Sendable {
     private let cuaBinary: String
-    private let sessionName: String
+    private let sessionLock = NSLock()
+    private var sessionName: String
 
     public init(sessionName: String = "porter-\(PorterVault.randomHex(bytes: 4))") {
         self.cuaBinary = ShellHelper.findOnPATH("cua-driver")
@@ -533,11 +534,14 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
 
     public func endSession() {
         _ = callCua("end_session", args: [:])
+        sessionLock.withLock {
+            sessionName = "porter-\(PorterVault.randomHex(bytes: 4))"
+        }
     }
 
     private func callCua(_ tool: String, args: [String: Any], timeout: TimeInterval = 15) -> [String: Any]? {
         var payload = args
-        payload["session"] = sessionName
+        payload["session"] = sessionLock.withLock { sessionName }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return nil }
         let out = ShellHelper.run(cuaBinary, args: ["call", tool], stdin: json, timeout: timeout)
@@ -664,10 +668,12 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
             }
         }
         let elements: [SurfaceElement] = rawEls.map { e in
-            SurfaceElement(
+            let lbl = (e["label"] as? String) ?? (e["name"] as? String) ?? ""
+            let isOmnibox = lbl.lowercased().contains("address and search") || lbl.lowercased().contains("search or type")
+            return SurfaceElement(
                 role: (e["role"] as? String) ?? "",
-                label: (e["label"] as? String) ?? (e["name"] as? String) ?? "",
-                value: e["value"] as? String,
+                label: lbl,
+                value: isOmnibox ? nil : (e["value"] as? String),
                 placeholder: e["placeholder"] as? String,
                 elementToken: e["element_token"] as? String,
                 enabled: (e["enabled"] as? Bool) ?? true,
@@ -940,7 +946,7 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
               let wid = surface.windowID else {
             return await inspectActiveSurface(appBundleID: "com.google.Chrome", destination: "")
         }
-        // Read ONLY URL + title + non-secret page structure from the tracked tab via AppleScript + cua-driver.
+        // Read ONLY stripped URL (scheme://host/path, never query/fragment signed params) + title + non-secret page structure.
         let urlScript: String
         if surface.kind == "chrome_incognito_window" {
             urlScript = """
@@ -948,7 +954,13 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
                 repeat with w in windows
                     if (id of w as text) is "\(wid)" then
                         set t to active tab of w
-                        return (URL of t) & "|||" & (title of t)
+                        set u to URL of t
+                        set AppleScript's text item delimiters to "?"
+                        set cleanU to text item 1 of u
+                        set AppleScript's text item delimiters to "#"
+                        set cleanU to text item 1 of cleanU
+                        set AppleScript's text item delimiters to ""
+                        return cleanU & "|||" & (title of t)
                     end if
                 end repeat
                 return ""
@@ -961,7 +973,13 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
                     if (id of w as text) is "\(wid)" then
                         repeat with t in tabs of w
                             if (id of t as text) is "\(tid)" then
-                                return (URL of t) & "|||" & (title of t)
+                                set u to URL of t
+                                set AppleScript's text item delimiters to "?"
+                                set cleanU to text item 1 of u
+                                set AppleScript's text item delimiters to "#"
+                                set cleanU to text item 1 of cleanU
+                                set AppleScript's text item delimiters to ""
+                                return cleanU & "|||" & (title of t)
                             end if
                         end repeat
                     end if

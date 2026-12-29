@@ -266,6 +266,20 @@ public actor PorterEngine {
             }
 
         case .webSurface(let loginURL):
+            let effectiveURL: String = {
+                let normReq = ProviderCapability.normalizeOrigin(req.destination)
+                let normPrimary = capability.allowedOrigins.first.map(ProviderCapability.normalizeOrigin) ?? ""
+                if !normReq.isEmpty, normReq == normPrimary,
+                   var comp = URLComponents(string: req.destination.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   !comp.path.isEmpty, comp.path != "/" {
+                    comp.query = nil
+                    comp.fragment = nil
+                    if let clean = comp.url?.absoluteString {
+                        return clean
+                    }
+                }
+                return loginURL
+            }()
             #if os(macOS)
             if (capability.preferSystemBrowserAutofill || capability.preferCleanBrowserWindow || req.appBundleID == "com.google.Chrome") && surfaceDriver is CuaAccessibilityAdapter {
                 result = await runTrackedBrowserChallengeLoop(
@@ -273,7 +287,7 @@ public actor PorterEngine {
                     receiptID: receiptID,
                     req: req,
                     capability: capability,
-                    loginURL: loginURL,
+                    loginURL: effectiveURL,
                     incognito: capability.preferCleanBrowserWindow,
                     expectedCommitment: expectedCommitment,
                     startedAt: now
@@ -284,7 +298,7 @@ public actor PorterEngine {
                     receiptID: receiptID,
                     req: req,
                     capability: capability,
-                    loginURL: loginURL,
+                    loginURL: effectiveURL,
                     expectedCommitment: expectedCommitment,
                     startedAt: now
                 )
@@ -1290,8 +1304,65 @@ public actor PorterEngine {
             startedAt: startedAt,
             preCapturedEmailBaseline: nil,
             preCapturedMsgBaseline: nil,
-            challengesObserved: []
+            challengesObserved: [],
+            downloadReauthAlreadyProbed: false
         )
+    }
+
+    public static func extractSameAccountSecurityCode(from text: String) -> (raw: String, compact: String)? {
+        // Matches Google g.co/sc 10-digit grouped ("12345 67890") or 8-10 digit contiguous security codes.
+        let patterns = [
+            #"(?<!\d)(\d{5}\s+\d{5})(?!\d)"#,
+            #"(?<!\d)(\d{4}\s+\d{4})(?!\d)"#,
+            #"(?i)(?:security\s*code|code\s*1|code\s*2)[^0-9]{0,24}(\d{8,10})\b"#,
+            #"(?<!\d)(\d{10})(?!\d)"#,
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern),
+               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+               match.numberOfRanges >= 2,
+               let range = Range(match.range(at: 1), in: text) {
+                let raw = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let compact = raw.filter(\.isNumber)
+                if compact.count >= 8 && compact.count <= 10 {
+                    return (raw, compact)
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func extractTakeoutReadinessMetadata(from obs: SurfaceObservation) -> [String: String] {
+        var meta: [String: String] = [:]
+        if let path = obs.urlPath,
+           let range = path.range(of: #"/manage/archive/([0-9a-fA-F-]{8,64})"#, options: .regularExpression) {
+            let suffix = String(path[range]).replacingOccurrences(of: "/manage/archive/", with: "")
+            if !suffix.isEmpty { meta["archive_id"] = suffix }
+        }
+        let downloadLinks = obs.elements.filter { el in
+            let l = el.label.lowercased()
+            return (el.role == "AXLink" || el.role == "AXButton") && l.contains("download part ")
+        }
+        if !downloadLinks.isEmpty {
+            meta["parts_ready"] = "\(downloadLinks.count)"
+        }
+        let text = obs.pageText
+        if let r = text.range(of: #"Overall status:\s*(Completed|Pending|Expired|Failed|Ready)"#, options: .regularExpression) {
+            meta["overall_status"] = PorterRedactor.redact(String(text[r]).replacingOccurrences(of: "Overall status:", with: "").trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        if let r = text.range(of: #"Creation date:\s*\"?([A-Za-z]+ \d{1,2}, \d{4})\"?"#, options: .regularExpression) {
+            let v = String(text[r]).replacingOccurrences(of: "Creation date:", with: "").replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            meta["creation_date"] = PorterRedactor.redact(v)
+        }
+        if let r = text.range(of: #"Expiration date:\s*\"?([A-Za-z]+ \d{1,2}, \d{4})\"?"#, options: .regularExpression) {
+            let v = String(text[r]).replacingOccurrences(of: "Expiration date:", with: "").replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            meta["expiration_date"] = PorterRedactor.redact(v)
+        }
+        if let r = text.range(of: #"Total size of your export:\s*([0-9.]+\s*[KMGT]?B)"#, options: .regularExpression) {
+            let v = String(text[r]).replacingOccurrences(of: "Total size of your export:", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            meta["total_size"] = PorterRedactor.redact(v)
+        }
+        return meta
     }
 
     private func driveTrackedBrowserSession(
@@ -1304,7 +1375,8 @@ public actor PorterEngine {
         startedAt: Date,
         preCapturedEmailBaseline: (rowID: Int64?, messageIDs: Set<String>)?,
         preCapturedMsgBaseline: (rowID: Int64?, messageIDs: Set<String>)?,
-        challengesObserved initialChallenges: [ChallengeKind]
+        challengesObserved initialChallenges: [ChallengeKind],
+        downloadReauthAlreadyProbed: Bool = false
     ) async -> ScopedAuthResult {
         guard let driver = surfaceDriver else {
             return await finalizeFailure(
@@ -1320,10 +1392,16 @@ public actor PorterEngine {
         var preTriggerMsgBaseline = preCapturedMsgBaseline
         var emailSubmitted = false
         var passwordAutoSubmitted = false
+        var triedAnotherWay = false
+        var gcoScAttempted = false
+        var passkeyAttempted = false
+        var passkeySheetContinued = false
+        var downloadReauthProbed = downloadReauthAlreadyProbed
+        var takeoutMeta: [String: String] = [:]
         var otpChannelUsed: OTPChannel?
         var armedCommitment: (msg: String, code: String)?
 
-        for _ in 0..<8 {
+        for _ in 0..<10 {
             if cancelledSessions.contains(sessionID) {
                 await cleanupSurfaces([tab])
                 deletePendingState(sessionID: sessionID)
@@ -1347,6 +1425,22 @@ public actor PorterEngine {
                 challengesObserved.append(decision.challengeKind)
             }
 
+            if capability.id == "google.takeout", obs.urlOrigin == "https://takeout.google.com" {
+                let extracted = Self.extractTakeoutReadinessMetadata(from: obs)
+                for (k, v) in extracted { takeoutMeta[k] = v }
+                // For explicit `authenticate` intent on a ready Takeout archive, probe Download part 1 once
+                // so Google's download-time reauthentication challenge is exercised rather than skipped.
+                if decision.authState == .authenticated,
+                   req.intent == .authenticate,
+                   !downloadReauthProbed,
+                   obs.elements.contains(where: { $0.label.lowercased().contains("download part 1 of") }) {
+                    downloadReauthProbed = true
+                    try? await driver.clickButton(observation: obs, labelKeywords: ["download part 1 of"])
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    continue
+                }
+            }
+
             let vercelPostOTPAuthed: Bool = {
                 guard capability.id == "vercel", armedCommitment != nil,
                       let p = obs.urlPath, !p.isEmpty, !p.hasPrefix("/login") else { return false }
@@ -1354,15 +1448,25 @@ public actor PorterEngine {
                 return !low.contains("log in to vercel") && !low.contains("verification code") && !low.contains("security code")
             }()
 
-            if decision.authState == .authenticated || vercelPostOTPAuthed {
+            let takeoutDownloadRedirectAuthed: Bool = {
+                guard capability.id == "google.takeout",
+                      obs.urlOrigin == "https://takeout.google.com",
+                      let p = obs.urlPath?.lowercased(),
+                      p.contains("/takeout/download") else { return false }
+                return true
+            }()
+
+            if decision.authState == .authenticated || vercelPostOTPAuthed || takeoutDownloadRedirectAuthed {
                 let safeTitle = PorterRedactor.redact(obs.windowTitle)
                 let routeState = (obs.urlPath?.hasPrefix("/login") == false) ? "authenticated_route" : "root"
+                var meta: [String: String] = ["route_state": routeState]
+                for (k, v) in takeoutMeta { meta[k] = v }
                 let readback = ReadbackProof(
                     verified: true,
                     surface: "browser_native_readback",
                     statusSummary: "Verified authenticated state on \(capability.displayName) (\(safeTitle))",
                     measuredAt: PorterDateFormat.iso8601(Date()),
-                    metadata: ["route_state": routeState]
+                    metadata: meta
                 )
                 await cleanupSurfaces([tab])
                 deletePendingState(sessionID: sessionID)
@@ -1401,6 +1505,189 @@ public actor PorterEngine {
                 )
             }
 
+            let lowPage = (obs.windowTitle + " " + obs.pageText).lowercased()
+            let lowPath = (obs.urlPath ?? "").lowercased()
+
+            // Account Chooser: select ONLY the enrolled account, refuse mismatch if absent.
+            if lowPath.contains("accountchooser") || lowPage.contains("choose an account") {
+                if let alias = req.accountAlias, let rawAccount = await vault.resolveAccountSecret(alias: alias) {
+                    knownSecrets.append(rawAccount)
+                    let targetLower = rawAccount.lowercased()
+                    if obs.elements.contains(where: { $0.label.lowercased().contains(targetLower) }) {
+                        try? await driver.clickButton(observation: obs, labelKeywords: [rawAccount])
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        continue
+                    } else if obs.detectedAccountCommitment != nil {
+                        await cleanupSurfaces([tab])
+                        deletePendingState(sessionID: sessionID)
+                        return await finalizeFailure(
+                            sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                            grantClassification: decision.grantClassification, challenges: challengesObserved,
+                            reason: .accountMismatch, cleanedUp: [tab.identifier],
+                            startedAt: startedAt, knownSecrets: knownSecrets
+                        )
+                    }
+                }
+            }
+
+            // Legitimate same-account g.co/sc security code challenge (ONLY when actually supplied by Google on screen).
+            if obs.urlOrigin == "https://accounts.google.com",
+               lowPage.contains("g.co/sc"),
+               !gcoScAttempted {
+                gcoScAttempted = true
+                do {
+                    let scTab = try await driver.openBrowserTab(url: "https://g.co/sc", incognito: false)
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    let scObs = await enrichDetectedAccount(await driver.observeTrackedSurface(scTab))
+                    await driver.closeTrackedSurface(scTab)
+
+                    guard let scOrigin = scObs.urlOrigin, capability.isOriginAllowed(scOrigin) else {
+                        throw RefusalReason.untrustedOrigin
+                    }
+                    if let expected = expectedCommitment,
+                       let scDetected = scObs.detectedAccountCommitment,
+                       expected != scDetected {
+                        throw RefusalReason.accountMismatch
+                    }
+                    guard let extracted = Self.extractSameAccountSecurityCode(from: scObs.pageText) else {
+                        throw RefusalReason.readbackFailed
+                    }
+                    knownSecrets.append(extracted.raw)
+                    knownSecrets.append(extracted.compact)
+                    let salt = await vault.salt
+                    let codeCommit = PorterRedactor.commitment(namespace: "otp", salt: salt, secret: "\(capability.id):\(extracted.compact)")
+                    let msgCommit = PorterRedactor.commitment(namespace: "msg", salt: salt, secret: "gco_sc:\(sessionID)")
+                    armedCommitment = (msgCommit, codeCommit)
+                    _ = try await driver.fillField(observation: obs, roleHint: "code", value: extracted.compact)
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    let freshObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                    try? await driver.clickButton(observation: freshObs, labelKeywords: ["next", "verify", "continue", "submit"])
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    continue
+                } catch let reason as RefusalReason {
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                        grantClassification: decision.grantClassification, challenges: challengesObserved,
+                        reason: reason, cleanedUp: [tab.identifier],
+                        startedAt: startedAt, knownSecrets: knownSecrets
+                    )
+                } catch {
+                    // Fall through to human handoff if g.co/sc could not be completed automatically.
+                }
+            }
+
+            // Multi-method selector (e.g. Google "Choose how you want to sign in:"):
+            // Prefer routine enrolled Email OTP, SMS OTP, or explicit g.co/sc when offered;
+            // NEVER click into Account Recovery; pause cleanly for Password Autofill or Passkey Touch ID.
+            if lowPage.contains("choose how you want to sign in") || lowPath.contains("/challenge/selection") {
+                let actionEls = obs.elements.filter { ($0.role == "AXLink" || $0.role == "AXButton") && $0.enabled }
+                let rawAcct = req.accountAlias != nil ? await vault.resolveAccountSecret(alias: req.accountAlias!) : nil
+                if let rawAcct { knownSecrets.append(rawAcct) }
+
+                // 1. Enrolled email OTP matching the exact enrolled email (never unrelated recovery addresses).
+                if let rawAcct, rawAcct.contains("@") {
+                    let parts = rawAcct.lowercased().split(separator: "@")
+                    let domain = parts.count == 2 ? String(parts[1]) : ""
+                    if let emailOpt = actionEls.first(where: { el in
+                        let l = el.label.lowercased()
+                        return l.contains("verification code") && !domain.isEmpty && l.contains(domain)
+                    }) {
+                        if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
+                        try? await driver.clickButton(observation: obs, labelKeywords: [emailOpt.label])
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)
+                        continue
+                    }
+                }
+
+                // 2. SMS / text verification code option.
+                if let smsOpt = actionEls.first(where: { el in
+                    let l = el.label.lowercased()
+                    return (l.contains("text") || l.contains("sms") || (l.contains("verification code at") && !l.contains("@")))
+                }) {
+                    if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
+                    try? await driver.clickButton(observation: obs, labelKeywords: [smsOpt.label])
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    continue
+                }
+
+                // 3. Explicit g.co/sc security code option.
+                if let scOpt = actionEls.first(where: { el in
+                    let l = el.label.lowercased()
+                    return l.contains("security code") || l.contains("g.co/sc")
+                }) {
+                    try? await driver.clickButton(observation: obs, labelKeywords: [scOpt.label])
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    continue
+                }
+
+                // 4. Supported OS Passkey option: try once on Macs where AuthenticationServices offers
+                // a non-biometric Continue sheet; if CoreAuthUI/Touch ID appears, Porter pauses cleanly at human_required.
+                let hasPasskeyOption = actionEls.contains(where: { $0.label.lowercased().contains("passkey") })
+                if hasPasskeyOption && !passkeyAttempted {
+                    passkeyAttempted = true
+                    try? await driver.clickButton(observation: obs, labelKeywords: ["use your passkey", "use passkey", "passkey"])
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    continue
+                }
+
+                // 5. Only human-only options remain (e.g. Enter your password + biometric Passkey).
+                // Return to "Enter your password" if offered (so iCloud Passwords AutoFill + Passkey are ready),
+                // then pause cleanly at human_required without entering Account Recovery!
+                if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
+                if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
+                let hasPwdOption = actionEls.contains(where: { $0.label.lowercased().contains("enter your password") })
+                if hasPwdOption {
+                    try? await driver.clickButton(observation: obs, labelKeywords: ["enter your password"])
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+                let methodsDesc = [
+                    hasPwdOption ? "iCloud Passwords / Password Autofill" : nil,
+                    hasPasskeyOption ? "Passkey / Touch ID" : nil,
+                ].compactMap { $0 }.joined(separator: " or ")
+                let humanDecision = ClassificationDecision(
+                    authState: .humanRequired,
+                    challengeKind: hasPwdOption ? .passwordKeychain : .passkeyUserPresence,
+                    grantClassification: decision.grantClassification,
+                    refusalReason: hasPwdOption ? nil : .passkeyRequiresHuman,
+                    preparedHumanStep: "Google offered only owner-presence methods (\(methodsDesc.isEmpty ? "Password / Passkey" : methodsDesc)) — no SMS OTP, enrolled-email OTP, or g.co/sc code was supplied. Complete verification in the prepared \(capability.displayName) Chrome tab; Porter will resume automatically."
+                )
+                return await pauseForHumanApproval(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    spec: nil, obs: obs, decision: humanDecision, tracked: [tab],
+                    challenges: challengesObserved, accountCommitment: expectedCommitment,
+                    interval: 3, startedAt: startedAt, knownSecrets: knownSecrets,
+                    preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                    preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID
+                )
+            }
+
+            // Supported non-biometric OS Passkey picker sheet ("Continue" without CoreAuthUI/Touch ID).
+            if decision.challengeKind == .passkeyUserPresence && decision.authState == .challengeActive {
+                if !passkeySheetContinued {
+                    passkeySheetContinued = true
+                    try? await driver.clickButton(observation: obs, labelKeywords: ["continue"])
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    continue
+                }
+                let humanDecision = ClassificationDecision(
+                    authState: .humanRequired,
+                    challengeKind: .passkeyUserPresence,
+                    grantClassification: decision.grantClassification,
+                    refusalReason: .passkeyRequiresHuman,
+                    preparedHumanStep: "Complete the Passkey prompt in \(obs.appName) (\(PorterRedactor.redact(obs.windowTitle))); Porter will resume automatically."
+                )
+                return await pauseForHumanApproval(
+                    sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
+                    spec: nil, obs: obs, decision: humanDecision, tracked: [tab],
+                    challenges: challengesObserved, accountCommitment: expectedCommitment,
+                    interval: 3, startedAt: startedAt, knownSecrets: knownSecrets,
+                    preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                    preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID
+                )
+            }
+
             if decision.challengeKind == .otherInteractive && !emailSubmitted {
                 if (try? await driver.clickButton(observation: obs, labelKeywords: ["sign in", "continue with email", "log in"])) != nil {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -1425,17 +1712,27 @@ public actor PorterEngine {
                             try? await Task.sleep(nanoseconds: 3_500_000_000)
                             continue
                         } catch {
-                            // fall through to human handoff below
+                            // fall through to method exploration / human handoff below
                         }
                     }
-                    // Empty password field -> capture baselines BEFORE pausing so resume catches the fresh SMS/Email OTP!
+                    // On Google/multi-method providers, explore "Try another way" once before pausing at human_required
+                    // so routine SMS/Email OTP or g.co/sc methods are discovered if offered.
+                    if !triedAnotherWay,
+                       obs.urlOrigin == "https://accounts.google.com",
+                       obs.elements.contains(where: { ($0.role == "AXButton" || $0.role == "AXLink") && $0.enabled && $0.label.lowercased().contains("try another way") }) {
+                        triedAnotherWay = true
+                        try? await driver.clickButton(observation: obs, labelKeywords: ["try another way"])
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        continue
+                    }
+                    // Empty password field -> capture baselines BEFORE pausing so resume catches any fresh 2SV OTP!
                     if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
                     if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
                     let humanDecision = ClassificationDecision(
                         authState: .humanRequired,
                         challengeKind: .passwordKeychain,
                         grantClassification: decision.grantClassification,
-                        preparedHumanStep: "Unlock OS/Chrome Password Autofill (or enter password) in the prepared \(capability.displayName) tab; Porter will automatically retrieve the fresh verification code, submit it once, verify readback, and close the tab."
+                        preparedHumanStep: "Unlock OS/Chrome Password Autofill (or use Passkey / Touch ID) in the prepared \(capability.displayName) tab; Porter will automatically handle any follow-up verification code and verify readback."
                     )
                     return await pauseForHumanApproval(
                         sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
@@ -2264,9 +2561,14 @@ public actor PorterEngine {
                     startedAt: started
                 )
             }
+            let takeoutResumed = capability.id == "google.takeout"
+                && obs.urlOrigin == "https://takeout.google.com"
+                && ((obs.urlPath?.lowercased().contains("/takeout/download") == true) || decision.authState == .authenticated)
             if decision.authState == .authenticated
+                || takeoutResumed
                 || decision.challengeKind == .emailOTP
-                || decision.challengeKind == .smsIMessageOTP {
+                || decision.challengeKind == .smsIMessageOTP
+                || (decision.challengeKind == .otherInteractive && obs.urlOrigin == "https://accounts.google.com" && (obs.pageText.lowercased().contains("g.co/sc") || obs.pageText.lowercased().contains("choose how you want to sign in"))) {
                 return await driveTrackedBrowserSession(
                     sessionID: sessionID,
                     receiptID: state.receiptID,
@@ -2277,7 +2579,8 @@ public actor PorterEngine {
                     startedAt: started,
                     preCapturedEmailBaseline: emailBaseline,
                     preCapturedMsgBaseline: msgBaseline,
-                    challengesObserved: state.challengesObserved
+                    challengesObserved: state.challengesObserved,
+                    downloadReauthAlreadyProbed: true
                 )
             }
             try? await Task.sleep(nanoseconds: 1_500_000_000)

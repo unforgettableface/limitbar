@@ -239,6 +239,41 @@ public enum ProviderCapabilityRegistry {
                 signedOutAny: ["sign in to github", "device activation", "two-factor authentication"]
             )
         ),
+        ProviderCapability(
+            id: "google.takeout",
+            displayName: "Google Takeout",
+            allowedOrigins: [
+                "https://takeout.google.com",
+                "https://accounts.google.com",
+                "https://myaccount.google.com",
+                "https://g.co",
+            ],
+            preferredMechanism: .webSurface(loginURL: "https://takeout.google.com/settings/takeout/downloads"),
+            otpSenderDomains: ["google.com", "accounts.google.com"],
+            otpBrandKeywords: ["google"],
+            readbackSpec: .surfaceMarkers(
+                authenticatedAny: [
+                    "manage exports",
+                    "your exports",
+                    "export summary",
+                    "downloadable zips",
+                    "download part 1 of",
+                    "available until",
+                ],
+                signedOutAny: [
+                    "verify it's you",
+                    "verify it’s you",
+                    "to continue, first verify",
+                    "choose an account",
+                    "enter your password",
+                    "2-step verification",
+                    "choose how you want to sign in",
+                    "account recovery",
+                    "sign in",
+                ]
+            ),
+            preferSystemBrowserAutofill: true
+        ),
     ]
 
     public static func resolve(destination: String, appBundleID: String? = nil) -> ProviderCapability {
@@ -262,9 +297,17 @@ public enum ProviderCapabilityRegistry {
         if let byID = builtIn.first(where: { $0.id == lower }) {
             return byID
         }
-        if !normalizedOrigin.isEmpty,
-           let byOrigin = builtIn.first(where: { !$0.id.hasPrefix("roomies.") && $0.isOriginAllowed(normalizedOrigin) }) {
-            return byOrigin
+        if !normalizedOrigin.isEmpty {
+            // Prefer exact primary-origin match before secondary allowed origins (e.g. accounts.google.com).
+            if let byPrimary = builtIn.first(where: {
+                !$0.id.hasPrefix("roomies.")
+                    && ($0.allowedOrigins.first.map(ProviderCapability.normalizeOrigin) == normalizedOrigin)
+            }) {
+                return byPrimary
+            }
+            if let byOrigin = builtIn.first(where: { !$0.id.hasPrefix("roomies.") && $0.isOriginAllowed(normalizedOrigin) }) {
+                return byOrigin
+            }
         }
 
         // Generic challenge-driven fallback for valid HTTPS (or explicit local HTTP) origins only.
