@@ -213,7 +213,7 @@ final class ModelIntelligenceUITests: XCTestCase {
         XCTAssertTrue(zoom.label.contains("X 1.6× · Y 1.6×"))
         let beforeYPan = try XCTUnwrap(axis.value as? String)
         zoom.tap()
-        app.buttons["Pan Y up"].tap()
+        app.buttons["Pan Y down"].tap()
         let afterYPan = try XCTUnwrap(axis.value as? String)
         XCTAssertNotEqual(beforeYPan, afterYPan)
         XCTAssertEqual(beforeYPan.components(separatedBy: ", Y ").first, afterYPan.components(separatedBy: ", Y ").first)
@@ -241,6 +241,16 @@ final class ModelIntelligenceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["chart-selection-m2"].exists)
         XCTAssertTrue(app.buttons["chart-point-details"].exists)
         saveShot(app, "after-frontier-point")
+
+        plot.pinch(withScale: 1.7, velocity: 1)
+        XCTAssertTrue(zoom.waitForExistence(timeout: 5))
+        XCTAssertTrue(reset.isEnabled)
+        reset.tap()
+        XCTAssertFalse(zoom.exists)
+
+        app.buttons["chart-mode-benchmarkBars"].tap()
+        XCTAssertTrue(app.staticTexts["Benchmark score"].waitForExistence(timeout: 5))
+        saveShot(app, "after-benchmark-bars")
         app.terminate()
     }
 
