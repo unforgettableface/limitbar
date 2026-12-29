@@ -626,6 +626,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
     public var hiddenBenchmarks: Set<String> = []
     public var defaultSortMetricID: String = IntelligenceMetric.intelligence.rawValue
     public var defaultChartMode: ModelChartMode = .valueFrontier
+    public var chartViewports: [String: ChartViewport] = [:]
     public var defaultScope: ModelWorkspaceScope = .overview
     public var workloads: [RepresentativeWorkload] = RepresentativeWorkload.defaults
     public var selectedWorkloadID: UUID? = RepresentativeWorkload.defaults.first?.id
@@ -641,7 +642,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case roster, savedRosters, watchlist, comparisons, councilLinks
         case baselineModelID, favorites, accessOverrides, prioritizedBenchmarks, hiddenBenchmarks
-        case defaultSortMetricID, defaultChartMode, defaultScope
+        case defaultSortMetricID, defaultChartMode, defaultScope, chartViewports
         case workloads, selectedWorkloadID, providerLinks, acknowledgedDigestIDs, councilEndpointURL
         case rosterInitializedFromProviders, disabledReasoningTiers, rememberedProviderModels
     }
@@ -661,6 +662,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         hiddenBenchmarks = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenBenchmarks) ?? []
         defaultSortMetricID = try c.decodeIfPresent(String.self, forKey: .defaultSortMetricID) ?? IntelligenceMetric.intelligence.rawValue
         defaultChartMode = try c.decodeIfPresent(ModelChartMode.self, forKey: .defaultChartMode) ?? .valueFrontier
+        chartViewports = (try? c.decode([String: ChartViewport].self, forKey: .chartViewports)) ?? [:]
         defaultScope = try c.decodeIfPresent(ModelWorkspaceScope.self, forKey: .defaultScope) ?? .overview
         let rawWorkloads = try c.decodeIfPresent([RepresentativeWorkload].self, forKey: .workloads)
         workloads = (rawWorkloads?.isEmpty == false) ? rawWorkloads! : RepresentativeWorkload.defaults

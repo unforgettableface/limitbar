@@ -954,6 +954,7 @@ struct DuoBookModelsRightLeaf: View {
                         primaryBenchmark: primaryQuality,
                         prioritizedBenchmarks: prioritized,
                         mode: $chartMode,
+                        viewports: $modelStore.preferences.chartViewports,
                         selectedModelID: $selectedModelID,
                         onInspect: { selectedModelID = $0.id }
                     )
