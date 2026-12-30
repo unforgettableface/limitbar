@@ -81,7 +81,9 @@ public struct BankedReset: Identifiable, Codable, Equatable, Sendable {
     /// "41 h" under three days, else "5 d 3 h"; nil once expired.
     public func countdown(at now: Date) -> String? {
         let left = expiryBoundary.timeIntervalSince(now)
-        guard left > 0 else { return nil }
+        guard left.isFinite, left > 0 else { return nil }
+        let maxDays = 365_000
+        if left >= Double(maxDays) * 86_400.0 { return "\(maxDays)+ d" }
         let hours = Int(left / 3600)
         if hours < 72 { return hours == 0 ? "\(max(1, Int(left / 60))) min" : "\(hours) h" }
         return "\(hours / 24) d \(hours % 24) h"

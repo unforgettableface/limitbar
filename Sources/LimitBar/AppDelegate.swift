@@ -9,11 +9,13 @@ import SwiftUI
 struct PanelHostBudgetLayoutKey: Equatable {
     var showsCardOnLimits: Bool
     var showsMCPRowOnLimits: Bool
+    var showsGatewayRowOnLimits: Bool
 
     init(page: PanelState.Page, panelHostBudget: Bool, hostBudget: HostBudgetSnapshot?) {
         let visible = (page == .limits) && panelHostBudget && (hostBudget != nil)
         self.showsCardOnLimits = visible
         self.showsMCPRowOnLimits = visible && (hostBudget?.mcpHeadlineLabel != nil)
+        self.showsGatewayRowOnLimits = visible && (hostBudget?.gatewayHeadlineLabel != nil)
     }
 }
 
@@ -118,7 +120,9 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         store.$accountSnapshots.combineLatest(store.$accounts).receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.resizePanel()
+                if self.ui.page != .usage {
+                    self.resizePanel()
+                }
                 MacResetReminders.shared.sync(resets: self.store.bankedResets)
             }
         }.store(in: &subs)
@@ -129,7 +133,10 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
             }
         }.store(in: &subs)
         store.$polling.receive(on: RunLoop.main).sink { [weak self] _ in
-            DispatchQueue.main.async { self?.resizePanel() }
+            DispatchQueue.main.async {
+                guard let self, self.ui.page != .usage else { return }
+                self.resizePanel()
+            }
         }.store(in: &subs)
         // Resize after SwiftUI receives a change to readings, account selection, visibility, or the shared sort.
         store.objectWillChange.merge(with: ui.$sort.dropFirst().map { _ in () })
@@ -289,6 +296,48 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
     }
 
     static func panelLayoutTriggers(ui: PanelState, store: Store, usage: UsageStore) -> AnyPublisher<Void, Never> {
+        let hostBudgetStructure = Publishers.CombineLatest3(ui.$page, store.$panelHostBudget, store.$hostBudget)
+            .map { page, enabled, budget in
+                PanelHostBudgetLayoutKey(page: page, panelHostBudget: enabled, hostBudget: budget)
+            }
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher()
+
+        let usageCore = Publishers.CombineLatest4(ui.$page, ui.$range, usage.$summary, usage.$reading)
+        let storeCore = Publishers.CombineLatest(store.$accounts, store.$accountSnapshots)
+        let usageStructure = Publishers.CombineLatest(usageCore, storeCore)
+            .map { usageTuple, storeTuple in
+                let (page, range, summary, reading) = usageTuple
+                let (accounts, accountSnapshots) = storeTuple
+                return PanelUsageLayoutKey(
+                    page: page,
+                    range: range,
+                    summary: summary,
+                    reading: reading,
+                    accounts: accounts,
+                    accountSnapshots: accountSnapshots
+                )
+            }
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher()
+
+        return Publishers.MergeMany(
+            ui.$page.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            usageStructure,
+            ui.$addingReset.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            store.$manualResets.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            ui.middleHeightDidChange.map { _ in () }.eraseToAnyPublisher(),
+            hostBudgetStructure
+        )
+        .eraseToAnyPublisher()
+    }
+
+    /// Pre-hardening unfiltered trigger stream preserved purely for repeatable baseline-vs-candidate `fittingSize` benchmarks.
+    static func baselineUnfilteredPanelLayoutTriggers(ui: PanelState, store: Store, usage: UsageStore) -> AnyPublisher<Void, Never> {
         let hostBudgetStructure = Publishers.CombineLatest3(ui.$page, store.$panelHostBudget, store.$hostBudget)
             .map { page, enabled, budget in
                 PanelHostBudgetLayoutKey(page: page, panelHostBudget: enabled, hostBudget: budget)

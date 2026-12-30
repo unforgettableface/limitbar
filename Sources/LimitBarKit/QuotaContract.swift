@@ -12,6 +12,9 @@ public enum QuotaContract {
     public static let version = 1
     /// CloudKit records hold at most 1 MB; a normal envelope is a few KB.
     public static let maxPayloadBytes = 256 * 1024
+    /// 4-digit UTC ISO-8601 timestamp bounds (`0001-01-01T00:00:00Z` ..< `10000-01-01T00:00:00Z` under Foundation ICU).
+    public static let minEpochSeconds: TimeInterval = -62_135_769_600
+    public static let maxEpochSecondsExclusive: TimeInterval = 253_402_300_800
 }
 
 // MARK: - Open string enums (unknown values decode instead of failing)
@@ -120,7 +123,18 @@ public struct QuotaWindow: Codable, Hashable, Sendable, Identifiable {
         resetIsDateOnly = try c.decodeIfPresent(Bool.self, forKey: .resetIsDateOnly) ?? false
     }
 
-    public var remainingPercent: Double? { usedPercent.map { max(0, 100 - $0) } }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        try c.encode(shortLabel, forKey: .shortLabel)
+        try c.encode(period, forKey: .period)
+        try c.encodeIfPresent(usedPercent.flatMap(QuotaWindow.validPercent), forKey: .usedPercent)
+        try c.encodeIfPresent(resetsAt, forKey: .resetsAt)
+        try c.encode(resetIsDateOnly, forKey: .resetIsDateOnly)
+    }
+
+    public var remainingPercent: Double? { usedPercent.flatMap(QuotaWindow.validPercent).map { max(0, 100 - $0) } }
 
     /// The reset has happened since the reading: the old % is obsolete (not 0 %).
     public func resetPassed(at now: Date) -> Bool {
@@ -131,7 +145,10 @@ public struct QuotaWindow: Codable, Hashable, Sendable, Identifiable {
     /// The moment the reset counts as over: a date-only reset lasts through its day.
     public var effectiveReset: Date? { resetIsDateOnly ? resetsAt?.addingTimeInterval(86_400) : resetsAt }
 
-    public static func validPercent(_ v: Double) -> Double? { v.isFinite && v >= 0 && v <= 100 ? v : nil }
+    public static func validPercent(_ v: Double) -> Double? {
+        guard v.isFinite, v >= 0, v <= 100 else { return nil }
+        return v == 0 ? 0.0 : v
+    }
 
     /// "5-hour" → "5-hour", "Weekly credits" → "weekly-credits".
     public static func slug(_ s: String) -> String {
@@ -160,6 +177,23 @@ public struct QuotaBalance: Codable, Hashable, Sendable {
     public init(label: String, value: String, usedPercent: Double? = nil, footnote: String? = nil) {
         self.label = label; self.value = value; self.usedPercent = usedPercent.flatMap(QuotaWindow.validPercent)
         self.footnote = footnote
+    }
+
+    enum CodingKeys: String, CodingKey { case label, value, usedPercent, footnote }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        label = try c.decode(String.self, forKey: .label)
+        value = try c.decode(String.self, forKey: .value)
+        usedPercent = try c.decodeIfPresent(Double.self, forKey: .usedPercent).flatMap(QuotaWindow.validPercent)
+        footnote = try c.decodeIfPresent(String.self, forKey: .footnote)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(label, forKey: .label)
+        try c.encode(value, forKey: .value)
+        try c.encodeIfPresent(usedPercent.flatMap(QuotaWindow.validPercent), forKey: .usedPercent)
+        try c.encodeIfPresent(footnote, forKey: .footnote)
     }
 }
 

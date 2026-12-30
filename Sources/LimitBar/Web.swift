@@ -16,7 +16,9 @@ import WebKit
 // MARK: - Settings (non-secret, UserDefaults)
 
 enum ProviderSettings {
-    private static let d = UserDefaults.standard
+    /// Hermetic test override; `nil` in production so all settings read/write `UserDefaults.standard`.
+    static var testDefaultsOverride: UserDefaults?
+    private static var d: UserDefaults { testDefaultsOverride ?? .standard }
 
     private static func key(_ v: Vendor, _ setting: String, _ account: ProviderAccountID?) -> String {
         "provider.\(v.account(account).storageKey).\(setting)"
