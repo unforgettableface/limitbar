@@ -2,7 +2,39 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 29, 2026 — Reconciled V33 candidate + Mac menu bar queue sort)
+## State (December 30, 2026 — Reconciled Porter Takeout + Roomies V33 + PR #7/#8/#9)
+
+- **Branch & version:** `agy/porter-roomies-v33-reconciled-20261229` reconciles tested Porter Google Takeout commit `23f5e7a` (`origin/agy/porter-google-takeout-20261228`) with Roomies V33 lineage `ce78c95` (`origin/agy/roomies-v33-menu-queue-20261229`, containing `test/roomies-V33` `ef2f76b`, PR #7 `3c96932`, and Mac menu-bar `ProviderQueue` sort `873d2206`), PR #8 `8645d8a` (stat-gated `LimitBarSync`, scoped QoS, WebKit teardown, `build-app.sh` scratch fallback, precompiled OTP regexes in `scripts/porter-messages-helper.py`), and PR #9 `9391304` (serialized `WebFetcher` `WKWebView` queue adapted to multi-account `ProviderAccountID`, DOM unload on teardown, `/api/organizations` Duet discovery), retaining 100% of existing account, quota, chart, and picker/menu-queue behavior.
+- **Porter additions in this reconciled commit:**
+  - **Google Takeout & Redaction (`23f5e7a`):** `google.takeout` multi-origin capability, primary-origin authentication guard, signed cloud URL & auth query parameter (`Signature`, `GoogleAccessId`, `X-Goog-*`, `rapt`, `rart`, `TL`, `dsh`, `token`, `sig`, `auth`) and grouped 10-digit `g.co/sc` security-code redaction, non-blocking async stdio `porter mcp`, `CuaAccessibilityAdapter` session rotation, Account Recovery refusal, and non-biometric macOS `AuthenticationServices` Passkey `Continue` sheet vs `CoreAuthUI`/Touch ID boundary.
+  - **Scoped Resume Receipts:** `PorterEngine.verifyResume` now returns `receiptID` and persists a redacted `0600` `PorterReceipt` for authorized checks (linking `source_receipt_id` and preserving non-sensitive readiness metadata for `.surfaceMarkers`), wrong-caller/destination/expired refusals, and cancelled sessions (`session_cancelled`), never writing raw `prt_res_` tokens to disk.
+- **Verification passed:**
+  - Full SwiftPM (`swift test`): **175/175 passed**, 0 failures (`PorterKitTests` **32/32** across 10 suites including `GoogleTakeoutAndRedactionTests`, `LimitBarKitTests` **131/131** + `PorterRouteTests` **1/1**, `LimitBarCollectorTests` `ProviderQueueTests` **4/4** + `AccountSessionTests` **3/3**, `LimitBarCloudTests` **4/4**).
+  - `scripts/porter-messages-helper.py` compiled and passed OTP regex smoke checks.
+  - Release `porter` and Release `LimitBar.app` (`1.1.0`, strict ad-hoc signature verified); all 5 Mac shell suites (`states.sh`, `web.sh`, `companion.sh`, `sandbox.sh`, `usage.sh`) passed against the Release app bundle.
+  - Multiplatform `LimitBarCompanion` iOS Simulator (`arm64`) **BUILD SUCCEEDED**.
+  - Strict leakcheck across `origin/main..HEAD` + working tree clean (**0 hits**).
+- **Host / release boundaries preserved:**
+  - Single-owner broker update refreshes `~/.local/bin/porter` + `~/Library/Application Support/Porter/porter-messages-helper.py` + `local.porter.broker` with external rollback backups & live rollback proof; running Roomies V33 Mac apps (`/Applications/LimitBar.app`, team-signed `/Applications/LimitBar Sync.app`) left uninterrupted.
+  - Ring prepared session (`prt_ses_2650e0ffe486423a.json`), Dec 27 Takeout archive (already verified on private Seagate, not re-downloaded), Archive Warehouse, and Council CP5 left untouched.
+
+## Decisions
+
+- An original login keeps its existing keys and WebKit UUID. Every added web login gets its own persistent store. CLI providers stay bound to their existing profile until the underlying adapter supports explicit profiles.
+- Pool membership must be declared with a common opaque UUID (with deterministic `ProviderBillingPool.xaiUnifiedPoolID` when live telemetry proves `grok` and `grokbot` share unified xAI billing). A shared pool gets one presentation entry while its logins, health, and alert preferences retain their own identity. The existing Claude Duet promotional-credit behavior stays with the original Claude account.
+- Companion-to-Mac provider enable/disable/reconnect commands travel through a dedicated private CloudKit zone (`LimitBarCommands`) reusing the already-deployed `QuotaEnvelope` recordType (`origin = "command"`) so Production CloudKit works with zero schema deployment and carries no credentials or tokens.
+- Per-window countdowns and refill notifications reuse the single `RoomTracking` / `ActivityKit` engine; passed resets clear percentages to `nil` (never `0%`), date-only resets never show fake exact countdowns, and refill alerts pause on stale data or quiet hours.
+- The original Porter reconnect URL still refers to the original slot. Native account reauthentication takes an explicit account ID.
+- `WebFetcher` serializes hidden `WKWebView` usage fetches one at a time keyed by `ProviderAccountID` (never vendor-only), and cancels both queued and active requests cleanly per account slot.
+- `porter_verify_resume` always writes a redacted `0600` receipt linked to `source_receipt_id` and fails closed on cancelled sessions (`session_cancelled`), never exposing raw `prt_res_` tokens on disk.
+
+## Next
+
+1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
+2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
+3. Optional: update `/Applications/LimitBar.app` with the PR #8/#9 `WebFetcher` serialization build during the next Roomies Mac app window (running V33 `ce78c95` app remains untouched by this broker-only install).
+
+## Previous V33 candidate state (December 29, 2026 — Reconciled V33 candidate + Mac menu bar queue sort)
 
 - **Branch & version:** `agy/roomies-v33-menu-queue-20261229` built cleanly on top of V33 `ef2f76b` (`test/roomies-V33`, which reconciled `origin/main` `351494f`, AGY `ea863c8`, and Codex PR #7 `3c96932`) and now reconciles prior Mac menu-bar queue sorting commit `873d2206` into the multi-account architecture. Companion & Watch & Sync remain **V33 (33)** (no unnecessary iPhone reinstalls); Mac menu bar app remains `1.1.0` (app icon unchanged).
 - **Reconciled Mac menu bar queue sort (`873d2206` → multi-account `ProviderQueue`):**
@@ -37,21 +69,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - **Genuine Grok / Grok Bot live quota readback:** Local `grok 2.0.25` auth expired (`grok login` required) and isolated Roomies `Grok Bot` WebKit store has never been signed in (sign in via Mac **Providers → Grok Bot → Sign in…** or tap **Enable** on iPhone **Providers** to open it on Mac). Once signed in, verify live percentage + reset timestamp + shared xAI pool deduplication.
   - **Apple Watch live on-wrist sync:** Embedded `LimitBarWatch.app` (`33`) is signed and provisioned for the paired Watch inside the installed primary phone build; wake/sync the paired Watch to confirm on-wrist installation and live quota/expiry sync.
   - **Tablet install:** Paired tablet was locked (`RemotePairingError 1016`); unlock when convenient to install V33.
-  - **Branch promotion:** Reconciled V33 + Mac menu-bar queue sort candidate is pushed to `agy/roomies-v33-menu-queue-20261229` (on top of `ef2f76b` / `test/roomies-V33`; not yet merged to `main` pending owner sign-in/on-wrist check).
-
-## Decisions
-
-- An original login keeps its existing keys and WebKit UUID. Every added web login gets its own persistent store. CLI providers stay bound to their existing profile until the underlying adapter supports explicit profiles.
-- Pool membership must be declared with a common opaque UUID (with deterministic `ProviderBillingPool.xaiUnifiedPoolID` when live telemetry proves `grok` and `grokbot` share unified xAI billing). A shared pool gets one presentation entry while its logins, health, and alert preferences retain their own identity. The existing Claude Duet promotional-credit behavior stays with the original Claude account.
-- Companion-to-Mac provider enable/disable/reconnect commands travel through a dedicated private CloudKit zone (`LimitBarCommands`) reusing the already-deployed `QuotaEnvelope` recordType (`origin = "command"`) so Production CloudKit works with zero schema deployment and carries no credentials or tokens.
-- Per-window countdowns and refill notifications reuse the single `RoomTracking` / `ActivityKit` engine; passed resets clear percentages to `nil` (never `0%`), date-only resets never show fake exact countdowns, and refill alerts pause on stale data or quiet hours.
-- The original Porter reconnect URL still refers to the original slot. Native account reauthentication takes an explicit account ID.
-
-## Next
-
-1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
-2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
-3. Promote `agy/roomies-grok-watch-refill-20261229` (`test/roomies-V33`) to `main` once the owner-only live checks look good.
+  - **Branch promotion:** Reconciled V33 + Mac menu-bar queue sort candidate was pushed to `agy/roomies-v33-menu-queue-20261229` (on top of `ef2f76b` / `test/roomies-V33`) and is now included in the reconciled `agy/porter-roomies-v33-reconciled-20261229` lineage above.
 
 ## Porter V1 state (December 28, 2026)
 

@@ -197,4 +197,80 @@ struct GoogleTakeoutAndRedactionTests {
         #expect(coreAuthDecision.challengeKind == .passkeyUserPresence)
         #expect(coreAuthDecision.refusalReason == .passkeyRequiresHuman)
     }
+
+    @Test("Scoped resume verification persists redacted 0600 receipts and honors cancellation")
+    func scopedResumeVerificationPersistsRedactedReceiptsAndHonorsCancellation() async throws {
+        let dir = makeTempPorterDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = PorterVault(baseDirectory: dir, keychain: InMemoryKeychainStore())
+        let salt = await vault.salt
+        let broker = OTPBroker(salt: salt)
+        let engine = PorterEngine(vault: vault, otpBroker: broker)
+
+        let sessionID = "prt_ses_takeout_resume_test"
+        let sourceReceiptID = "prt_rcpt_takeout_src_test"
+        let destination = "https://takeout.google.com"
+        let now = Date()
+        let sourceReceipt = PorterReceipt(
+            receiptID: sourceReceiptID,
+            sessionID: sessionID,
+            callerAgent: "pigeon",
+            appBundleID: "com.google.Chrome",
+            destination: destination,
+            intent: .authenticate,
+            grantClassification: .routineVerification,
+            challengesObserved: [.existingSession],
+            status: .authenticated,
+            readback: ReadbackProof(
+                verified: true,
+                surface: "browser_native_readback",
+                statusSummary: "Takeout ready",
+                measuredAt: PorterDateFormat.iso8601(now),
+                metadata: ["archive_id": "04c5b246-9a29-4092-9a46-da0680a3cd69", "parts_ready": "5"]
+            ),
+            startedAt: PorterDateFormat.iso8601(now),
+            finishedAt: PorterDateFormat.iso8601(now)
+        )
+        try await vault.saveReceipt(sourceReceipt)
+        let minted = try await vault.mintResumeToken(
+            sessionID: sessionID,
+            callerAgent: "pigeon",
+            destination: destination,
+            appBundleID: "com.google.Chrome",
+            now: now
+        )
+
+        // 1. Authorized caller & destination succeeds with linked 0600 redacted receipt.
+        let okRes = await engine.verifyResume(token: minted.token, callerAgent: "pigeon", destination: destination)
+        #expect(okRes.valid == true)
+        let okReceiptID = try #require(okRes.receiptID)
+        #expect(okRes.readback?.metadata["source_receipt_id"] == sourceReceiptID)
+        #expect(okRes.readback?.metadata["parts_ready"] == "5")
+        let okPath = dir.appendingPathComponent("receipts/\(okReceiptID).json")
+        let okData = try Data(contentsOf: okPath)
+        try PorterRedactor.assertRedacted(okData, knownSecrets: [minted.token])
+        let okAttrs = try FileManager.default.attributesOfItem(atPath: okPath.path)
+        #expect((okAttrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+        // 2. Wrong caller fails closed and writes a redacted failed receipt.
+        let wrongRes = await engine.verifyResume(token: minted.token, callerAgent: "other-agent", destination: destination)
+        #expect(wrongRes.valid == false)
+        #expect(wrongRes.reason == "invalid_expired_or_wrong_scope")
+        let wrongReceiptID = try #require(wrongRes.receiptID)
+        let wrongPath = dir.appendingPathComponent("receipts/\(wrongReceiptID).json")
+        let wrongData = try Data(contentsOf: wrongPath)
+        try PorterRedactor.assertRedacted(wrongData, knownSecrets: [minted.token])
+        let wrongLoaded = try #require(await vault.loadReceipt(id: wrongReceiptID))
+        #expect(wrongLoaded.status == .failed)
+
+        // 3. Cancellation invalidates subsequent verifyResume calls.
+        _ = await engine.cancel(sessionID: sessionID)
+        let cancelledRes = await engine.verifyResume(token: minted.token, callerAgent: "pigeon", destination: destination)
+        #expect(cancelledRes.valid == false)
+        #expect(cancelledRes.reason == "session_cancelled")
+        let cancelReceiptID = try #require(cancelledRes.receiptID)
+        let cancelLoaded = try #require(await vault.loadReceipt(id: cancelReceiptID))
+        #expect(cancelLoaded.status == .cancelled)
+        #expect(cancelLoaded.refusalReason == .cancelled)
+    }
 }

@@ -53,6 +53,14 @@ final class AccountSessionTests: XCTestCase {
         XCTAssertEqual(remaining?.map(\.value), ["second"])
     }
 
+    @MainActor
+    func testWebFetcherCancelHandlesIdleMultiAccountSlotsSafely() {
+        let primary = Vendor.cursor.legacyAccount
+        let extra = ProviderAccountID(provider: ProviderID(Vendor.cursor.rawValue), slot: UUID())
+        WebFetcher.cancel(primary)
+        WebFetcher.cancel(extra)
+    }
+
     private func cookie(_ value: String) throws -> HTTPCookie {
         try XCTUnwrap(HTTPCookie(properties: [
             .name: "roomies_fixture", .value: value, .domain: "roomies.example.com", .path: "/",

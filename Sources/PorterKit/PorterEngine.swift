@@ -73,7 +73,26 @@ public struct ResumeVerificationResult: Codable, Sendable, Equatable {
     public var destination: String?
     public var callerAgent: String?
     public var readback: ReadbackProof?
+    public var receiptID: String?
     public var reason: String?
+
+    public init(
+        valid: Bool,
+        sessionID: String? = nil,
+        destination: String? = nil,
+        callerAgent: String? = nil,
+        readback: ReadbackProof? = nil,
+        receiptID: String? = nil,
+        reason: String? = nil
+    ) {
+        self.valid = valid
+        self.sessionID = sessionID
+        self.destination = destination
+        self.callerAgent = callerAgent
+        self.readback = readback
+        self.receiptID = receiptID
+        self.reason = reason
+    }
 }
 
 /// Unified challenge-driven authentication broker engine.
@@ -2249,9 +2268,71 @@ public actor PorterEngine {
     }
 
     public func verifyResume(token: String, callerAgent: String, destination: String?) async -> ResumeVerificationResult {
+        let receiptID = "prt_rcpt_\(PorterVault.randomHex(bytes: 8))"
+        let started = Date()
         guard let payload = await vault.validateResumeToken(token, callerAgent: callerAgent, destination: destination) else {
-            return ResumeVerificationResult(valid: false, reason: "invalid_expired_or_wrong_scope")
+            let redactedCaller = PorterRedactor.redact(callerAgent)
+            let redactedDest = PorterRedactor.redact(destination ?? "unspecified")
+            let failureProof = ReadbackProof(
+                verified: false,
+                surface: "scoped_resume_verification",
+                statusSummary: "invalid_expired_or_wrong_scope",
+                measuredAt: PorterDateFormat.iso8601(started)
+            )
+            let receipt = PorterReceipt(
+                receiptID: receiptID,
+                sessionID: "prt_ses_unverified",
+                callerAgent: redactedCaller,
+                destination: redactedDest,
+                intent: .recoverSession,
+                grantClassification: .existingSessionRecovery,
+                challengesObserved: [.existingSession],
+                status: .failed,
+                refusalReason: .readbackFailed,
+                readback: failureProof,
+                startedAt: PorterDateFormat.iso8601(started),
+                finishedAt: PorterDateFormat.iso8601(Date())
+            )
+            try? await vault.saveReceipt(receipt, knownSecrets: [token])
+            return ResumeVerificationResult(
+                valid: false,
+                receiptID: receiptID,
+                reason: "invalid_expired_or_wrong_scope"
+            )
         }
+        if isSessionCancelled(payload.sessionID) {
+            let cancelledProof = ReadbackProof(
+                verified: false,
+                surface: "scoped_resume_verification",
+                statusSummary: "session_cancelled",
+                measuredAt: PorterDateFormat.iso8601(started)
+            )
+            let receipt = PorterReceipt(
+                receiptID: receiptID,
+                sessionID: payload.sessionID,
+                callerAgent: payload.callerAgent,
+                appBundleID: payload.appBundleID,
+                destination: payload.destination,
+                intent: .recoverSession,
+                grantClassification: .existingSessionRecovery,
+                challengesObserved: [.existingSession],
+                status: .cancelled,
+                refusalReason: .cancelled,
+                readback: cancelledProof,
+                startedAt: PorterDateFormat.iso8601(started),
+                finishedAt: PorterDateFormat.iso8601(Date())
+            )
+            try? await vault.saveReceipt(receipt, knownSecrets: [token])
+            return ResumeVerificationResult(
+                valid: false,
+                sessionID: payload.sessionID,
+                destination: payload.destination,
+                callerAgent: payload.callerAgent,
+                receiptID: receiptID,
+                reason: "session_cancelled"
+            )
+        }
+        let sourceReceipt = await vault.listReceipts().first(where: { $0.sessionID == payload.sessionID && $0.status == .authenticated })
         let capability = ProviderCapabilityRegistry.resolve(destination: payload.destination, appBundleID: payload.appBundleID)
         var readback: ReadbackProof?
         switch capability.readbackSpec {
@@ -2271,20 +2352,54 @@ public actor PorterEngine {
                 readback = await client.verifyAuthenticatedReadback(url: url, bearerToken: secret, expectedField: expectedField)
             }
         case .surfaceMarkers:
+            var meta: [String: String] = [:]
+            if let sourceMeta = sourceReceipt?.readback?.metadata {
+                for key in ["parts_ready", "archive_id", "total_size"] {
+                    if let val = sourceMeta[key] { meta[key] = val }
+                }
+            }
             readback = ReadbackProof(
                 verified: true,
                 surface: "resume_token_verified",
                 statusSummary: "Scoped resume token active and signature verified",
-                measuredAt: PorterDateFormat.iso8601(Date())
+                measuredAt: PorterDateFormat.iso8601(Date()),
+                metadata: meta
             )
         }
+        if let sourceReceiptID = sourceReceipt?.receiptID {
+            var enriched = readback ?? ReadbackProof(
+                verified: false,
+                surface: "scoped_resume_verification",
+                statusSummary: "readback_not_authenticated",
+                measuredAt: PorterDateFormat.iso8601(Date())
+            )
+            enriched.metadata["source_receipt_id"] = sourceReceiptID
+            readback = enriched
+        }
         let isVerified = readback?.verified ?? false
+        let receipt = PorterReceipt(
+            receiptID: receiptID,
+            sessionID: payload.sessionID,
+            callerAgent: payload.callerAgent,
+            appBundleID: payload.appBundleID,
+            destination: payload.destination,
+            intent: .recoverSession,
+            grantClassification: .existingSessionRecovery,
+            challengesObserved: [.existingSession],
+            status: isVerified ? .authenticated : .failed,
+            refusalReason: isVerified ? nil : .readbackFailed,
+            readback: readback,
+            startedAt: PorterDateFormat.iso8601(started),
+            finishedAt: PorterDateFormat.iso8601(Date())
+        )
+        try? await vault.saveReceipt(receipt, knownSecrets: [token])
         return ResumeVerificationResult(
             valid: isVerified,
             sessionID: payload.sessionID,
             destination: payload.destination,
             callerAgent: payload.callerAgent,
             readback: readback,
+            receiptID: receiptID,
             reason: isVerified ? nil : "readback_not_authenticated"
         )
     }
