@@ -31,16 +31,18 @@ struct PorterCLIMain {
                 }
             }
             var inFlight: [Task<Void, Never>] = []
-            while let line = readLine(strippingNewline: true) {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty { continue }
-                let task = Task {
-                    if let resp = await server.handleLine(trimmed) {
-                        emitLine(resp)
+            do {
+                for try await line in FileHandle.standardInput.bytes.lines {
+                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty { continue }
+                    let task = Task.detached {
+                        if let resp = await server.handleLine(trimmed) {
+                            emitLine(resp)
+                        }
                     }
+                    inFlight.append(task)
                 }
-                inFlight.append(task)
-            }
+            } catch {}
             for task in inFlight {
                 await task.value
             }

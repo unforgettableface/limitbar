@@ -40,6 +40,9 @@ public enum PorterRedactor {
             // Bearer / Authorization / Cookie headers
             (#"(?i)(authorization\s*[:=]\s*bearer\s+)[A-Za-z0-9._\-]+"#, "$1<redacted-token>"),
             (#"(?i)(cookie\s*[:=]\s*)[^\r\n;\"']+"#, "$1<redacted-cookie>"),
+            // Signed download / cloud storage URLs and sensitive query parameters
+            (#"https://(?:storage\.googleapis\.com|takeout-download\.usercontent\.google\.com|[A-Za-z0-9.-]*googleusercontent\.com)/[^\s\"'<>]+"#, "<redacted-signed-url>"),
+            (#"(?i)([?&](?:Signature|GoogleAccessId|X-Goog-[A-Za-z0-9-]+|rapt|rart|TL|dsh|token|sig|auth)=)[^&\s\"'<>]+"#, "$1<redacted-param>"),
             // Signed resume tokens (never emit in logs/receipts)
             (#"\bprt_res_[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b"#, "<redacted-resume-token>"),
             // Provider / API / JWT token shapes
@@ -53,6 +56,8 @@ public enum PorterRedactor {
             (#"(?i)(\"(?:device_code|user_code)\"\s*:\s*\")[^\"]{4,}(\")"#, "$1<redacted-device-secret>$2"),
             // Device user codes (XXXX-XXXX)
             (#"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b"#, "<redacted-device-code>"),
+            // Grouped 10-digit security codes (e.g. g.co/sc "12345 67890")
+            (#"(?<!\d)\d{5}\s+\d{5}(?!\d)"#, "<redacted-security-code>"),
             // Email addresses (exempt ONLY exact maskAccount shape `[A-Za-z0-9]***@`)
             (#"(?<![A-Za-z0-9._%+-])(?![A-Za-z0-9]\*\*\*@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#, "<redacted-email>"),
             // Phone numbers (formatted or E.164 with leading +, never matching decimal Unix timestamps)
@@ -60,8 +65,8 @@ public enum PorterRedactor {
             // Personal macOS / Linux home paths
             (#"/Users/(?!(?:runner|you|USER|example|Shared)\b)[A-Za-z0-9._-]+"#, "/Users/<you>"),
             (#"/home/(?!(?:runner|user)\b)[a-z][a-z0-9._-]+"#, "/home/user"),
-            // OTP codes in JSON or labeled contexts
-            (#"(?i)(\"?(?:code|otp|passcode|pin|verification)\"?\s*(?:[:=#]|\s)\s*\"?)\d{4,8}(\"?)\b"#, "$1<redacted-otp>$2"),
+            // OTP / security codes in JSON or labeled contexts (4-10 digits)
+            (#"(?i)(\"?(?:code|otp|passcode|pin|verification|security[_ ]?code)\"?\s*(?:[:=#]|\s)\s*\"?)(?:\d{4,10}|\d{4,5}\s+\d{4,5})(\"?)\b"#, "$1<redacted-otp>$2"),
         ]
         for (pattern, replacement) in rules {
             if let regex = try? NSRegularExpression(pattern: pattern) {
@@ -88,17 +93,20 @@ public enum PorterRedactor {
         var checks: [(String, String)] = [
             ("authorization_bearer", #"(?i)authorization\s*[:=]\s*bearer\s+(?!\s*<redacted)[A-Za-z0-9._\-]+"#),
             ("cookie_header", #"(?i)cookie\s*[:=](?!\s*<redacted)\s*[^\r\n;\"']+"#),
+            ("signed_storage_url", #"https://(?:storage\.googleapis\.com|takeout-download\.usercontent\.google\.com|[A-Za-z0-9.-]*googleusercontent\.com)/[^\s\"'<>]+"#),
+            ("sensitive_url_param", #"(?i)[?&](?:Signature|GoogleAccessId|X-Goog-[A-Za-z0-9-]+|rapt|rart|TL|dsh|token|sig|auth)=(?!<redacted)[^&\s\"'<>]+"#),
             ("publicpaper_token", #"\bpp_[A-Za-z0-9_\-]{8,}\b"#),
             ("github_token", #"\bgh[pousr]_[A-Za-z0-9]{20,}\b"#),
             ("api_key", #"\b(?:sk-(?:ant-)?[A-Za-z0-9_\-]{12,}|xai-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_\-]{25,})\b"#),
             ("jwt", #"\beyJ[A-Za-z0-9_\-]{12,}\.[A-Za-z0-9_\-]{12,}"#),
             ("device_secret_field", #"(?i)\"(?:device_code|user_code)\"\s*:\s*\"(?!<redacted)[^\"]{4,}\""#),
             ("device_user_code", #"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b"#),
+            ("grouped_security_code", #"(?<!\d)\d{5}\s+\d{5}(?!\d)"#),
             ("raw_email", #"(?<![A-Za-z0-9._%+-])(?![A-Za-z0-9]\*\*\*@)[A-Za-z0-9._%+-]+@(?!example\.com\b|users\.noreply\.github\.com\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#),
             ("phone_number", #"(?<!\w)(?:\+\d{1,3}[\s.-]?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}|(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4})(?!\w|\.\d)"#),
             ("personal_home_path", #"/Users/(?!(?:runner|you|USER|example|Shared)\b)[A-Za-z0-9._-]+"#),
             ("linux_home_path", #"/home/(?!(?:runner|user)\b)[a-z][a-z0-9._-]+"#),
-            ("json_or_labeled_otp", #"(?i)\"?(?:code|otp|passcode|pin|verification)\"?\s*(?:[:=#]|\s)\s*\"?\d{4,8}\"?\b"#),
+            ("json_or_labeled_otp", #"(?i)\"?(?:code|otp|passcode|pin|verification|security[_ ]?code)\"?\s*(?:[:=#]|\s)\s*\"?(?:\d{4,10}|\d{4,5}\s+\d{4,5})\"?\b"#),
             ("private_key", #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#),
         ]
         if !allowScopedResumeToken {

@@ -130,7 +130,9 @@ public enum ChallengeClassifier {
             "verify you are human", "cloudflare turnstile", "challenges.cloudflare.com",
             "recaptcha", "hcaptcha", "altcha", "i'm not a robot", "i am not a robot",
             "complete the captcha", "security check to continue", "unusual sign-in activity",
-            "account locked", "suspicious login"
+            "account locked", "suspicious login",
+            "couldn't verify it's you", "couldn’t verify it’s you", "could not verify it's you",
+            "verify it's you to protect your account", "verify it’s you to protect your account"
         ]) {
             return ClassificationDecision(
                 authState: .humanRequired,
@@ -141,26 +143,63 @@ public enum ChallengeClassifier {
             )
         }
 
-        // 5. Passkey / WebAuthn / Touch ID user presence -> human required, preserve platform boundary.
+        // 4B. Account recovery screen (e.g. Google "Account recovery" after exhausting primary verification methods).
+        // Preserve account-protection boundaries and never trigger password recovery/reset flows.
+        if matchesAny(corpus, ["account recovery"]) {
+            return ClassificationDecision(
+                authState: .humanRequired,
+                challengeKind: .captchaOrAccountProtection,
+                grantClassification: .routineVerification,
+                refusalReason: .captchaRequiresHuman,
+                preparedHumanStep: "Account recovery screen reached in \(observation.appName); Porter refuses to trigger account recovery or password resets. Complete normal verification manually."
+            )
+        }
+
+        // 5. Passkey / WebAuthn / Touch ID / Phone prompt user presence -> human required, preserve platform boundary.
         // Require CoreAuthUI or an active user-presence prompt (not a passive secondary "Continue with Passkey" link
-        // alongside an email/password/OTP form).
+        // alongside an email/password/OTP form or a multi-method "Choose how you want to sign in" selector).
+        let isMethodSelector = matchesAny(corpus, [
+            "choose how you want to sign in", "choose an account", "more ways to verify", "select a way to sign in"
+        ])
         let hasActiveTextOrOTPField = observation.elements.contains {
             ($0.role == "AXTextField" || $0.role == "AXSecureTextField")
                 && !$0.label.lowercased().contains("address and search")
         }
-        let hasActivePasskeyPrompt = observation.appBundleID == "com.apple.CoreAuthUI"
+        let hasActivePhonePrompt = !isMethodSelector && matchesAny(corpus, [
+            "check your phone", "check your iphone", "tap yes on the notification",
+            "google sent a notification", "open the gmail app", "open the google app",
+            "open the youtube app"
+        ])
+        let hasBiometricOrHardwarePasskey = observation.appBundleID == "com.apple.CoreAuthUI"
+            || hasActivePhonePrompt
             || matchesAny(corpus, [
                 "touch id to sign in", "touch id to fill", "verify your identity with touch id",
-                "insert your security key", "waiting for passkey", "tap your security key", "webauthn"
+                "insert your security key", "tap your security key"
             ])
-            || (!hasActiveTextOrOTPField && matchesAny(corpus, ["use passkey", "sign in with passkey", "security key"]))
+        // Non-biometric OS Passkey picker sheet (e.g. macOS AuthenticationServices sheet with "Continue"
+        // on a desktop Mac without Touch ID): allow one supported Continue action while preserving
+        // CoreAuthUI / Touch ID / hardware key / phone-tap prompts as strict human_required boundaries.
+        let hasNonBiometricPasskeyContinueSheet = !hasBiometricOrHardwarePasskey
+            && !isMethodSelector
+            && matchesAny(corpus, ["passkey", "complete sign-in using your passkey"])
+            && hasButton(observation, matching: ["continue"])
+        if hasNonBiometricPasskeyContinueSheet {
+            return ClassificationDecision(
+                authState: .challengeActive,
+                challengeKind: .passkeyUserPresence,
+                grantClassification: intent == .recoverSession ? .existingSessionRecovery : .routineVerification
+            )
+        }
+        let hasActivePasskeyPrompt = hasBiometricOrHardwarePasskey
+            || matchesAny(corpus, ["waiting for passkey", "webauthn"])
+            || (!hasActiveTextOrOTPField && !isMethodSelector && matchesAny(corpus, ["use passkey", "use your passkey", "sign in with passkey", "security key"]))
         if hasActivePasskeyPrompt {
             return ClassificationDecision(
                 authState: .humanRequired,
                 challengeKind: .passkeyUserPresence,
                 grantClassification: .routineVerification,
                 refusalReason: .passkeyRequiresHuman,
-                preparedHumanStep: "Approve the passkey or Touch ID prompt in \(observation.appName) (\(PorterRedactor.redact(observation.windowTitle))); Porter will resume automatically."
+                preparedHumanStep: "Approve the passkey, Touch ID, or device prompt in \(observation.appName) (\(PorterRedactor.redact(observation.windowTitle))); Porter will resume automatically."
             )
         }
 
@@ -229,7 +268,25 @@ public enum ChallengeClassifier {
             )
         }
 
-        // 7. OTP challenges (SMS/iMessage vs Email).
+        // 6B. Multi-method selector or Account Chooser -> active interactive step (explore offered methods safely).
+        if isMethodSelector || pathLower.contains("/accountchooser") || pathLower.contains("/challenge/selection") {
+            return ClassificationDecision(
+                authState: .challengeActive,
+                challengeKind: .otherInteractive,
+                grantClassification: intent == .recoverSession ? .existingSessionRecovery : .routineVerification
+            )
+        }
+
+        // 7. OTP challenges (SMS/iMessage, Email, or same-account g.co/sc security code).
+        let hasGcoSecurityCodeCue = matchesAny(corpus, ["g.co/sc"]) && hasActiveTextOrOTPField
+        if hasGcoSecurityCodeCue {
+            return ClassificationDecision(
+                authState: .challengeActive,
+                challengeKind: .otherInteractive,
+                grantClassification: intent == .recoverSession ? .existingSessionRecovery : .routineVerification
+            )
+        }
+
         let hasOTPInput = observation.elements.contains { el in
             el.autocomplete?.lowercased() == "one-time-code"
                 || matchesAny(el.label.lowercased() + " " + (el.placeholder ?? "").lowercased(), [
@@ -291,7 +348,15 @@ public enum ChallengeClassifier {
         }
 
         // 9. Authenticated existing session readback.
-        if case .surfaceMarkers(let authMarkers, let signedOutMarkers) = capability.readbackSpec {
+        // Guard multi-origin capabilities so secondary identity origins (e.g. accounts.google.com)
+        // never satisfy the destination's authenticated surface markers.
+        let originSatisfiesPrimary: Bool = {
+            guard capability.allowedOrigins.count > 1,
+                  let primary = capability.allowedOrigins.first,
+                  let rawOrigin = observation.urlOrigin, !rawOrigin.isEmpty else { return true }
+            return ProviderCapability.normalizeOrigin(rawOrigin) == ProviderCapability.normalizeOrigin(primary)
+        }()
+        if originSatisfiesPrimary, case .surfaceMarkers(let authMarkers, let signedOutMarkers) = capability.readbackSpec {
             let signedOutHit = matchesAny(corpus, signedOutMarkers)
             let authHit = matchesAny(corpus, authMarkers)
             if authHit && !signedOutHit {
