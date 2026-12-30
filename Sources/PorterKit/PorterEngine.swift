@@ -65,6 +65,103 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
     public var resumeExpiresAt: String?
     public var readback: ReadbackProof?
     public var refusalReason: RefusalReason?
+
+    public init(
+        sessionID: String,
+        receiptID: String,
+        callerAgent: String,
+        capabilityID: String,
+        destination: String,
+        appBundleID: String? = nil,
+        accountAlias: String? = nil,
+        accountCommitment: String? = nil,
+        preTriggerEmailMessageIDs: [String] = [],
+        preTriggerMessagesRowID: Int64? = nil,
+        intent: AuthIntent,
+        status: AuthSessionStatus,
+        challengeKind: ChallengeKind,
+        grantClassification: GrantClassification,
+        requestedScopes: [String] = [],
+        providerOrigin: String? = nil,
+        preparedHumanStep: String? = nil,
+        trackedSurfaces: [TrackedSurface] = [],
+        challengesObserved: [ChallengeKind] = [],
+        devicePollURL: String? = nil,
+        deviceVerifyURL: String? = nil,
+        deviceKeychainService: String? = nil,
+        devicePollInterval: Int = 3,
+        startedAt: String,
+        updatedAt: String,
+        resumeToken: String? = nil,
+        resumeExpiresAt: String? = nil,
+        readback: ReadbackProof? = nil,
+        refusalReason: RefusalReason? = nil
+    ) {
+        self.sessionID = sessionID
+        self.receiptID = receiptID
+        self.callerAgent = callerAgent
+        self.capabilityID = capabilityID
+        self.destination = destination
+        self.appBundleID = appBundleID
+        self.accountAlias = accountAlias
+        self.accountCommitment = accountCommitment
+        self.preTriggerEmailMessageIDs = preTriggerEmailMessageIDs
+        self.preTriggerMessagesRowID = preTriggerMessagesRowID
+        self.intent = intent
+        self.status = status
+        self.challengeKind = challengeKind
+        self.grantClassification = grantClassification
+        self.requestedScopes = requestedScopes
+        self.providerOrigin = providerOrigin
+        self.preparedHumanStep = preparedHumanStep
+        self.trackedSurfaces = trackedSurfaces
+        self.challengesObserved = challengesObserved
+        self.devicePollURL = devicePollURL
+        self.deviceVerifyURL = deviceVerifyURL
+        self.deviceKeychainService = deviceKeychainService
+        self.devicePollInterval = devicePollInterval
+        self.startedAt = startedAt
+        self.updatedAt = updatedAt
+        self.resumeToken = resumeToken
+        self.resumeExpiresAt = resumeExpiresAt
+        self.readback = readback
+        self.refusalReason = refusalReason
+    }
+
+    /// Backward-compatible decoding so legacy pending-session files missing newer optional fields
+    /// (such as `preTriggerEmailMessageIDs` or `preTriggerMessagesRowID`) still load cleanly.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionID = try c.decode(String.self, forKey: .sessionID)
+        receiptID = try c.decode(String.self, forKey: .receiptID)
+        callerAgent = try c.decodeIfPresent(String.self, forKey: .callerAgent) ?? "agent"
+        capabilityID = try c.decode(String.self, forKey: .capabilityID)
+        destination = try c.decode(String.self, forKey: .destination)
+        appBundleID = try c.decodeIfPresent(String.self, forKey: .appBundleID)
+        accountAlias = try c.decodeIfPresent(String.self, forKey: .accountAlias)
+        accountCommitment = try c.decodeIfPresent(String.self, forKey: .accountCommitment)
+        preTriggerEmailMessageIDs = try c.decodeIfPresent([String].self, forKey: .preTriggerEmailMessageIDs) ?? []
+        preTriggerMessagesRowID = try c.decodeIfPresent(Int64.self, forKey: .preTriggerMessagesRowID)
+        intent = try c.decodeIfPresent(AuthIntent.self, forKey: .intent) ?? .authenticate
+        status = try c.decode(AuthSessionStatus.self, forKey: .status)
+        challengeKind = try c.decodeIfPresent(ChallengeKind.self, forKey: .challengeKind) ?? .none
+        grantClassification = try c.decodeIfPresent(GrantClassification.self, forKey: .grantClassification) ?? .routineVerification
+        requestedScopes = try c.decodeIfPresent([String].self, forKey: .requestedScopes) ?? []
+        providerOrigin = try c.decodeIfPresent(String.self, forKey: .providerOrigin)
+        preparedHumanStep = try c.decodeIfPresent(String.self, forKey: .preparedHumanStep)
+        trackedSurfaces = try c.decodeIfPresent([TrackedSurface].self, forKey: .trackedSurfaces) ?? []
+        challengesObserved = try c.decodeIfPresent([ChallengeKind].self, forKey: .challengesObserved) ?? []
+        devicePollURL = try c.decodeIfPresent(String.self, forKey: .devicePollURL)
+        deviceVerifyURL = try c.decodeIfPresent(String.self, forKey: .deviceVerifyURL)
+        deviceKeychainService = try c.decodeIfPresent(String.self, forKey: .deviceKeychainService)
+        devicePollInterval = try c.decodeIfPresent(Int.self, forKey: .devicePollInterval) ?? 3
+        startedAt = try c.decode(String.self, forKey: .startedAt)
+        updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        resumeToken = try c.decodeIfPresent(String.self, forKey: .resumeToken)
+        resumeExpiresAt = try c.decodeIfPresent(String.self, forKey: .resumeExpiresAt)
+        readback = try c.decodeIfPresent(ReadbackProof.self, forKey: .readback)
+        refusalReason = try c.decodeIfPresent(RefusalReason.self, forKey: .refusalReason)
+    }
 }
 
 public struct ResumeVerificationResult: Codable, Sendable, Equatable {
@@ -1682,10 +1779,22 @@ public actor PorterEngine {
                 )
             }
 
-            // Supported non-biometric OS Passkey picker sheet ("Continue" without CoreAuthUI/Touch ID).
+            // Supported non-biometric OS Passkey picker ("Apple Passwords" -> macOS "Continue" without CoreAuthUI/Touch ID).
             if decision.challengeKind == .passkeyUserPresence && decision.authState == .challengeActive {
+                let hasApplePasswordsBtn = obs.elements.contains {
+                    $0.role == "AXButton" && $0.enabled && $0.label.lowercased().contains("apple passwords")
+                }
+                if hasApplePasswordsBtn && !passkeyAttempted {
+                    passkeyAttempted = true
+                    try? await driver.clickButton(observation: obs, labelKeywords: ["apple passwords"])
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    continue
+                }
                 if !passkeySheetContinued {
                     passkeySheetContinued = true
+                    // Capture OTP baselines BEFORE clicking Continue so immediate SMS/Email 2SV (e.g. Ring) is never marked stale.
+                    if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
+                    if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
                     try? await driver.clickButton(observation: obs, labelKeywords: ["continue"])
                     try? await Task.sleep(nanoseconds: 3_500_000_000)
                     continue

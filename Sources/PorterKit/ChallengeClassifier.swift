@@ -176,14 +176,20 @@ public enum ChallengeClassifier {
                 "touch id to sign in", "touch id to fill", "verify your identity with touch id",
                 "insert your security key", "tap your security key"
             ])
-        // Non-biometric OS Passkey picker sheet (e.g. macOS AuthenticationServices sheet with "Continue"
-        // on a desktop Mac without Touch ID): allow one supported Continue action while preserving
-        // CoreAuthUI / Touch ID / hardware key / phone-tap prompts as strict human_required boundaries.
+        // Non-biometric OS Passkey picker sheet (Chrome "Use a saved passkey" -> "Apple Passwords",
+        // or macOS AuthenticationServices sheet with "Continue" on a Mac without Touch ID):
+        // allow supported picker/Continue actions while preserving CoreAuthUI / Touch ID /
+        // hardware key / phone-tap prompts as strict human_required boundaries.
+        let hasSavedPasskeyPicker = !hasBiometricOrHardwarePasskey
+            && !isMethodSelector
+            && matchesAny(corpus, ["use a saved passkey"])
+            && hasButton(observation, matching: ["apple passwords"])
         let hasNonBiometricPasskeyContinueSheet = !hasBiometricOrHardwarePasskey
             && !isMethodSelector
-            && matchesAny(corpus, ["passkey", "complete sign-in using your passkey"])
+            && matchesAny(corpus, ["passkey", "complete sign-in using your passkey", "with your shared passkey", "saved in “passwords”", "saved in \"passwords\""])
             && hasButton(observation, matching: ["continue"])
-        if hasNonBiometricPasskeyContinueSheet {
+            && (!hasActiveTextOrOTPField || matchesAny(corpus, ["saved in", "complete sign-in using your passkey", "with your shared passkey", "with your passkey"]))
+        if hasSavedPasskeyPicker || hasNonBiometricPasskeyContinueSheet {
             return ClassificationDecision(
                 authState: .challengeActive,
                 challengeKind: .passkeyUserPresence,
@@ -332,7 +338,7 @@ public enum ChallengeClassifier {
             el.role == "AXSecureTextField"
                 || el.inputType?.lowercased() == "password"
                 || el.autocomplete?.lowercased().contains("password") == true
-                || el.label.lowercased().contains("password")
+                || (el.role == "AXTextField" && el.label.lowercased().contains("password"))
         }
         let hasEmailSignInField = observation.elements.contains { el in
             (el.role == "AXTextField" || el.inputType?.lowercased() == "email" || el.inputType?.lowercased() == "text")
@@ -348,13 +354,14 @@ public enum ChallengeClassifier {
         }
 
         // 9. Authenticated existing session readback.
-        // Guard multi-origin capabilities so secondary identity origins (e.g. accounts.google.com)
+        // Guard multi-origin capabilities so secondary identity origins (e.g. accounts.google.com, oauth.ring.com)
         // never satisfy the destination's authenticated surface markers.
         let originSatisfiesPrimary: Bool = {
             guard capability.allowedOrigins.count > 1,
-                  let primary = capability.allowedOrigins.first,
                   let rawOrigin = observation.urlOrigin, !rawOrigin.isEmpty else { return true }
-            return ProviderCapability.normalizeOrigin(rawOrigin) == ProviderCapability.normalizeOrigin(primary)
+            let normObserved = ProviderCapability.normalizeOrigin(rawOrigin)
+            let allowedAuth = capability.authenticatedOrigins ?? capability.allowedOrigins.prefix(1).map { $0 }
+            return allowedAuth.contains { ProviderCapability.normalizeOrigin($0) == normObserved }
         }()
         if originSatisfiesPrimary, case .surfaceMarkers(let authMarkers, let signedOutMarkers) = capability.readbackSpec {
             let signedOutHit = matchesAny(corpus, signedOutMarkers)

@@ -125,11 +125,11 @@ def handle_request(req):
         try:
             with open_chat_db() as c:
                 row = c.execute(
-                    """SELECT coalesce(nullif(destination_caller_id, ''), nullif(account_login, ''), nullif(account, ''), '')
+                    """SELECT coalesce(nullif(destination_caller_id, ''), nullif(account, ''), '')
                        FROM message
                        WHERE is_from_me = 0 AND error = 0
                          AND service IN ('SMS', 'iMessage')
-                         AND coalesce(nullif(destination_caller_id, ''), nullif(account_login, ''), nullif(account, ''), '') != ''
+                         AND coalesce(nullif(destination_caller_id, ''), nullif(account, ''), '') != ''
                        ORDER BY ROWID DESC LIMIT 1"""
                 ).fetchone()
                 return {"ok": True, "recipient_raw": clean_recipient_id(row[0] if row else "")}
@@ -182,7 +182,7 @@ def handle_request(req):
                 rows = c.execute(
                     """SELECT m.ROWID, m.guid, m.date, m.is_from_me, m.service, m.text, m.attributedBody,
                               coalesce(h.id, '') as handle_id,
-                              coalesce(nullif(m.destination_caller_id, ''), nullif(m.account_login, ''), nullif(m.account, ''), '') as dest_id
+                              coalesce(nullif(m.destination_caller_id, ''), nullif(m.account, ''), '') as dest_id
                        FROM message m
                        LEFT JOIN handle h ON h.ROWID = m.handle_id
                        WHERE m.ROWID > ? AND m.error = 0

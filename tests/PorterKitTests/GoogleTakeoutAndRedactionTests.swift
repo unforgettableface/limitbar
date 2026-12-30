@@ -273,4 +273,110 @@ struct GoogleTakeoutAndRedactionTests {
         #expect(cancelLoaded.status == .cancelled)
         #expect(cancelLoaded.refusalReason == .cancelled)
     }
+
+    @Test("Ring Apple Passwords picker, non-biometric Continue sheet, and account.ring.com dashboard readback")
+    func ringNonBiometricPasskeyAndDashboardReadback() {
+        let cap = ProviderCapabilityRegistry.resolve(destination: "https://ring.com")
+        #expect(cap.id == "ring")
+
+        // 1. Chrome "Use a saved passkey for ring.com" picker with Apple Passwords is active (not biometric human_required).
+        let pickerObs = SurfaceObservation(
+            appBundleID: "com.google.Chrome",
+            appName: "Google Chrome",
+            windowTitle: "Welcome Back! Please Log in | Ring",
+            urlOrigin: "https://ring.com",
+            urlPath: "/users/sign_in",
+            pageText: "Use a saved passkey for ring.com On this device",
+            elements: [
+                SurfaceElement(role: "AXButton", label: "Manage your passwords", elementToken: "s1:7"),
+                SurfaceElement(role: "AXButton", label: "user@example.com Apple Passwords", elementToken: "s1:66"),
+                SurfaceElement(role: "AXButton", label: "Cancel", elementToken: "s1:68"),
+            ]
+        )
+        let pickerDecision = ChallengeClassifier.classify(observation: pickerObs, capability: cap)
+        #expect(pickerDecision.authState == .challengeActive)
+        #expect(pickerDecision.challengeKind == .passkeyUserPresence)
+
+        // 2. macOS AuthenticationServices non-biometric shared passkey sheet ("Continue") is active even with background email field.
+        let continueSheetObs = SurfaceObservation(
+            appBundleID: "com.google.Chrome",
+            appName: "Google Chrome",
+            windowTitle: "Welcome Back! Please Log in | Ring",
+            urlOrigin: "https://ring.com",
+            urlPath: "/users/sign_in",
+            pageText: "Sign in to “ring.com” with your shared passkey saved in “Passwords”?",
+            elements: [
+                SurfaceElement(role: "AXTextField", label: "Enter your email address", elementToken: "s2:21", inWebContent: true),
+                SurfaceElement(role: "AXButton", label: "Cancel", elementToken: "s2:68"),
+                SurfaceElement(role: "AXButton", label: "Continue", elementToken: "s2:70"),
+            ]
+        )
+        let continueDecision = ChallengeClassifier.classify(observation: continueSheetObs, capability: cap)
+        #expect(continueDecision.authState == .challengeActive)
+        #expect(continueDecision.challengeKind == .passkeyUserPresence)
+
+        // 3. Authenticated Ring dashboard on account.ring.com with Chrome's "Manage your passwords" toolbar button present.
+        let dashboardObs = SurfaceObservation(
+            appBundleID: "com.google.Chrome",
+            appName: "Google Chrome",
+            windowTitle: "Dashboard",
+            urlOrigin: "https://account.ring.com",
+            urlPath: "/account/dashboard",
+            pageText: "Account Dashboard Your selected Ring location: Home Owner Disarmed Active Cameras 2",
+            elements: [
+                SurfaceElement(role: "AXButton", label: "Manage your passwords", elementToken: "s3:7"),
+                SurfaceElement(role: "AXButton", label: "Your selected Ring location: Home", elementToken: "s3:17", inWebContent: true),
+            ]
+        )
+        let dashDecision = ChallengeClassifier.classify(observation: dashboardObs, capability: cap)
+        #expect(dashDecision.authState == .authenticated)
+        #expect(dashDecision.challengeKind == .existingSession)
+
+        // 4. Secondary identity origin oauth.ring.com must NOT satisfy authenticated readback.
+        let oauthObs = SurfaceObservation(
+            appBundleID: "com.google.Chrome",
+            appName: "Google Chrome",
+            windowTitle: "Dashboard",
+            urlOrigin: "https://oauth.ring.com",
+            urlPath: "/oauth/authorize",
+            pageText: "Account Dashboard",
+            elements: []
+        )
+        let oauthDecision = ChallengeClassifier.classify(observation: oauthObs, capability: cap)
+        #expect(oauthDecision.authState != .authenticated)
+    }
+
+    @Test("Legacy PendingChallengeState JSON missing preTriggerEmailMessageIDs decodes cleanly")
+    func legacyPendingChallengeStateDecodesBackwardCompatibly() throws {
+        let legacyJSON = #"""
+        {
+          "intent": "authenticate",
+          "refusalReason": "passkey_requires_human",
+          "callerAgent": "pigeon",
+          "capabilityID": "ring",
+          "receiptID": "prt_rcpt_acf1ce4f0cec62af",
+          "providerOrigin": "https://ring.com",
+          "requestedScopes": ["user:email"],
+          "destination": "https://ring.com",
+          "challengesObserved": ["password_keychain", "passkey_user_presence"],
+          "appBundleID": "com.google.Chrome",
+          "accountCommitment": "sha256:b625bf8782c0f814545a5bc7bb38b4d3d11e2a4be486ae8cbe7b6bcccf94ec31",
+          "sessionID": "prt_ses_2650e0ffe486423a",
+          "preparedHumanStep": "Approve the passkey or Touch ID prompt in Google Chrome.",
+          "trackedSurfaces": [{"identifier": "chrome:440254274:440255539", "windowID": 440254274, "kind": "chrome_tab", "tabID": 440255539}],
+          "devicePollInterval": 3,
+          "challengeKind": "passkey_user_presence",
+          "startedAt": "2026-12-28T20:41:20.265Z",
+          "updatedAt": "2026-12-28T20:41:35.846Z",
+          "grantClassification": "routine_verification",
+          "status": "human_required"
+        }
+        """#
+        let decoded = try JSONDecoder().decode(PendingChallengeState.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.sessionID == "prt_ses_2650e0ffe486423a")
+        #expect(decoded.capabilityID == "ring")
+        #expect(decoded.preTriggerEmailMessageIDs.isEmpty)
+        #expect(decoded.preTriggerMessagesRowID == nil)
+        #expect(decoded.trackedSurfaces.count == 1)
+    }
 }

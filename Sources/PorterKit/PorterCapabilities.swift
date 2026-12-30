@@ -45,6 +45,7 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
     public var id: String
     public var displayName: String
     public var allowedOrigins: [String]
+    public var authenticatedOrigins: [String]?
     public var preferredMechanism: PreferredAuthMechanism
     public var otpSenderDomains: [String]
     public var otpBrandKeywords: [String]
@@ -57,6 +58,7 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
         id: String,
         displayName: String,
         allowedOrigins: [String],
+        authenticatedOrigins: [String]? = nil,
         preferredMechanism: PreferredAuthMechanism,
         otpSenderDomains: [String] = [],
         otpBrandKeywords: [String] = [],
@@ -68,6 +70,7 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
         self.id = id
         self.displayName = displayName
         self.allowedOrigins = allowedOrigins
+        self.authenticatedOrigins = authenticatedOrigins
         self.preferredMechanism = preferredMechanism
         self.otpSenderDomains = otpSenderDomains
         self.otpBrandKeywords = otpBrandKeywords
@@ -218,11 +221,12 @@ public enum ProviderCapabilityRegistry {
             id: "ring",
             displayName: "Ring",
             allowedOrigins: ["https://ring.com", "https://account.ring.com", "https://oauth.ring.com"],
+            authenticatedOrigins: ["https://ring.com", "https://account.ring.com"],
             preferredMechanism: .webSurface(loginURL: "https://ring.com/users/sign_in"),
             otpSenderDomains: ["ring.com", "amazon.com"],
             otpBrandKeywords: ["ring"],
             readbackSpec: .surfaceMarkers(
-                authenticatedAny: ["control center", "dashboard", "devices", "account settings", "sign out"],
+                authenticatedAny: ["control center", "dashboard", "account dashboard", "devices", "account settings", "sign out", "selected ring location"],
                 signedOutAny: ["please log in", "sign in", "verification code", "two-step verification"]
             ),
             preferSystemBrowserAutofill: true

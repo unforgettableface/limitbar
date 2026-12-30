@@ -2,7 +2,19 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 30, 2026 — Roomies Mac `15663a6` refreshed, Swift 6 `SyncAgent` fix & Pigeon canonical-origin docs)
+## State (December 30, 2026 — Ring Flow 3 PASSED: Non-Biometric Apple Passwords + SMS 2SV + Porter Regression Fixes)
+
+- **Branch & commits:** Built on `origin/main` `290b634ff36a91f3ae1681e82c51e445c3bdde17` (Roomies Mac `15663a6` refresh, Swift 6 `SyncAgent` fix & Pigeon canonical-origin docs). Follow-up branch `agy/porter-ring-passkey-regression-20261229` (promoted to `origin/main`) adds:
+  - **Messages helper schema fix (`scripts/porter-messages-helper.py`):** Removed non-existent `message.account_login` column from `primary_recipient` and `poll_otp` SQL queries (`coalesce(nullif(m.destination_caller_id, ''), nullif(m.account, ''), '')`), unblocking live macOS `chat.db` SMS OTP polling.
+  - **Ring authenticated-origin & Chrome password-button fix (`Sources/PorterKit/PorterCapabilities.swift`, `ChallengeClassifier.swift`):** Added `ProviderCapability.authenticatedOrigins` (`ring` allows `https://ring.com` and `https://account.ring.com` while blocking `https://oauth.ring.com`), restricted `"password"` label matching in `hasPasswordField` to `AXTextField` so Chrome's `AXButton "Manage your passwords"` toolbar button never triggers false-positive `password_keychain`, and classified Chrome's `"Use a saved passkey"` / **Apple Passwords** sheet + macOS non-biometric `AuthenticationServices` `"Continue"` sheet as `passkey_user_presence` (keeping `CoreAuthUI`/Touch ID strictly `human_required`).
+  - **Non-biometric passkey automation & backward-compatible pending decode (`Sources/PorterKit/PorterEngine.swift`):** Added Apple Passwords picker click + pre-Continue SMS/Email OTP baseline capture in `driveTrackedBrowserSession`, and custom backward-compatible `Decodable` `init(from:)` on `PendingChallengeState` so legacy Dec 28 pending sessions missing `preTriggerEmailMessageIDs` decode cleanly.
+  - **Regression coverage (`tests/PorterKitTests/GoogleTakeoutAndRedactionTests.swift`):** Added `ringNonBiometricPasskeyAndDashboardReadback` and `legacyPendingChallengeStateDecodesBackwardCompatibly`. Full SwiftPM `swift test` **177/177** passed (`PorterKitTests` **34/34**), plus Python SQLite schema verification on `scripts/porter-messages-helper.py`.
+- **Live Ring Flow 3 proof & installed broker update (zero re-enrollment, zero duplicate sign-in, zero Touch ID):**
+  - Selected **Apple Passwords** on Chrome's Ring passkey sheet, clicked macOS non-biometric `AuthenticationServices` `"Continue"`, retrieved the fresh 6-digit Ring SMS OTP (`rowid 312011`, `service: SMS`, `brand: ring`) strictly in-memory via `local.porter.broker`, verified on Ring's 2SV screen, and landed on live authenticated `https://account.ring.com/account/dashboard` (`Owner`, `Active Cameras: 2`).
+  - Updated `~/.local/bin/porter` (`sha256: f0be06119668749c3912fa6585751acbeb8ebf83ff4ecb5766d58e1564e3e016`, backed up prior `f2a4edba...` externally) and `local.porter.broker` (`helper sha256: d8c1ff9d...`, `ok: true`, `max_rowid: 312012`).
+  - Live `porter mcp` `porter_authenticate(..., destination: "https://ring.com", intent: "recover_session")` returned `status: "authenticated"`, `receiptID: "prt_rcpt_3a1fd62f97a76e47"` (`0600`). Strict `porter_verify_resume` returned `valid: true` (`prt_rcpt_f9f933f6031f6ccf`) for `"https://ring.com"` and `valid: false` (`prt_rcpt_87bd26a23b6a72d6`) for alias `"ring"`. Legacy `prt_ses_2650e0ffe486423a` decoded cleanly via `porter status` and `porter resume`.
+
+## Previous State (December 30, 2026 — Roomies Mac `15663a6` refreshed, Swift 6 `SyncAgent` fix & Pigeon canonical-origin docs)
 
 - **Branch & commits:** Built on `origin/main` `15663a6479419366ba021a892b5eba125a24701e` (Porter Takeout `23f5e7a` + Roomies V33 `ce78c95` + PR #7/#8/#9 + scoped resume receipts). Follow-up commit on `agy/porter-pigeon-canonical-docs-20261229` (promoted to `origin/main`) adds:
   - **Swift 6 strict-concurrency fix (`Companion/MacSync/LimitBarSync.swift`):** Annotated `enum SyncAgent` with `@MainActor` so PR #8's cached `ISO8601DateFormatter` compiles cleanly under `SWIFT_VERSION = 6.0` (all callers are already `@MainActor`; zero locks or unsafe escapes).
@@ -43,9 +55,8 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Next
 
-1. Complete owner Touch ID / passkey approval on prepared Ring background tab `440254274:440255879` (Apple Passwords or Google Password Manager) and run `~/.local/bin/porter resume --session prt_ses_1257d77ce6e0cc7b` to finish Ring Flow 3 live SMS/readback verification.
-2. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
-3. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
+1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
+2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
 
 ## Previous V33 candidate state (December 29, 2026 — Reconciled V33 candidate + Mac menu bar queue sort)
 
