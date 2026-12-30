@@ -2,7 +2,19 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 30, 2026 — Ring Flow 3 PASSED: Non-Biometric Apple Passwords + SMS 2SV + Porter Regression Fixes)
+## State (December 30, 2026 — Read-only Host Budget pill on `agy/roomies-host-budget-pill-20261229`)
+
+- **Version & branch:** Mac Roomies `1.1.0` (Companion / Sync `V33`), branch `agy/roomies-host-budget-pill-20261229` based on `origin/main` `98f36cfa38a94ccc04b7f9d97f3664075a9064ee` (PR to `main`; not merged or installed over `/Applications/LimitBar.app` yet because live daemon and menu-bar service replacement is held until Checkpoint 3's qualifying 24-hour soak passes).
+- **What shipped in this branch:**
+  - **Portable `limitbar.host-budget` v1 contract (`Sources/LimitBarKit/HostBudget.swift`):** Versioned, size-capped (`64 KiB`) `HostBudgetSnapshot` (`HostBudgetTier` `normal` / `pressured` / `held`, `HostBudgetBuilds`, `HostBudgetHost`, `HostBudgetMCPPool`, `HostBudgetPolicy`, `HostBudgetCodec`), strict freshness and clock-skew dimming (`> 10 min` explicitly labeled `stale · X min ago` with hollow status ring, future skew labeled `clock skew`), and plain-English active-browser-preservation headlines (`Browser awake (N tabs) · M hibernated` vs `K hibernated · X MB freed`).
+  - **Zero-subprocess read-only reader (`Sources/LimitBar/HostBudgetReader.swift`, `Sources/LimitBar/Store.swift`):** Stat-gates `~/Library/Caches/limitbar/host-budget.v1.json` (or `-hostBudgetPath` / `ROOMIES_HOST_BUDGET_PATH`) by `(mtime, size)`, watches the cache directory via `DispatchSourceFileSystemObject` (`O_EVTONLY`), and before Checkpoint 3 live daemon migration falls back in-process to read-only Darwin syscalls (`sysctlbyname("vm.swapusage")`, `getloadavg`, `statvfs`, and `O_RDONLY` `flock(LOCK_SH | LOCK_NB)` build-slot probing). Spawns **0** subprocesses and mutates **0** files.
+  - **Limits card, opt-in menu-bar item & Providers controls (`Sources/LimitBar/Views.swift`, `Sources/LimitBar/AppDelegate.swift`, `Sources/LimitBar/main.swift`):** Concentric `HostBudgetPillCard` on `Limits` (`panel.hostBudget`, on by default), flat native `HostBudgetTrayPill` in `TrayView` (`bar.hostBudget`, opt-in), column-aligned `Host budget` toggles (`In Limits` / `In menu bar`) on `Providers`, and `#if DEBUG` 2x Retina offscreen `NSHostingView` rendering for `--render-panel` and `--render-tray`.
+- **Verification:**
+  - **Passed:** Focused & full SwiftPM (`swift test` including `HostBudgetTests`, `HostBudgetReaderTests`, `ProviderQueueTests`, and `PorterKitTests`), Release `LimitBar.app` (`scripts/build-app.sh`, strict ad-hoc signature verified), Mac shell suites (`states.sh`, `web.sh`, `companion.sh`, `sandbox.sh`, `usage.sh`), `scripts/leakcheck.sh` (`0` hits), and 2x Retina visual critique across Normal, Browser-Active Pressured, Held, Stale, Light/Dark, Providers, and Tray states.
+  - **Failed:** None.
+  - **Not tested:** Live `/Applications/LimitBar.app` replacement and live `MultiBackendMCPPool` LaunchAgent cutover (intentionally deferred until Checkpoint 3's qualifying 24-hour soak completes).
+
+## Previous State (December 30, 2026 — Ring Flow 3 PASSED: Non-Biometric Apple Passwords + SMS 2SV + Porter Regression Fixes)
 
 - **Branch & commits:** Built on `origin/main` `290b634ff36a91f3ae1681e82c51e445c3bdde17` (Roomies Mac `15663a6` refresh, Swift 6 `SyncAgent` fix & Pigeon canonical-origin docs). Follow-up branch `agy/porter-ring-passkey-regression-20261229` (promoted to `origin/main`) adds:
   - **Messages helper schema fix (`scripts/porter-messages-helper.py`):** Removed non-existent `message.account_login` column from `primary_recipient` and `poll_otp` SQL queries (`coalesce(nullif(m.destination_caller_id, ''), nullif(m.account, ''), '')`), unblocking live macOS `chat.db` SMS OTP polling.
@@ -43,6 +55,8 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Decisions
 
+- Host Budget telemetry in Roomies is strictly read-only (`0` subprocesses, `0` file/daemon writes): it prefers `limitbar.host-budget` v1 JSON via stat-gated `DispatchSourceFileSystemObject` and falls back to in-process Darwin syscalls until Checkpoint 3 promotes the live multi-backend MCP pool supervisor.
+- Stale (`> 10 min`) or future-skewed (`> 2 min`) host-budget snapshots are dimmed and explicitly labeled `stale` / `clock skew`, never shown as live; active browser sessions in `mcpPool` (`pinned_browser` or `openBrowserPages > 0`) are surfaced distinctly so active browser connections are visibly protected from idle hibernation.
 - An original login keeps its existing keys and WebKit UUID. Every added web login gets its own persistent store. CLI providers stay bound to their existing profile until the underlying adapter supports explicit profiles.
 - Pool membership must be declared with a common opaque UUID (with deterministic `ProviderBillingPool.xaiUnifiedPoolID` when live telemetry proves `grok` and `grokbot` share unified xAI billing). A shared pool gets one presentation entry while its logins, health, and alert preferences retain their own identity. The existing Claude Duet promotional-credit behavior stays with the original Claude account.
 - Companion-to-Mac provider enable/disable/reconnect commands travel through a dedicated private CloudKit zone (`LimitBarCommands`) reusing the already-deployed `QuotaEnvelope` recordType (`origin = "command"`) so Production CloudKit works with zero schema deployment and carries no credentials or tokens.
@@ -55,8 +69,9 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## Next
 
-1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
-2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
+1. After Checkpoint 3's qualifying 24-hour soak passes, promote `agy/roomies-host-budget-pill-20261229` to `main`, refresh `/Applications/LimitBar.app`, and point the opted-in `MultiBackendMCPPool` supervisor's `--status-file` at `~/Library/Caches/limitbar/host-budget.v1.json` (done when clicking Roomies in the live menu bar shows live `host-budget.v1.json` pool footprints and active-browser preservation with `0` extra polling processes).
+2. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
+3. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
 
 ## Previous V33 candidate state (December 29, 2026 — Reconciled V33 candidate + Mac menu bar queue sort)
 

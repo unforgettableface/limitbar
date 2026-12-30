@@ -92,7 +92,8 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         // change measures the natural height again (scrolling off) before deciding whether it must scroll.
         Publishers.MergeMany(ui.$page.map { _ in () }.eraseToAnyPublisher(), ui.$range.map { _ in () }.eraseToAnyPublisher(),
                              usage.$summary.map { _ in () }.eraseToAnyPublisher(), usage.$reading.map { _ in () }.eraseToAnyPublisher(),
-                             ui.$addingReset.map { _ in () }.eraseToAnyPublisher(), store.$manualResets.map { _ in () }.eraseToAnyPublisher())
+                             ui.$addingReset.map { _ in () }.eraseToAnyPublisher(), store.$manualResets.map { _ in () }.eraseToAnyPublisher(),
+                             store.$hostBudget.map { _ in () }.eraseToAnyPublisher(), store.$panelHostBudget.map { _ in () }.eraseToAnyPublisher())
             .receive(on: RunLoop.main).sink { [weak self] _ in
                 DispatchQueue.main.async { self?.ui.scrolls = false; DispatchQueue.main.async { self?.resizePanel() } }
             }.store(in: &subs)

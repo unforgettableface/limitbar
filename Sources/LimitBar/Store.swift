@@ -81,6 +81,32 @@ final class Store: ObservableObject {
     @Published var barBankedReset = UserDefaults.standard.bool(forKey: "bar.bankedReset") {
         didSet { UserDefaults.standard.set(barBankedReset, forKey: "bar.bankedReset") }
     }
+    /// Read-only Host Budget pill on the Limits tab (on by default) and optional compact menu-bar badge (opt-in).
+    @Published var panelHostBudget: Bool = {
+        #if DEBUG
+        if CommandLine.arguments.contains("--no-host-budget") { return false }
+        #endif
+        return (UserDefaults.standard.object(forKey: "panel.hostBudget") as? Bool) ?? true
+    }() {
+        didSet { UserDefaults.standard.set(panelHostBudget, forKey: "panel.hostBudget") }
+    }
+    @Published var barHostBudget: Bool = {
+        #if DEBUG
+        if CommandLine.arguments.contains("--bar-host-budget") { return true }
+        #endif
+        return UserDefaults.standard.bool(forKey: "bar.hostBudget")
+    }() {
+        didSet { UserDefaults.standard.set(barHostBudget, forKey: "bar.hostBudget") }
+    }
+    @Published private(set) var hostBudget: HostBudgetSnapshot?
+    private let hostBudgetReader = HostBudgetReader()
+
+    func refreshHostBudget(force: Bool = false) {
+        let next = hostBudgetReader.read(force: force)
+        if next != hostBudget {
+            hostBudget = next
+        }
+    }
 
     /// Typed in on this Mac, for providers that don't report theirs.
     @Published private(set) var manualResets = ManualResets.load()
@@ -340,7 +366,11 @@ final class Store: ObservableObject {
         ProviderSettings.migrateUnifiedClaudeIfNeeded()
         #endif
         loadCache()
+        refreshHostBudget(force: true)
         guard live else { return }
+        hostBudgetReader.startWatching { [weak self] in
+            self?.refreshHostBudget(force: false)
+        }
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.asleep = true }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -354,6 +384,7 @@ final class Store: ObservableObject {
     /// Called by the timer (every 30 s, cheap checks only), on wake, on hover and from the panel.
     func refresh(force: Bool = false, olderThan: TimeInterval? = nil) {
         guard !asleep else { return }
+        refreshHostBudget(force: force)
         // If Duet's promotion retired while the Mac stayed awake, drop its bar and clear it from the iPhone outbox live.
         if !ProviderSettings.duetPromoActive(), accountSnapshots[Vendor.duet.legacyAccount] != nil {
             accountSnapshots[Vendor.duet.legacyAccount] = nil

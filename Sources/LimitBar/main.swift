@@ -269,36 +269,112 @@ if args.contains("--statusline") {
 }
 
 #if DEBUG
-// `LimitBar --render-panel <out.png> [limits|usage] [today|week]` (debug builds only): the panel drawn
-// offscreen from the cached limits and the real usage logs, for checking layout without the menu bar.
+/// Renders any SwiftUI view to a 2x Retina PNG offscreen via AppKit `NSHostingView` (without showing any window
+/// on screen) so `NSViewRepresentable` hover trackers and dynamic `NSAppearance` ink tokens render cleanly.
+@MainActor
+private func writeOffscreenRetinaPNG<V: View>(_ rootView: V, light: Bool, to outPath: String) {
+    _ = NSApplication.shared
+    let appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+    let host = NSHostingView(rootView: rootView.environment(\.colorScheme, light ? .light : .dark))
+    host.appearance = appearance
+    host.layoutSubtreeIfNeeded()
+    let size = host.fittingSize
+    guard size.width > 0, size.height > 0 else { return }
+    let window = NSWindow(
+        contentRect: NSRect(origin: .zero, size: size),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.appearance = appearance
+    window.contentView = host
+    host.frame = NSRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    let pxW = max(1, Int(ceil(size.width * 2)))
+    let pxH = max(1, Int(ceil(size.height * 2)))
+    guard let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: pxW,
+        pixelsHigh: pxH,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ) else { return }
+    rep.size = size
+    NSAppearance.currentDrawing()
+    appearance?.performAsCurrentDrawingAppearance {
+        host.cacheDisplay(in: host.bounds, to: rep)
+    }
+    if let png = rep.representation(using: .png, properties: [:]) {
+        try? png.write(to: URL(fileURLWithPath: outPath))
+    }
+}
+
+// `LimitBar --render-panel <out.png> [limits|usage|providers] [today|week] [light|solid|clear]` (debug builds only):
+// the panel drawn offscreen from the cached limits and the real usage logs, for checking layout without the menu bar.
 if let i = args.firstIndex(of: "--render-panel"), i + 1 < args.count {
+    let isLight = args.contains("light")
     let ui = PanelState()
     ui.page = args.contains("limits") ? .limits : args.contains("providers") ? .providers : .usage
     ui.range = args.contains("today") ? .today : .week
     if let j = args.firstIndex(of: "--max-height"), j + 1 < args.count, let h = Double(args[j + 1]) { ui.maxHeight = h; ui.scrolls = true }
     let usage = UsageStore()
-    usage.refresh()
-    while usage.summary == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+    if ui.page == .usage {
+        usage.refresh()
+        while usage.summary == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
     ui.look = args.contains("solid") ? .solid : args.contains("clear") ? .clear : .glass
     ui.edgeGlow = args.contains("edge-glow")
     ui.visible = true
     if args.contains("adding") { ui.addingReset = .claude }
+    let glassStandIn = isLight
+        ? Color(red: 0.90, green: 0.92, blue: 0.96)
+        : Color(red: 0.16, green: 0.19, blue: 0.25)
+    let outerCanvas = isLight ? Color(white: 0.84) : Color(white: 0.22)
     let view = PanelView(store: Store(live: false), usage: usage, ui: ui, onQuit: {})
         .background(PanelBackdrop(ui: ui))
-        .background(Color(red: 0.16, green: 0.19, blue: 0.25))     // stands in for the glass, which needs a window
+        .background(glassStandIn)     // stands in for the glass, which needs a live compositor backdrop
         .overlay(PanelRim(ui: ui))
         .overlay(OptionalEdgeGlow(ui: ui))
         .clipShape(RoundedRectangle(cornerRadius: PanelSurface.cornerRadius, style: .continuous))
         .padding(16)
-        .background(Color(white: 0.22))
-        .environment(\.colorScheme, args.contains("light") ? .light : .dark)
+        .background(outerCanvas)
     MainActor.assumeIsolated {
-        let r = ImageRenderer(content: view)
-        r.scale = 2
-        if let img = r.nsImage, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: args[i + 1]))
-        }
+        writeOffscreenRetinaPNG(view, light: isLight, to: args[i + 1])
+    }
+    exit(0)
+}
+
+// `LimitBar --render-tray <out.png> [light] [--bar-host-budget] [-hostBudgetPath <file>]` (debug builds only):
+// renders the menu-bar TrayView strip at 2x Retina offscreen.
+if let i = args.firstIndex(of: "--render-tray"), i + 1 < args.count {
+    let isLight = args.contains("light")
+    let ui = PanelState()
+    let store = Store(live: false)
+    let barBg = isLight
+        ? Color(red: 0.93, green: 0.94, blue: 0.96)
+        : Color(red: 0.13, green: 0.15, blue: 0.19)
+    let view = TrayView(store: store, ui: ui)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(barBg)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isLight ? Color.black.opacity(0.10) : Color.white.opacity(0.12), lineWidth: 0.5)
+                )
+        )
+        .padding(8)
+        .background(isLight ? Color(white: 0.86) : Color(white: 0.08))
+    MainActor.assumeIsolated {
+        writeOffscreenRetinaPNG(view, light: isLight, to: args[i + 1])
     }
     exit(0)
 }
