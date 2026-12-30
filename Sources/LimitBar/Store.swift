@@ -150,8 +150,7 @@ final class Store: ObservableObject {
         let org = ProviderSettings.duetOrg
         dispatchPrecondition(condition: .onQueue(.main))
         MainActor.assumeIsolated {
-            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""],
-                           anchor: org == nil ? URL(string: "https://claude.ai/new") : nil, timeout: 45) { [weak self] e in
+            WebFetcher.run(.duet, script: WebScripts.duetPromo, args: ["org0": org ?? ""], timeout: 45) { [weak self] e in
                 guard let self = self else { return }
                 self.promoBusy = false
                 self.promoLast = Date()
