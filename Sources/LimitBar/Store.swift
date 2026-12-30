@@ -96,16 +96,71 @@ final class Store: ObservableObject {
         #endif
         return UserDefaults.standard.bool(forKey: "bar.hostBudget")
     }() {
-        didSet { UserDefaults.standard.set(barHostBudget, forKey: "bar.hostBudget") }
+        didSet {
+            UserDefaults.standard.set(barHostBudget, forKey: "bar.hostBudget")
+            syncHostBudgetStaleTracking(notifyOnStaleFlip: false)
+        }
     }
     @Published private(set) var hostBudget: HostBudgetSnapshot?
+    let hostBudgetStaleAfter: TimeInterval
     private let hostBudgetReader = HostBudgetReader()
+    private var lastHostBudgetStaleState: Bool?
+    private var hostBudgetStaleTimer: Timer?
 
-    func refreshHostBudget(force: Bool = false) {
+    deinit {
+        hostBudgetStaleTimer?.invalidate()
+        timer?.invalidate()
+    }
+
+    func refreshHostBudget(force: Bool = false, now: Date = Date()) {
         let next = hostBudgetReader.read(force: force)
         if next != hostBudget {
             hostBudget = next
+            syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: false)
+        } else {
+            syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: true)
         }
+    }
+
+    private func syncHostBudgetStaleTracking(now: Date = Date(), notifyOnStaleFlip: Bool) {
+        hostBudgetStaleTimer?.invalidate()
+        hostBudgetStaleTimer = nil
+        guard let budget = hostBudget else {
+            lastHostBudgetStaleState = nil
+            return
+        }
+        let isNowStale = budget.isStale(now: now, staleAfter: hostBudgetStaleAfter)
+        let stateChanged = (lastHostBudgetStaleState != nil && lastHostBudgetStaleState != isNowStale)
+        lastHostBudgetStaleState = isNowStale
+        if notifyOnStaleFlip && stateChanged {
+            objectWillChange.send()
+        }
+        let nextBoundary: Date?
+        if budget.isFutureSkewed(now: now) {
+            // Forward-skewed snapshots become live once `generatedAt - now <= maxFutureSkew`.
+            nextBoundary = budget.generatedAt.addingTimeInterval(-HostBudgetContract.maxFutureSkew)
+        } else if !isNowStale {
+            nextBoundary = budget.generatedAt.addingTimeInterval(hostBudgetStaleAfter)
+        } else {
+            nextBoundary = nil
+        }
+        guard let deadline = nextBoundary else { return }
+        let remaining = max(0.02, deadline.timeIntervalSince(now) + 0.05)
+        let staleTimer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+            self?.handleHostBudgetStaleBoundary()
+        }
+        RunLoop.main.add(staleTimer, forMode: .common)
+        hostBudgetStaleTimer = staleTimer
+    }
+
+    private func handleHostBudgetStaleBoundary(now: Date = Date()) {
+        let next = hostBudgetReader.read(force: false)
+        if next != hostBudget {
+            hostBudget = next
+            syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: false)
+            return
+        }
+        syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: true)
     }
 
     /// Typed in on this Mac, for providers that don't report theirs.
@@ -357,7 +412,8 @@ final class Store: ObservableObject {
     }
 
     /// `live: false` only loads the cached readings: no CLI runs, no timers (debug panel renders).
-    init(live: Bool = true) {
+    init(live: Bool = true, hostBudgetStaleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter) {
+        self.hostBudgetStaleAfter = hostBudgetStaleAfter
         #if DEBUG
         if !CommandLine.arguments.contains("--fixture-static") {
             ProviderSettings.migrateUnifiedClaudeIfNeeded()

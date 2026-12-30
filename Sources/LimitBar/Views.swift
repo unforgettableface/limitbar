@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LimitBarKit
 import ServiceManagement
 import SwiftUI
@@ -100,7 +101,7 @@ struct TrayView: View {
                 .accessibilityLabel("\(b.provider) banked reset expires in \(left)")
             }
             if store.barHostBudget, let budget = store.hostBudget {
-                HostBudgetTrayPill(budget: budget, now: now)
+                HostBudgetTrayPill(budget: budget, now: now, staleAfter: store.hostBudgetStaleAfter)
             }
             if !lapsed.isEmpty {
                 // A site session ended (Muse, Devin…): flag it in the menu bar so it is signed in again.
@@ -193,6 +194,10 @@ final class PanelState: ObservableObject {
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
     @Published var scrolls = false
+    /// Natural unconstrained height of the panel's middle region inside `ScrollView`, tracked without
+    /// re-publishing `PanelState` on every geometry pass so scrolling stays mounted.
+    var middleHeight: CGFloat = 0
+    let middleHeightDidChange = PassthroughSubject<CGFloat, Never>()
     /// Panel backdrop material: Clear (ultra-transparent Liquid Glass), Glass (frosted), or Solid (opaque).
     @Published var look: Look {
         didSet {
@@ -260,11 +265,23 @@ struct PanelView: View {
                 .padding(EdgeInsets(top: PanelSurface.outerPadding, leading: PanelSurface.outerPadding,
                                     bottom: 8, trailing: PanelSurface.outerPadding))
             // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
-            // for it (many models on Usage).
-            if ui.scrolls {
-                ScrollView(.vertical) { middle }.frame(height: max(120, ui.maxHeight - 84))
-            } else {
+            // for it (many models on Usage). Keep a single ScrollView mounted so telemetry updates never
+            // destroy the scroll container or reset scroll position.
+            ScrollView(.vertical, showsIndicators: ui.scrolls) {
                 middle
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(key: PanelMiddleHeightKey.self, value: ceil(geo.size.height))
+                        }
+                    )
+            }
+            .scrollDisabled(!ui.scrolls)
+            .fixedSize(horizontal: false, vertical: !ui.scrolls)
+            .frame(height: ui.scrolls ? max(120, ui.maxHeight - PanelLayoutPolicy.scrollViewportChromeOffset) : nil)
+            .onPreferenceChange(PanelMiddleHeightKey.self) { h in
+                guard h > 0, abs(ui.middleHeight - h) >= 0.5 else { return }
+                ui.middleHeight = h
+                ui.middleHeightDidChange.send(h)
             }
             Hairline()
                 .padding(.horizontal, PanelSurface.outerPadding)
@@ -308,7 +325,7 @@ struct PanelView: View {
                 .panelCard()
         }
         if store.panelHostBudget, let budget = store.hostBudget {
-            HostBudgetPillCard(budget: budget, now: now)
+            HostBudgetPillCard(budget: budget, now: now, staleAfter: store.hostBudgetStaleAfter)
                 .panelCard()
         }
         let rows = BankedReset.interleave(queue.orderedVendors(sort: ui.sort, now: now), banked: store.bankedResets,
@@ -399,6 +416,13 @@ struct PanelView: View {
         .help("Sort: \(ui.sort.title)")
         .accessibilityLabel("Sort")
         .accessibilityValue(ui.sort.title)
+    }
+}
+
+private struct PanelMiddleHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -1782,9 +1806,10 @@ private struct HostBudgetTierDot: View {
 private struct HostBudgetTrayPill: View {
     let budget: HostBudgetSnapshot
     let now: Date
+    var staleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter
 
     var body: some View {
-        let stale = budget.isStale(now: now)
+        let stale = budget.isStale(now: now, staleAfter: staleAfter)
         let browserPinned = budget.mcpPool?.hasActiveBrowserSession == true
         let crit = !stale && budget.tier == .held
         HStack(spacing: 3) {
@@ -1804,7 +1829,7 @@ private struct HostBudgetTrayPill: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("tray-host-budget")
-        .accessibilityLabel(budget.accessibilitySummary(now: now))
+        .accessibilityLabel(budget.accessibilitySummary(now: now, staleAfter: staleAfter))
     }
 }
 
@@ -1813,13 +1838,14 @@ private struct HostBudgetTrayPill: View {
 private struct HostBudgetPillCard: View {
     let budget: HostBudgetSnapshot
     let now: Date
+    var staleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let dark = scheme == .dark
-        let stale = budget.isStale(now: now)
+        let stale = budget.isStale(now: now, staleAfter: staleAfter)
         let heldLive = !stale && budget.tier == .held
-        let swapTriggeredHold = heldLive && budget.host.swapUsedGiB >= 16.0
+        let swapTriggeredHold = heldLive && budget.host.swapUsedGiB.isFinite && budget.host.swapUsedGiB >= 16.0
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 7) {
@@ -1864,7 +1890,7 @@ private struct HostBudgetPillCard: View {
                         )
                 }
                 Spacer(minLength: 4)
-                Text(budget.freshnessLabel(now: now))
+                Text(budget.freshnessLabel(now: now, staleAfter: staleAfter))
                     .font(.system(size: 11))
                     .foregroundStyle(Ink.faint)
                     .lineLimit(1)
@@ -1920,7 +1946,7 @@ private struct HostBudgetPillCard: View {
         .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("panel-host-budget-pill")
-        .accessibilityLabel(budget.accessibilitySummary(now: now))
+        .accessibilityLabel(budget.accessibilitySummary(now: now, staleAfter: staleAfter))
     }
 }
 

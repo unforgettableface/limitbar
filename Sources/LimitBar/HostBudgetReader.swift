@@ -149,13 +149,22 @@ final class HostBudgetReader {
 
     // MARK: - Pure in-process read-only Darwin fallback (0 subprocesses, 0 writes)
 
+    private static func clampMetric(_ value: Double, max upper: Double) -> Double {
+        guard value.isFinite, value > 0 else { return 0 }
+        return min(value, upper)
+    }
+
     static func sampleLiveDarwinFallback(now: Date = Date()) -> HostBudgetSnapshot {
-        let (swapUsedGiB, swapTotalGiB) = readSwapGiB()
-        let load1 = readLoad1()
-        let ncpu = readCPUCount()
-        let internalFreeGiB = readVolumeFreeGiB(path: "/") ?? 0
+        let rawSwap = readSwapGiB()
+        let swapUsedGiB = clampMetric(rawSwap.used, max: HostBudgetContract.maxStorageGiB)
+        let swapTotalGiB = clampMetric(rawSwap.total, max: HostBudgetContract.maxStorageGiB)
+        let load1 = clampMetric(readLoad1(), max: HostBudgetContract.maxLoadAverage)
+        let ncpu = min(max(1, readCPUCount()), HostBudgetContract.maxCount)
+        let internalFreeGiB = clampMetric(readVolumeFreeGiB(path: "/") ?? 0, max: HostBudgetContract.maxStorageGiB)
         let seagateMounted = isDistinctMountedVolume(path: "/Volumes/Seagate")
-        let seagateFreeGiB = seagateMounted ? (readVolumeFreeGiB(path: "/Volumes/Seagate") ?? 0) : 0
+        let seagateFreeGiB = seagateMounted
+            ? clampMetric(readVolumeFreeGiB(path: "/Volumes/Seagate") ?? 0, max: HostBudgetContract.maxStorageGiB)
+            : 0
 
         let coordRoot: String = {
             if let env = ProcessInfo.processInfo.environment["COUNCIL_BUILD_COORD_ROOT"], !env.isEmpty {
@@ -297,11 +306,14 @@ final class HostBudgetReader {
             return nil
         }
         let rusage = (obj["rusage"] as? [String: Any]) ?? [:]
-        let backendFootprint = ((rusage["backend"] as? [String: Any])?["phys_footprint_mib"] as? Double) ?? 0
-        let muxFootprint = (rusage["active_stack_phys_footprint_mib"] as? Double)
+        let rawBackendFootprint = ((rusage["backend"] as? [String: Any])?["phys_footprint_mib"] as? Double) ?? 0
+        let rawMuxFootprint = (rusage["active_stack_phys_footprint_mib"] as? Double)
             ?? (rusage["mux_plus_backend_footprint_mib"] as? Double)
-            ?? backendFootprint
-        let reportedSavings = (obj["savings_vs_live_4x_duplicate_xcodebuildmcp_mib"] as? Double) ?? 161.0
+            ?? rawBackendFootprint
+        let rawSavings = (obj["savings_vs_live_4x_duplicate_xcodebuildmcp_mib"] as? Double) ?? 161.0
+        let backendFootprint = clampMetric(rawBackendFootprint, max: HostBudgetContract.maxMemoryMiB)
+        let muxFootprint = clampMetric(rawMuxFootprint, max: HostBudgetContract.maxMemoryMiB)
+        let reportedSavings = clampMetric(rawSavings, max: HostBudgetContract.maxMemoryMiB)
         let hibernated = ((obj["mux_stats"] as? [String: Any])?["backend_hibernated"] as? Bool) ?? false
         let state: HostBudgetMCPBackendState = hibernated ? .hibernated : .active
         return HostBudgetMCPPool(

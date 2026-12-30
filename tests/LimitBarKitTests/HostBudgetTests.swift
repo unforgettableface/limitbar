@@ -193,4 +193,177 @@ struct HostBudgetTests {
         #expect(heldFinishing.traySlotLabel == "Held")
         #expect(heldFinishing.slotsDetailLabel == "1 finishing · held")
     }
+
+    @Test("Codec rejects nonfinite, negative, and out-of-range telemetry including 1e30")
+    func codecRejectsOutOfRangeAndInvalidTelemetry() {
+        func makePayload(
+            activeSlots: String = "0",
+            internalFreeGiB: String = "80.0",
+            seagateFreeGiB: String = "240.0",
+            swapUsedGiB: String = "1.2",
+            ncpu: String = "12",
+            poolBlock: String = "null"
+        ) -> Data {
+            Data("""
+            {
+              "schema": "limitbar.host-budget",
+              "version": 1,
+              "generatedAt": "2026-12-30T15:00:00Z",
+              "tier": "normal",
+              "reason": "ok_normal",
+              "builds": {
+                "activeSlots": \(activeSlots),
+                "allowedSlots": 2,
+                "activeTargets": 0,
+                "compilerJobs": 4,
+                "scratchTarget": "seagate"
+              },
+              "host": {
+                "internalFreeGiB": \(internalFreeGiB),
+                "seagateMounted": true,
+                "seagateFreeGiB": \(seagateFreeGiB),
+                "swapUsedGiB": \(swapUsedGiB),
+                "swapTotalGiB": 2.0,
+                "load1": 2.0,
+                "ncpu": \(ncpu)
+              },
+              "mcpPool": \(poolBlock)
+            }
+            """.utf8)
+        }
+
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("host.internalFreeGiB")) {
+            _ = try HostBudgetCodec.decode(makePayload(internalFreeGiB: "1e30"))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("host.seagateFreeGiB")) {
+            _ = try HostBudgetCodec.decode(makePayload(seagateFreeGiB: "1e30"))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("host.swapUsedGiB")) {
+            _ = try HostBudgetCodec.decode(makePayload(swapUsedGiB: "1e30"))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("host.internalFreeGiB")) {
+            _ = try HostBudgetCodec.decode(makePayload(internalFreeGiB: "-0.5"))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("host.ncpu")) {
+            _ = try HostBudgetCodec.decode(makePayload(ncpu: "0"))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("builds.activeSlots")) {
+            _ = try HostBudgetCodec.decode(makePayload(activeSlots: "-1"))
+        }
+
+        let hugePool = """
+        {
+          "totalBackends": 1,
+          "activeBackends": 1,
+          "hibernatedBackends": 0,
+          "pinnedBrowserBackends": 0,
+          "openBrowserPages": 0,
+          "poolFootprintMiB": 1e30,
+          "savedMiB": 0,
+          "backends": []
+        }
+        """
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("mcpPool.poolFootprintMiB")) {
+            _ = try HostBudgetCodec.decode(makePayload(poolBlock: hugePool))
+        }
+
+        let nanSnap = HostBudgetSnapshot(
+            generatedAt: Date(),
+            tier: .normal,
+            reason: "ok_normal",
+            builds: HostBudgetBuilds(activeSlots: 0, allowedSlots: 2, activeTargets: 0, compilerJobs: 4, scratchTarget: .internal),
+            host: HostBudgetHost(internalFreeGiB: .nan, seagateMounted: false, seagateFreeGiB: 0, swapUsedGiB: 1, swapTotalGiB: 2, load1: 1, ncpu: 8)
+        )
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("host.internalFreeGiB")) {
+            _ = try HostBudgetCodec.encode(nanSnap)
+        }
+    }
+
+    @Test("All numeric presentation labels and policy evaluations are nontrapping even for 1e30, NaN, and Infinity")
+    func nontrappingLabelsForExtremeAndNonFiniteValues() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let extremeActive = HostBudgetSnapshot(
+            generatedAt: Date(timeIntervalSince1970: -1e25),
+            tier: .normal,
+            reason: "ok_normal",
+            builds: HostBudgetBuilds(activeSlots: 1, allowedSlots: 2, activeTargets: 1, compilerJobs: 4, scratchTarget: .internal),
+            host: HostBudgetHost(
+                internalFreeGiB: 1e30,
+                seagateMounted: true,
+                seagateFreeGiB: 1e30,
+                swapUsedGiB: 1e30,
+                swapTotalGiB: 1e30,
+                load1: .infinity,
+                ncpu: 12
+            ),
+            mcpPool: HostBudgetMCPPool(
+                totalBackends: 2,
+                activeBackends: 2,
+                hibernatedBackends: 0,
+                pinnedBrowserBackends: 0,
+                openBrowserPages: 0,
+                poolFootprintMiB: 1e30,
+                savedMiB: 1e30
+            )
+        )
+        #expect(extremeActive.storageSubtitleLabel == "Internal SSD · 1048576+ GB free")
+        #expect(extremeActive.swapSummaryLabel == "Swap 1048576.0+ GB")
+        #expect(extremeActive.mcpHeadlineLabel == "2 active · 1073741824+ MB")
+        #expect(extremeActive.freshnessLabel(now: now) == "stale · 365000+ d ago")
+        #expect(!extremeActive.accessibilitySummary(now: now).isEmpty)
+
+        var extremeHibernated = extremeActive
+        extremeHibernated.builds.scratchTarget = .seagate
+        extremeHibernated.mcpPool = HostBudgetMCPPool(
+            totalBackends: 2,
+            activeBackends: 0,
+            hibernatedBackends: 2,
+            pinnedBrowserBackends: 0,
+            openBrowserPages: 0,
+            poolFootprintMiB: 0,
+            savedMiB: 1e30
+        )
+        #expect(extremeHibernated.storageSubtitleLabel == "Seagate scratch · 1048576+ GB free")
+        #expect(extremeHibernated.mcpHeadlineLabel == "2 hibernated · 1073741824+ MB freed")
+
+        let nonFinite = HostBudgetSnapshot(
+            generatedAt: now,
+            tier: .pressured,
+            reason: "ok_pressured",
+            builds: HostBudgetBuilds(activeSlots: 1, allowedSlots: 1, activeTargets: 1, compilerJobs: 2, scratchTarget: .seagate),
+            host: HostBudgetHost(
+                internalFreeGiB: .nan,
+                seagateMounted: true,
+                seagateFreeGiB: .infinity,
+                swapUsedGiB: .nan,
+                swapTotalGiB: .infinity,
+                load1: .nan,
+                ncpu: 12
+            ),
+            mcpPool: HostBudgetMCPPool(
+                totalBackends: 1,
+                activeBackends: 1,
+                hibernatedBackends: 0,
+                pinnedBrowserBackends: 0,
+                openBrowserPages: 0,
+                poolFootprintMiB: .infinity,
+                savedMiB: .nan
+            )
+        )
+        #expect(nonFinite.storageSubtitleLabel == "Seagate scratch · — GB free")
+        #expect(nonFinite.swapSummaryLabel == "Swap — GB")
+        #expect(nonFinite.mcpHeadlineLabel == "1 active · — MB")
+
+        let invalidEval = HostBudgetPolicy.evaluate(
+            internalFreeGiB: .nan,
+            seagateMounted: true,
+            seagateFreeGiB: 200,
+            swapUsedGiB: 1.0,
+            load1: 1.0,
+            ncpu: 12
+        )
+        #expect(invalidEval.tier == .held)
+        #expect(invalidEval.reason == "defer_invalid_telemetry")
+        #expect(invalidEval.allowedSlots == 0)
+    }
 }
