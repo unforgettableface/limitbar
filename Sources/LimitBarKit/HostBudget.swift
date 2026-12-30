@@ -1,5 +1,10 @@
 import Foundation
 
+@inline(__always)
+private func normalizeZero(_ value: Double) -> Double {
+    value == 0 ? 0.0 : value
+}
+
 public enum HostBudgetContract {
     public static let schema = "limitbar.host-budget"
     public static let version = 1
@@ -8,14 +13,17 @@ public enum HostBudgetContract {
     public static let defaultStaleAfter: TimeInterval = 10 * 60
     /// Tolerated forward clock drift before a snapshot is flagged as clock-skewed rather than live.
     public static let maxFutureSkew: TimeInterval = 2 * 60
-    /// Upper telemetry bounds (1 EiB storage/memory, 1M load/counts, years 0001...9999 timestamps).
+    /// Upper telemetry bounds (1 EiB storage/memory, 1M load/counts, 1y idle duration, years 0001...9999 timestamps).
     public static let maxStorageGiB: Double = 1_048_576
     public static let maxMemoryMiB: Double = 1_073_741_824
     public static let maxLoadAverage: Double = 1_000_000
     public static let maxCount: Int = 1_000_000
     public static let maxBackendsCount: Int = 256
-    public static let minEpochSeconds: TimeInterval = -62_135_596_800
+    public static let maxGatewayNameUTF8Bytes: Int = 128
+    public static let maxDurationSeconds: Int = 31_536_000
+    public static let minEpochSeconds: TimeInterval = -62_135_769_600
     public static let maxEpochSeconds: TimeInterval = 253_402_300_799
+    public static let maxEpochSecondsExclusive: TimeInterval = 253_402_300_800
 }
 
 public enum HostBudgetTier: String, Codable, Sendable, Equatable {
@@ -84,12 +92,12 @@ public struct HostBudgetHost: Codable, Sendable, Equatable {
         load1: Double,
         ncpu: Int
     ) {
-        self.internalFreeGiB = internalFreeGiB.isNaN ? .nan : max(0, internalFreeGiB)
+        self.internalFreeGiB = internalFreeGiB.isNaN ? .nan : normalizeZero(max(0, internalFreeGiB))
         self.seagateMounted = seagateMounted
-        self.seagateFreeGiB = seagateFreeGiB.isNaN ? .nan : max(0, seagateFreeGiB)
-        self.swapUsedGiB = swapUsedGiB.isNaN ? .nan : max(0, swapUsedGiB)
-        self.swapTotalGiB = swapTotalGiB.isNaN ? .nan : max(0, swapTotalGiB)
-        self.load1 = load1.isNaN ? .nan : max(0, load1)
+        self.seagateFreeGiB = seagateFreeGiB.isNaN ? .nan : normalizeZero(max(0, seagateFreeGiB))
+        self.swapUsedGiB = swapUsedGiB.isNaN ? .nan : normalizeZero(max(0, swapUsedGiB))
+        self.swapTotalGiB = swapTotalGiB.isNaN ? .nan : normalizeZero(max(0, swapTotalGiB))
+        self.load1 = load1.isNaN ? .nan : normalizeZero(max(0, load1))
         self.ncpu = max(1, ncpu)
     }
 }
@@ -118,7 +126,7 @@ public struct HostBudgetMCPBackend: Codable, Sendable, Equatable {
         self.name = name
         self.kind = kind
         self.state = state
-        self.physFootprintMiB = physFootprintMiB.isNaN ? .nan : max(0, physFootprintMiB)
+        self.physFootprintMiB = physFootprintMiB.isNaN ? .nan : normalizeZero(max(0, physFootprintMiB))
         self.openBrowserPages = max(0, openBrowserPages)
     }
 }
@@ -148,8 +156,8 @@ public struct HostBudgetMCPPool: Codable, Sendable, Equatable {
         self.hibernatedBackends = max(0, hibernatedBackends)
         self.pinnedBrowserBackends = max(0, pinnedBrowserBackends)
         self.openBrowserPages = max(0, openBrowserPages)
-        self.poolFootprintMiB = poolFootprintMiB.isNaN ? .nan : max(0, poolFootprintMiB)
-        self.savedMiB = savedMiB.isNaN ? .nan : max(0, savedMiB)
+        self.poolFootprintMiB = poolFootprintMiB.isNaN ? .nan : normalizeZero(max(0, poolFootprintMiB))
+        self.savedMiB = savedMiB.isNaN ? .nan : normalizeZero(max(0, savedMiB))
         self.backends = backends
     }
 
@@ -165,6 +173,66 @@ public struct HostBudgetMCPPool: Codable, Sendable, Equatable {
     }
 }
 
+/// Optional read-only self-host MCP gateway session capacity, idle age, and HTTP 503 saturation telemetry
+/// derived from existing gateway config/status metadata (`maxSessions`, `sessionTimeout`, active/idle session
+/// counts, and post-OAuth `503` session-cap refusals). Additive v1 field; omitted when unconfigured.
+public struct HostBudgetGatewaySessions: Codable, Sendable, Equatable {
+    public var name: String
+    public var activeSessions: Int
+    public var maxSessions: Int
+    public var idleSessions: Int
+    public var sessionTimeoutSeconds: Int?
+    public var oldestIdleAgeSeconds: Int?
+    public var recent503Count: Int
+    public var last503At: Date?
+
+    public init(
+        name: String,
+        activeSessions: Int,
+        maxSessions: Int,
+        idleSessions: Int = 0,
+        sessionTimeoutSeconds: Int? = nil,
+        oldestIdleAgeSeconds: Int? = nil,
+        recent503Count: Int = 0,
+        last503At: Date? = nil
+    ) {
+        self.name = name
+        self.activeSessions = activeSessions
+        self.maxSessions = maxSessions
+        self.idleSessions = idleSessions
+        self.sessionTimeoutSeconds = sessionTimeoutSeconds
+        self.oldestIdleAgeSeconds = oldestIdleAgeSeconds
+        self.recent503Count = recent503Count
+        self.last503At = last503At
+    }
+
+    /// True when the gateway's stateful session table is at or above `maxSessions` (new OAuth-authenticated
+    /// session requests are refused with HTTP `503` until an active session closes or an idle session expires).
+    public var isSaturated: Bool {
+        maxSessions > 0 && activeSessions >= maxSessions
+    }
+
+    /// True when >= 85% of `maxSessions` are occupied without yet hitting full saturation.
+    public var isNearCapacity: Bool {
+        guard maxSessions > 0, !isSaturated else { return false }
+        let clampedActive = min(max(0, activeSessions), HostBudgetContract.maxCount)
+        let clampedMax = min(max(1, maxSessions), HostBudgetContract.maxCount)
+        return Double(clampedActive) / Double(clampedMax) >= 0.85
+    }
+
+    /// Estimated seconds remaining before the oldest idle session reaches `sessionTimeoutSeconds` and frees a slot.
+    public var estimatedNextExpirySeconds: Int? {
+        guard idleSessions > 0,
+              let rawTimeout = sessionTimeoutSeconds, rawTimeout > 0,
+              let rawOldest = oldestIdleAgeSeconds, rawOldest >= 0 else {
+            return nil
+        }
+        let timeout = min(rawTimeout, HostBudgetContract.maxDurationSeconds)
+        let oldest = min(rawOldest, HostBudgetContract.maxDurationSeconds)
+        return max(0, timeout - oldest)
+    }
+}
+
 public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
     public var schema: String
     public var version: Int
@@ -174,6 +242,7 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
     public var builds: HostBudgetBuilds
     public var host: HostBudgetHost
     public var mcpPool: HostBudgetMCPPool?
+    public var gatewaySessions: HostBudgetGatewaySessions?
 
     public init(
         schema: String = HostBudgetContract.schema,
@@ -183,7 +252,8 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
         reason: String,
         builds: HostBudgetBuilds,
         host: HostBudgetHost,
-        mcpPool: HostBudgetMCPPool? = nil
+        mcpPool: HostBudgetMCPPool? = nil,
+        gatewaySessions: HostBudgetGatewaySessions? = nil
     ) {
         self.schema = schema
         self.version = version
@@ -193,6 +263,7 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
         self.builds = builds
         self.host = host
         self.mcpPool = mcpPool
+        self.gatewaySessions = gatewaySessions
     }
 
     private static func formatWholeMetric(_ value: Double, cap: Int) -> String {
@@ -298,11 +369,12 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
 
     public var swapSummaryLabel: String {
         guard host.swapUsedGiB.isFinite else { return "Swap — GB" }
-        let clamped = max(0, host.swapUsedGiB)
+        let clamped = normalizeZero(max(0, host.swapUsedGiB))
         if clamped > HostBudgetContract.maxStorageGiB {
             return "Swap \(Int(HostBudgetContract.maxStorageGiB)).0+ GB"
         }
-        return String(format: "Swap %.1f GB", clamped)
+        let roundedTenth = (clamped * 10).rounded() / 10
+        return String(format: "Swap %.1f GB", normalizeZero(roundedTenth))
     }
 
     public var pressureSummaryLabel: String {
@@ -339,6 +411,55 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
         return "\(active) active · \(fp) MB"
     }
 
+    private static func formatCompactSessionAge(_ rawSeconds: Int) -> String {
+        let s = min(max(0, rawSeconds), HostBudgetContract.maxDurationSeconds)
+        if s < 60 { return "\(s)s" }
+        if s < 3600 { return "\(s / 60)m" }
+        if s < 86_400 {
+            let h = s / 3600
+            let m = (s % 3600) / 60
+            return m > 0 ? "\(h)h \(m)m" : "\(h)h"
+        }
+        return "\(s / 86_400)d"
+    }
+
+    public var gatewayHeadlineLabel: String? {
+        guard let gw = gatewaySessions, gw.maxSessions > 0 else { return nil }
+        let maxCount = HostBudgetContract.maxCount
+        let active = min(max(0, gw.activeSessions), maxCount)
+        let cap = min(max(1, gw.maxSessions), maxCount)
+        let idle = min(max(0, gw.idleSessions), active)
+        let refused503 = min(max(0, gw.recent503Count), maxCount)
+
+        let idlePart: String? = {
+            guard idle > 0 else { return nil }
+            if let oldest = gw.oldestIdleAgeSeconds, oldest >= 0 {
+                return "\(idle) idle (\(Self.formatCompactSessionAge(oldest)))"
+            }
+            return "\(idle) idle"
+        }()
+
+        if gw.isSaturated {
+            let head = refused503 > 0 ? "\(active)/\(cap) full (503)" : "\(active)/\(cap) full"
+            if let idlePart {
+                return "\(head) · \(idlePart)"
+            }
+            return head
+        }
+        if gw.isNearCapacity {
+            let head = "\(active)/\(cap) near cap"
+            if let idlePart {
+                return "\(head) · \(idlePart)"
+            }
+            return head
+        }
+        let head = "\(active)/\(cap) active"
+        if let idlePart {
+            return "\(head) · \(idlePart)"
+        }
+        return head
+    }
+
     public func accessibilitySummary(
         now: Date = Date(),
         staleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter
@@ -352,17 +473,36 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
         if let mcp = mcpHeadlineLabel {
             parts.append("MCP pool \(mcp)")
         }
+        if let gw = gatewayHeadlineLabel {
+            parts.append("Gateway \(gw)")
+        }
         if isStale(now: now, staleAfter: staleAfter) {
             parts.append(freshnessLabel(now: now, staleAfter: staleAfter))
         }
         return parts.joined(separator: ", ")
     }
 
+    fileprivate mutating func normalizeNegativeZeros() {
+        host.internalFreeGiB = normalizeZero(host.internalFreeGiB)
+        host.seagateFreeGiB = normalizeZero(host.seagateFreeGiB)
+        host.swapUsedGiB = normalizeZero(host.swapUsedGiB)
+        host.swapTotalGiB = normalizeZero(host.swapTotalGiB)
+        host.load1 = normalizeZero(host.load1)
+        if var pool = mcpPool {
+            pool.poolFootprintMiB = normalizeZero(pool.poolFootprintMiB)
+            pool.savedMiB = normalizeZero(pool.savedMiB)
+            for idx in pool.backends.indices {
+                pool.backends[idx].physFootprintMiB = normalizeZero(pool.backends[idx].physFootprintMiB)
+            }
+            mcpPool = pool
+        }
+    }
+
     public func validateTelemetry() throws {
         let epoch = generatedAt.timeIntervalSince1970
         guard epoch.isFinite,
               epoch >= HostBudgetContract.minEpochSeconds,
-              epoch <= HostBudgetContract.maxEpochSeconds else {
+              epoch < HostBudgetContract.maxEpochSecondsExclusive else {
             throw HostBudgetCodecError.invalidTelemetry("generatedAt")
         }
 
@@ -401,6 +541,31 @@ public struct HostBudgetSnapshot: Codable, Sendable, Equatable {
             for (idx, backend) in pool.backends.enumerated() {
                 try checkMetric(backend.physFootprintMiB, "mcpPool.backends[\(idx)].physFootprintMiB", max: HostBudgetContract.maxMemoryMiB)
                 try checkCount(backend.openBrowserPages, "mcpPool.backends[\(idx)].openBrowserPages")
+            }
+        }
+
+        if let gw = gatewaySessions {
+            let trimmedName = gw.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty, gw.name.utf8.count <= HostBudgetContract.maxGatewayNameUTF8Bytes else {
+                throw HostBudgetCodecError.invalidTelemetry("gatewaySessions.name")
+            }
+            try checkCount(gw.maxSessions, "gatewaySessions.maxSessions", min: 1)
+            try checkCount(gw.activeSessions, "gatewaySessions.activeSessions")
+            try checkCount(gw.idleSessions, "gatewaySessions.idleSessions", min: 0, max: gw.activeSessions)
+            try checkCount(gw.recent503Count, "gatewaySessions.recent503Count")
+            if let timeout = gw.sessionTimeoutSeconds {
+                try checkCount(timeout, "gatewaySessions.sessionTimeoutSeconds", min: 1, max: HostBudgetContract.maxDurationSeconds)
+            }
+            if let oldest = gw.oldestIdleAgeSeconds {
+                try checkCount(oldest, "gatewaySessions.oldestIdleAgeSeconds", min: 0, max: HostBudgetContract.maxDurationSeconds)
+            }
+            if let last503 = gw.last503At {
+                let ts = last503.timeIntervalSince1970
+                guard ts.isFinite,
+                      ts >= HostBudgetContract.minEpochSeconds,
+                      ts < HostBudgetContract.maxEpochSecondsExclusive else {
+                    throw HostBudgetCodecError.invalidTelemetry("gatewaySessions.last503At")
+                }
             }
         }
     }
@@ -466,11 +631,19 @@ public enum HostBudgetCodecError: Error, Equatable, CustomStringConvertible {
 
 public enum HostBudgetCodec {
     public static func encode(_ snapshot: HostBudgetSnapshot) throws -> Data {
-        try snapshot.validateTelemetry()
+        guard snapshot.schema == HostBudgetContract.schema else {
+            throw HostBudgetCodecError.wrongSchema(snapshot.schema)
+        }
+        guard snapshot.version == HostBudgetContract.version else {
+            throw HostBudgetCodecError.unsupportedVersion(snapshot.version)
+        }
+        var normalized = snapshot
+        normalized.normalizeNegativeZeros()
+        try normalized.validateTelemetry()
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.sortedKeys]
-        let data = try enc.encode(snapshot)
+        let data = try enc.encode(normalized)
         guard data.count <= HostBudgetContract.maxPayloadBytes else {
             throw HostBudgetCodecError.tooLarge(data.count)
         }
@@ -502,13 +675,14 @@ public enum HostBudgetCodec {
             if let d = QuotaCodec.parseDate(s) { return d }
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "invalid ISO-8601 date \(s)"))
         }
-        let decoded: HostBudgetSnapshot
+        var decoded: HostBudgetSnapshot
         do {
             decoded = try dec.decode(HostBudgetSnapshot.self, from: data)
         } catch {
             throw HostBudgetCodecError.malformed
         }
         try decoded.validateTelemetry()
+        decoded.normalizeNegativeZeros()
         return decoded
     }
 }

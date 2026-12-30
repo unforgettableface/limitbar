@@ -140,9 +140,11 @@ func percent(_ any: Any?) -> Double? {
     return x
 }
 
-/// Bar digit: rounded, but 99.6 % must never read as 100 %.
+/// Bar digit: rounded, but 99.6 % must never read as 100 %; nontrapping across non-finite or out-of-range inputs.
 func percentText(_ v: Double?) -> String {
-    guard let v = v else { return "—" }
+    guard let v, v.isFinite else { return "—" }
+    if v <= 0 { return "0" }
+    if v >= 100 { return "100" }
     let r = v.rounded()
     return String(Int(r >= 100 && v < 100 ? 99 : r))
 }

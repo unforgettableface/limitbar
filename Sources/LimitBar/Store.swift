@@ -19,12 +19,38 @@ final class Store: ObservableObject {
 
     /// Legacy menu/panel callers use the selected slot. The publisher reads every slot independently.
     var snaps: [Vendor: Snapshot] {
-        Dictionary(uniqueKeysWithValues: Vendor.allCases.compactMap { vendor in
-            snapshot(vendor, account: accounts.selected(for: vendor)).map { (vendor, $0) }
-        })
+        Self.selectedSnapshots(accounts: accounts, accountSnapshots: accountSnapshots)
     }
     var busy: Set<Vendor> {
         Set(Vendor.allCases.filter { polling.contains(accounts.selected(for: $0)) })
+    }
+
+    static func selectedSnapshots(
+        accounts: CollectorAccounts,
+        accountSnapshots: [ProviderAccountID: Snapshot]
+    ) -> [Vendor: Snapshot] {
+        Dictionary(uniqueKeysWithValues: Vendor.allCases.compactMap { vendor in
+            accountSnapshots[vendor.account(accounts.selected(for: vendor))].map { (vendor, $0) }
+        })
+    }
+
+    static func installedVendors(
+        accounts: CollectorAccounts,
+        accountSnapshots: [ProviderAccountID: Snapshot]
+    ) -> [Vendor] {
+        uniquePools(
+            visibleVendors(accounts: accounts, accountSnapshots: accountSnapshots),
+            accounts: accounts,
+            accountSnapshots: accountSnapshots
+        )
+    }
+
+    func setAccountSnapshotsForTesting(_ next: [ProviderAccountID: Snapshot]) {
+        accountSnapshots = next
+    }
+
+    func setAccountsForTesting(_ next: CollectorAccounts) {
+        accounts = next
     }
 
     func snapshot(_ v: Vendor, account: ProviderAccountID? = nil) -> Snapshot? {
@@ -261,7 +287,13 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Hermetic test override; `nil` in production (`Some(nil)` forces no Duet promo file, `Some(promo)` injects a fixture).
+    static var duetPromoOverrideForTesting: DuetPromo??
+
     static var duetPromo: DuetPromo? {
+        if let override = duetPromoOverrideForTesting {
+            return override
+        }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
         return (try? Data(contentsOf: URL(fileURLWithPath: Store.promoFile)))
             .flatMap { try? dec.decode(DuetPromo.self, from: $0) }
@@ -282,11 +314,19 @@ final class Store: ObservableObject {
     private let missingInterval: TimeInterval = 5 * 60
 
     /// Vendors the panel lists: turned on, and for CLI vendors installed. Missing ones get one quiet line.
-    var installed: [Vendor] { uniquePools(visibleVendors) }
+    var installed: [Vendor] {
+        Self.installedVendors(accounts: accounts, accountSnapshots: accountSnapshots)
+    }
 
     /// The menu-bar toggle applies before choosing one visible representative per pool.
     var inBar: [Vendor] {
-        uniquePools(visibleVendors.filter { ProviderSettings.inBar($0, account: accounts.selected(for: $0)) })
+        Self.uniquePools(
+            Self.visibleVendors(accounts: accounts, accountSnapshots: accountSnapshots).filter {
+                ProviderSettings.inBar($0, account: accounts.selected(for: $0))
+            },
+            accounts: accounts,
+            accountSnapshots: accountSnapshots
+        )
     }
 
     /// Single shared queue projection for both the Limits list and the menu bar.
@@ -295,7 +335,10 @@ final class Store: ObservableObject {
                       barCandidates: inBar)
     }
 
-    private var visibleVendors: [Vendor] {
+    private static func visibleVendors(
+        accounts: CollectorAccounts,
+        accountSnapshots: [ProviderAccountID: Snapshot]
+    ) -> [Vendor] {
         Vendor.allCases.filter { v in
             let id = accounts.selected(for: v)
             guard ProviderSettings.enabled(v, account: id) else { return false }
@@ -304,7 +347,11 @@ final class Store: ObservableObject {
         }
     }
 
-    private func uniquePools(_ vendors: [Vendor]) -> [Vendor] {
+    private static func uniquePools(
+        _ vendors: [Vendor],
+        accounts: CollectorAccounts,
+        accountSnapshots: [ProviderAccountID: Snapshot]
+    ) -> [Vendor] {
         var positions: [UUID: Int] = [:]
         var visible: [Vendor] = []
         for v in vendors {

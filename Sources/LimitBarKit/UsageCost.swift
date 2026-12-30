@@ -273,6 +273,8 @@ public enum UsageCost {
         if amount < 0.005 { return "$0.00" }
         if amount < 0.01 { return "< $0.01" }
         let pfx = approximate ? "~" : ""
+        let cap: Double = 1_000_000_000_000
+        if amount >= cap { return "\(pfx)$1,000,000,000,000+" }
         if amount >= 1000 { return String(format: "%@$%.0f", pfx, amount) }
         return String(format: "%@$%.2f", pfx, amount)
     }
@@ -282,7 +284,9 @@ public enum UsageCost {
     public static func formatWholeUSD(_ amount: Double) -> String {
         guard amount.isFinite, amount > 0.005 else { return "$0" }
         if amount < 1.5 { return "$1" }
-        let rounded = Int(amount.rounded())
+        let cap: Double = 1_000_000_000_000
+        if amount >= cap { return "$1,000,000,000,000+" }
+        let rounded = Int64(amount.rounded())
         return "$\(rounded.formatted())"
     }
 

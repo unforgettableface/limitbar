@@ -2,12 +2,15 @@ import Foundation
 
 /// Text for percentages, resets and ages, identical on every surface.
 public enum QuotaFormat {
-    /// "42%"; 99.6 % never reads as 100 % (the Mac's rule); nil → "—".
+    /// "42%"; 99.6 % never reads as 100 % (the Mac's rule); nil or non-finite → "—".
     public static func percent(_ v: Double?) -> String {
-        guard let v else { return "—" }
+        guard let v, v.isFinite else { return "—" }
         return "\(percentNumber(v))%"
     }
     public static func percentNumber(_ v: Double) -> Int {
+        guard v.isFinite else { return 0 }
+        if v <= 0 { return 0 }
+        if v >= 100 { return 100 }
         let r = v.rounded()
         return Int(r >= 100 && v < 100 ? 99 : r)
     }
@@ -30,9 +33,14 @@ public enum QuotaFormat {
         return "\(verb) in \(duration(r.timeIntervalSince(now)))"
     }
 
-    /// Compact countdown: "45m", "3h 12m", "2d 4h".
+    /// Compact countdown: "45m", "3h 12m", "2d 4h". Nontrapping across non-finite or extreme intervals (including 32-bit watchOS).
     public static func duration(_ seconds: TimeInterval) -> String {
-        let s = max(0, Int(seconds.rounded()))
+        guard seconds.isFinite, seconds > 0 else { return "<1m" }
+        let maxDays: Int64 = 365_000
+        if seconds >= Double(maxDays) * 86_400.0 {
+            return "\(maxDays)+d"
+        }
+        let s = max(Int64(0), Int64(seconds.rounded()))
         let d = s / 86_400, h = (s % 86_400) / 3600, m = (s % 3600) / 60
         if d > 0 { return h > 0 ? "\(d)d \(h)h" : "\(d)d" }
         if h > 0 { return m > 0 ? "\(h)h \(m)m" : "\(h)h" }
@@ -41,16 +49,22 @@ public enum QuotaFormat {
 
     /// "just now", "4 min ago", "2 h ago", "3 days ago", or "clock ahead +…" when future-skewed.
     public static func age(_ date: Date, now: Date) -> String {
+        guard date.timeIntervalSince1970.isFinite, now.timeIntervalSince1970.isFinite else {
+            return "stale"
+        }
         let futureSkew = date.timeIntervalSince(now)
-        if futureSkew > FreshnessPolicy.standard.maxFutureSkew {
+        if futureSkew.isFinite, futureSkew > FreshnessPolicy.standard.maxFutureSkew {
             return "clock ahead +\(duration(futureSkew))"
         }
         let s = max(0, now.timeIntervalSince(date))
+        guard s.isFinite else { return "stale" }
+        let maxDays = 365_000
         switch s {
         case ..<60: return "just now"
         case ..<3600: return "\(Int(s / 60)) min ago"
         case ..<86_400: return "\(Int(s / 3600)) h ago"
         default:
+            if s / 86_400 >= Double(maxDays) { return "\(maxDays)+ days ago" }
             let d = Int(s / 86_400)
             return d == 1 ? "1 day ago" : "\(d) days ago"
         }

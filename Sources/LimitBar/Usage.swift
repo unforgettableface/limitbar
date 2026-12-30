@@ -851,4 +851,13 @@ final class UsageStore: ObservableObject {
 
     /// The panel closed or left Usage: stop reading.
     func pause() { stopped = true; again = false }
+
+    func setSummaryForTesting(_ next: UsageSummary?, reading isReading: Bool = false) {
+        summary = next
+        reading = isReading
+    }
+
+    func setReadingForTesting(_ isReading: Bool) {
+        reading = isReading
+    }
 }

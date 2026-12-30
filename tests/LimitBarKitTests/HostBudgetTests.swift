@@ -366,4 +366,121 @@ struct HostBudgetTests {
         #expect(invalidEval.reason == "defer_invalid_telemetry")
         #expect(invalidEval.allowedSlots == 0)
     }
+
+    @Test("Surfaces self-host gateway 20/20 session saturation (503 despite valid OAuth) and idle-expiry recovery")
+    func gatewaySessionSaturationAndIdleExpiryRecovery() throws {
+        let saturatedJSON = """
+        {
+          "schema": "limitbar.host-budget",
+          "version": 1,
+          "generatedAt": "2026-12-30T19:17:32Z",
+          "tier": "normal",
+          "reason": "ok_normal",
+          "builds": {
+            "activeSlots": 0,
+            "allowedSlots": 2,
+            "activeTargets": 0,
+            "compilerJobs": 4,
+            "scratchTarget": "seagate"
+          },
+          "host": {
+            "internalFreeGiB": 85.0,
+            "seagateMounted": true,
+            "seagateFreeGiB": 245.0,
+            "swapUsedGiB": 2.4,
+            "swapTotalGiB": 4.0,
+            "load1": 3.1,
+            "ncpu": 12
+          },
+          "gatewaySessions": {
+            "name": "dc-all-gateway",
+            "activeSessions": 20,
+            "maxSessions": 20,
+            "idleSessions": 14,
+            "sessionTimeoutSeconds": 1800,
+            "oldestIdleAgeSeconds": 1680,
+            "recent503Count": 6,
+            "last503At": "2026-12-30T19:17:31Z"
+          }
+        }
+        """
+        let now = ISO8601DateFormatter().date(from: "2026-12-30T19:17:40Z")!
+        let saturated = try HostBudgetCodec.decode(Data(saturatedJSON.utf8))
+        let gw = try #require(saturated.gatewaySessions)
+
+        // Build admission remains normal (CPU/disk/swap healthy), while gateway session table saturation is distinct & explicit.
+        #expect(saturated.tier == .normal)
+        #expect(saturated.traySlotLabel == "0/2")
+        #expect(gw.isSaturated == true)
+        #expect(gw.isNearCapacity == false)
+        #expect(gw.estimatedNextExpirySeconds == 120)
+        #expect(saturated.gatewayHeadlineLabel == "20/20 full (503) · 14 idle (28m)")
+        #expect(saturated.accessibilitySummary(now: now).contains("Gateway 20/20 full (503) · 14 idle (28m)"))
+
+        // Round-trip preserves all gateway metadata identically.
+        let roundTrip = try HostBudgetCodec.decode(try HostBudgetCodec.encode(saturated))
+        #expect(roundTrip == saturated)
+
+        // Near-capacity warning before full 20/20 refusal (18/20 = 90%).
+        var nearCap = saturated
+        nearCap.gatewaySessions = HostBudgetGatewaySessions(
+            name: "dc-all-gateway",
+            activeSessions: 18,
+            maxSessions: 20,
+            idleSessions: 10,
+            sessionTimeoutSeconds: 1800,
+            oldestIdleAgeSeconds: 1320,
+            recent503Count: 0,
+            last503At: nil
+        )
+        #expect(nearCap.gatewaySessions?.isSaturated == false)
+        #expect(nearCap.gatewaySessions?.isNearCapacity == true)
+        #expect(nearCap.gatewayHeadlineLabel == "18/20 near cap · 10 idle (22m)")
+
+        // Recovery after idle sessions expire past 30m `sessionTimeout`: 6/20 active, 0 new 503 refusals.
+        var recovered = saturated
+        recovered.generatedAt = now.addingTimeInterval(180)
+        recovered.gatewaySessions = HostBudgetGatewaySessions(
+            name: "dc-all-gateway",
+            activeSessions: 6,
+            maxSessions: 20,
+            idleSessions: 2,
+            sessionTimeoutSeconds: 1800,
+            oldestIdleAgeSeconds: 240,
+            recent503Count: 0,
+            last503At: nil
+        )
+        let recoveredRT = try HostBudgetCodec.decode(try HostBudgetCodec.encode(recovered))
+        #expect(recoveredRT.gatewaySessions?.isSaturated == false)
+        #expect(recoveredRT.gatewaySessions?.isNearCapacity == false)
+        #expect(recoveredRT.gatewaySessions?.estimatedNextExpirySeconds == 1560)
+        #expect(recoveredRT.gatewayHeadlineLabel == "6/20 active · 2 idle (4m)")
+
+        var recoveredNoAge = recoveredRT
+        recoveredNoAge.gatewaySessions?.oldestIdleAgeSeconds = nil
+        #expect(recoveredNoAge.gatewayHeadlineLabel == "6/20 active · 2 idle")
+
+        // Fail-closed telemetry validation for malformed gateway counts/ages.
+        func invalidGateway(_ gwSnap: HostBudgetGatewaySessions) -> HostBudgetSnapshot {
+            var bad = saturated
+            bad.gatewaySessions = gwSnap
+            return bad
+        }
+
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("gatewaySessions.name")) {
+            _ = try HostBudgetCodec.encode(invalidGateway(.init(name: "   ", activeSessions: 1, maxSessions: 20)))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("gatewaySessions.maxSessions")) {
+            _ = try HostBudgetCodec.encode(invalidGateway(.init(name: "dc-all-gateway", activeSessions: 0, maxSessions: 0)))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("gatewaySessions.idleSessions")) {
+            _ = try HostBudgetCodec.encode(invalidGateway(.init(name: "dc-all-gateway", activeSessions: 4, maxSessions: 20, idleSessions: 5)))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("gatewaySessions.oldestIdleAgeSeconds")) {
+            _ = try HostBudgetCodec.encode(invalidGateway(.init(name: "dc-all-gateway", activeSessions: 4, maxSessions: 20, idleSessions: 2, oldestIdleAgeSeconds: -1)))
+        }
+        #expect(throws: HostBudgetCodecError.invalidTelemetry("gatewaySessions.recent503Count")) {
+            _ = try HostBudgetCodec.encode(invalidGateway(.init(name: "dc-all-gateway", activeSessions: 20, maxSessions: 20, recent503Count: -1)))
+        }
+    }
 }

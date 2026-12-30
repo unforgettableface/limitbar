@@ -185,8 +185,8 @@ final class PanelState: ObservableObject {
     enum Range: String { case today, week }
     enum Look: String, CaseIterable { case clear, glass, solid }
 
-    @Published var page: Page { didSet { UserDefaults.standard.set(page.rawValue, forKey: "panelPage") } }
-    @Published var range: Range { didSet { UserDefaults.standard.set(range.rawValue, forKey: "usageRange") } }
+    @Published var page: Page { didSet { defaults.set(page.rawValue, forKey: "panelPage") } }
+    @Published var range: Range { didSet { defaults.set(range.rawValue, forKey: "usageRange") } }
     /// Shared by Limits and the menu bar. Keep the original key for existing installations.
     @Published var sort: ProviderSort { didSet { defaults.set(sort.rawValue, forKey: "limitsSort") } }
     private let defaults: UserDefaults
@@ -201,14 +201,14 @@ final class PanelState: ObservableObject {
     /// Panel backdrop material: Clear (ultra-transparent Liquid Glass), Glass (frosted), or Solid (opaque).
     @Published var look: Look {
         didSet {
-            UserDefaults.standard.set(look.rawValue, forKey: "panelLook")
-            UserDefaults.standard.set(look == .solid, forKey: "panelSolid")
+            defaults.set(look.rawValue, forKey: "panelLook")
+            defaults.set(look == .solid, forKey: "panelSolid")
         }
     }
     var solid: Bool { look == .solid }
     /// Optional jewel-fine rainbow rim around the panel edge; off by default and separate from Clear/Glass/Solid.
-    @Published var edgeGlow = UserDefaults.standard.bool(forKey: "panelEdgeGlow") {
-        didSet { UserDefaults.standard.set(edgeGlow, forKey: "panelEdgeGlow") }
+    @Published var edgeGlow: Bool {
+        didSet { defaults.set(edgeGlow, forKey: "panelEdgeGlow") }
     }
     /// The panel is on screen (periodic countdown updates and optional rim drift only run while open).
     @Published var visible = false
@@ -217,14 +217,15 @@ final class PanelState: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        page = Page(rawValue: UserDefaults.standard.string(forKey: "panelPage") ?? "") ?? .limits
-        range = Range(rawValue: UserDefaults.standard.string(forKey: "usageRange") ?? "") ?? .week
+        page = Page(rawValue: defaults.string(forKey: "panelPage") ?? "") ?? .limits
+        range = Range(rawValue: defaults.string(forKey: "usageRange") ?? "") ?? .week
         sort = ProviderSort(rawValue: defaults.string(forKey: "limitsSort") ?? "") ?? .standard
-        if let raw = UserDefaults.standard.string(forKey: "panelLook"), let saved = Look(rawValue: raw) {
+        if let raw = defaults.string(forKey: "panelLook"), let saved = Look(rawValue: raw) {
             look = saved
         } else {
-            look = UserDefaults.standard.bool(forKey: "panelSolid") ? .solid : .glass
+            look = defaults.bool(forKey: "panelSolid") ? .solid : .glass
         }
+        edgeGlow = defaults.bool(forKey: "panelEdgeGlow")
     }
 }
 
@@ -597,42 +598,59 @@ private struct Segmented<T: Hashable>: View {
 
 // MARK: - Usage page: tokens, API-equivalent costs, Duet promo credit, and quota plan value
 
-private struct DuetPromoSummary {
+struct DuetPromoSummary: Equatable {
     var spentText: String
     var usedPercent: Double?
     var detailText: String?
     var statusNote: String?
 }
 
-private struct UsagePage: View {
-    @ObservedObject var store: Store
-    @ObservedObject var usage: UsageStore
-    @ObservedObject var ui: PanelState
-
-    private var cliVendors: [Vendor] {
+/// Shared projection used by both `UsagePage` and `PanelUsageLayoutKey` so layout invalidation tracks
+/// every real row-identity, order, visibility, wrapped-content, empty-to-populated, and stale/recovery delta
+/// while ignoring ordinary token/dollar total ticks and background spinner toggles.
+enum UsageLayoutProjection {
+    static func cliVendors(installed: [Vendor]) -> [Vendor] {
         Vendor.cliCases.filter { v in
             if v == .claude {
-                return store.installed.contains(.claude) || store.installed.contains(.duet)
+                return installed.contains(.claude) || installed.contains(.duet)
             }
-            return store.installed.contains(v)
+            return installed.contains(v)
         }
     }
 
-    private var webQuotaVendors: [Vendor] {
-        store.installed.filter { $0.kind == .web && store.snaps[$0] != nil }
+    static func webQuotaVendors(installed: [Vendor], snaps: [Vendor: Snapshot]) -> [Vendor] {
+        installed.filter { $0.kind == .web && snaps[$0] != nil }
     }
 
-    private func planFor(_ v: Vendor) -> String {
+    static func plan(for v: Vendor, snaps: [Vendor: Snapshot]) -> String {
         if v == .claude {
-            let c = store.snaps[.claude]?.plan ?? ""
-            return !c.isEmpty ? c : (store.snaps[.duet]?.plan ?? "")
+            let c = snaps[.claude]?.plan ?? ""
+            return !c.isEmpty ? c : (snaps[.duet]?.plan ?? "")
         }
-        return store.snaps[v]?.plan ?? ""
+        return snaps[v]?.plan ?? ""
     }
 
-    private func duetPromoSummary() -> DuetPromoSummary? {
-        guard ProviderSettings.enabled(.claude), ProviderSettings.duetPromoActive() else { return nil }
-        let now = Date()
+    static func sectionSubtitle(vendor: Vendor, plan: String) -> String {
+        guard !plan.isEmpty else { return vendor.product }
+        if let m = UsageCost.planMonthlyUSD(vendorRaw: vendor.rawValue, plan: plan), m.monthly > 0, !m.inferred {
+            return "\(plan) · $\(Int(m.monthly))/mo"
+        }
+        return plan
+    }
+
+    static func totalWebWeeklyUSD(webs: [Vendor], snaps: [Vendor: Snapshot]) -> Double {
+        webs.reduce(0.0) { sum, v in
+            let snap = snaps[v]
+            let weekWin = snap?.windows.first(where: { $0.short == "w" }) ?? snap?.bar
+            let hasDaily = snap?.windows.contains(where: { $0.short == "24h" || $0.label.caseInsensitiveCompare("Day") == .orderedSame }) ?? false
+            let share = UsageCost.quotaWeeklyShareUSD(vendorRaw: v.rawValue, plan: snap?.plan ?? "",
+                                                      weeklyUsedPercent: weekWin?.used, hasDailyWindow: hasDaily)
+            return sum + (share?.usd ?? 0)
+        }
+    }
+
+    static func duetPromoSummary(snaps: [Vendor: Snapshot], now: Date = Date()) -> DuetPromoSummary? {
+        guard ProviderSettings.enabled(.claude), ProviderSettings.duetPromoActive(now: now) else { return nil }
         if let p = Store.duetPromo, now < (p.endsAt ?? DuetPromo.fallbackPromoCutoff), p.total > 0, p.left <= p.total {
             let spent = max(0, p.total - p.left)
             let pct = p.utilization ?? (spent / p.total * 100)
@@ -644,36 +662,196 @@ private struct UsagePage: View {
                 statusNote: nil
             )
         }
-        if let d = store.snaps[.duet] {
+        if let d = snaps[.duet] {
             if let x = d.extras?.first(where: isDuetPromoExtra) {
                 let pct = d.windows.first(where: { $0.label == "Duet" })?.used
                 let right = pct.map { "\(percentText($0))% used" } ?? x.value
                 let detail = [x.value, x.footnote].compactMap { $0 }.joined(separator: " · ")
                 return DuetPromoSummary(spentText: right, usedPercent: pct, detailText: detail, statusNote: nil)
             }
-            if let note = d.notes.first(where: { $0.hasPrefix("Weekly promotional credit") }) {
+            if let note = d.notes.first(where: {
+                $0.hasPrefix("Weekly promotional credit") || $0.contains("session expired")
+            }) {
                 return DuetPromoSummary(spentText: "", usedPercent: nil, detailText: nil, statusNote: note)
+            }
+            if let err = d.error, !err.isEmpty {
+                return DuetPromoSummary(spentText: "", usedPercent: nil, detailText: nil, statusNote: err)
             }
         }
         return nil
     }
+}
+
+/// Structural layout signature for `UsagePage`. Collapses to `.inactive` whenever `page != .usage`.
+/// While on `Usage`, ordinary token/dollar/call-count increments and `reading` spinner toggles leave this key
+/// equal (`0` `fittingSize` passes), whereas empty-to-populated, range switches, model row additions/removals/reorders,
+/// provider visibility, wrapped Duet/unreported text, and stale/expired-to-recovered transitions emit immediately.
+struct PanelUsageLayoutKey: Equatable {
+    struct DuetPromoLayoutSignature: Equatable {
+        var statusNote: String?
+        var hasMeter: Bool
+        var detailText: String?
+    }
+
+    struct CLISectionSignature: Equatable {
+        enum ContentState: Equatable {
+            case pending
+            case unreported
+            case reported
+        }
+        var vendor: Vendor
+        var subtitle: String
+        var contentState: ContentState
+        var modelIDs: [String]
+        var duetPromo: DuetPromoLayoutSignature?
+    }
+
+    struct WebRowSignature: Equatable {
+        var vendor: Vendor
+        var plan: String
+        var state: VendorState?
+        var isStaleReading: Bool
+        var hasWeeklyShare: Bool
+        var hasDollarExtra: Bool
+    }
+
+    var isActiveUsagePage: Bool
+    var range: PanelState.Range
+    var activeDayKeys: [String]
+    var showsReadingLogsPlaceholder: Bool
+    var cliSections: [CLISectionSignature]
+    var webRows: [WebRowSignature]
+    var showsEmptyProvidersCard: Bool
+
+    static let inactive = PanelUsageLayoutKey(
+        isActiveUsagePage: false,
+        range: .week,
+        activeDayKeys: [],
+        showsReadingLogsPlaceholder: false,
+        cliSections: [],
+        webRows: [],
+        showsEmptyProvidersCard: false
+    )
+
+    init(
+        isActiveUsagePage: Bool,
+        range: PanelState.Range,
+        activeDayKeys: [String],
+        showsReadingLogsPlaceholder: Bool,
+        cliSections: [CLISectionSignature],
+        webRows: [WebRowSignature],
+        showsEmptyProvidersCard: Bool
+    ) {
+        self.isActiveUsagePage = isActiveUsagePage
+        self.range = range
+        self.activeDayKeys = activeDayKeys
+        self.showsReadingLogsPlaceholder = showsReadingLogsPlaceholder
+        self.cliSections = cliSections
+        self.webRows = webRows
+        self.showsEmptyProvidersCard = showsEmptyProvidersCard
+    }
+
+    init(
+        page: PanelState.Page,
+        range: PanelState.Range,
+        summary: UsageSummary?,
+        reading: Bool,
+        accounts: CollectorAccounts,
+        accountSnapshots: [ProviderAccountID: Snapshot]
+    ) {
+        guard page == .usage else {
+            self = .inactive
+            return
+        }
+        let installed = Store.installedVendors(accounts: accounts, accountSnapshots: accountSnapshots)
+        let snaps = Store.selectedSnapshots(accounts: accounts, accountSnapshots: accountSnapshots)
+        let window = summary?.days ?? UsageDays.window()
+        let days = window.map(\.key)
+        let shown = range == .week ? days : (days.last.map { [$0] } ?? [])
+        let clis = UsageLayoutProjection.cliVendors(installed: installed)
+        let webs = UsageLayoutProjection.webQuotaVendors(installed: installed, snaps: snaps)
+        let totalWebWeekly = UsageLayoutProjection.totalWebWeeklyUSD(webs: webs, snaps: snaps)
+        let duet = UsageLayoutProjection.duetPromoSummary(snaps: snaps)
+        let duetSig = duet.map {
+            DuetPromoLayoutSignature(
+                statusNote: $0.statusNote,
+                hasMeter: $0.usedPercent != nil,
+                detailText: $0.detailText
+            )
+        }
+
+        self.isActiveUsagePage = true
+        self.range = range
+        self.activeDayKeys = shown
+        self.showsReadingLogsPlaceholder = (summary == nil && reading && totalWebWeekly <= 0)
+        self.cliSections = clis.map { v in
+            let plan = UsageLayoutProjection.plan(for: v, snaps: snaps)
+            let subtitle = UsageLayoutProjection.sectionSubtitle(vendor: v, plan: plan)
+            let vendorUsage = summary?.vendors[v]
+            let contentState: CLISectionSignature.ContentState
+            let modelIDs: [String]
+            if let u = vendorUsage {
+                if !u.reported {
+                    contentState = .unreported
+                    modelIDs = []
+                } else {
+                    contentState = .reported
+                    modelIDs = u.models(shown).map(\.model)
+                }
+            } else {
+                contentState = .pending
+                modelIDs = []
+            }
+            return CLISectionSignature(
+                vendor: v,
+                subtitle: subtitle,
+                contentState: contentState,
+                modelIDs: modelIDs,
+                duetPromo: v == .claude ? duetSig : nil
+            )
+        }
+        self.webRows = webs.map { v in
+            let snap = snaps[v]
+            let weekWin = snap?.windows.first(where: { $0.short == "w" }) ?? snap?.bar
+            let hasDaily = snap?.windows.contains(where: {
+                $0.short == "24h" || $0.label.caseInsensitiveCompare("Day") == .orderedSame
+            }) ?? false
+            let share = UsageCost.quotaWeeklyShareUSD(
+                vendorRaw: v.rawValue,
+                plan: snap?.plan ?? "",
+                weeklyUsedPercent: (weekWin?.resetPassed == true) ? nil : weekWin?.used,
+                hasDailyWindow: hasDaily
+            )
+            let dollarExtra = snap?.extras?.first(where: { $0.value.contains("$") })
+            return WebRowSignature(
+                vendor: v,
+                plan: snap?.plan ?? "",
+                state: snap?.state,
+                isStaleReading: isStale(snap),
+                hasWeeklyShare: share != nil,
+                hasDollarExtra: dollarExtra != nil
+            )
+        }
+        self.showsEmptyProvidersCard = clis.isEmpty && webs.isEmpty
+    }
+}
+
+private struct UsagePage: View {
+    @ObservedObject var store: Store
+    @ObservedObject var usage: UsageStore
+    @ObservedObject var ui: PanelState
 
     var body: some View {
-        let window = UsageDays.window(), days = window.map(\.key)
+        let installed = store.installed
+        let snaps = store.snaps
+        let window = usage.summary?.days ?? UsageDays.window(), days = window.map(\.key)
         let shown = ui.range == .week ? days : [days.last!]
-        let clis = cliVendors
-        let webs = webQuotaVendors
+        let clis = UsageLayoutProjection.cliVendors(installed: installed)
+        let webs = UsageLayoutProjection.webQuotaVendors(installed: installed, snaps: snaps)
         let totalCLIUSD = clis.reduce(0.0) { $0 + (usage.summary?.vendors[$1]?.estimatedCostUSD(shown) ?? 0) }
-        let totalWebWeeklyUSD = webs.reduce(0.0) { sum, v in
-            let snap = store.snaps[v]
-            let weekWin = snap?.windows.first(where: { $0.short == "w" }) ?? snap?.bar
-            let hasDaily = snap?.windows.contains(where: { $0.short == "24h" || $0.label.caseInsensitiveCompare("Day") == .orderedSame }) ?? false
-            let share = UsageCost.quotaWeeklyShareUSD(vendorRaw: v.rawValue, plan: snap?.plan ?? "",
-                                                      weeklyUsedPercent: weekWin?.used, hasDailyWindow: hasDaily)
-            return sum + (share?.usd ?? 0)
-        }
+        let totalWebWeeklyUSD = UsageLayoutProjection.totalWebWeeklyUSD(webs: webs, snaps: snaps)
         let totalValueUSD = totalCLIUSD + (ui.range == .week ? totalWebWeeklyUSD : totalWebWeeklyUSD / 7.0)
-        let duetSummary = duetPromoSummary()
+        let duetSummary = UsageLayoutProjection.duetPromoSummary(snaps: snaps)
 
         VStack(spacing: PanelSurface.cardSpacing) {
             HStack(alignment: .center, spacing: 8) {
@@ -706,14 +884,15 @@ private struct UsagePage: View {
             .panelCard()
 
             ForEach(clis, id: \.self) { v in
-                UsageSection(vendor: v, plan: planFor(v), usage: usage.summary?.vendors[v],
+                UsageSection(vendor: v, plan: UsageLayoutProjection.plan(for: v, snaps: snaps),
+                             usage: usage.summary?.vendors[v],
                              duetPromo: v == .claude ? duetSummary : nil,
                              window: window, shown: shown, week: ui.range == .week, reading: usage.reading)
                     .panelCard()
             }
 
             if !webs.isEmpty {
-                QuotaCostsCard(vendors: webs, snaps: store.snaps)
+                QuotaCostsCard(vendors: webs, snaps: snaps)
                     .panelCard()
             }
 
@@ -743,11 +922,7 @@ private struct UsageSection: View {
     let reading: Bool
 
     private var subtitle: String {
-        guard !plan.isEmpty else { return vendor.product }
-        if let m = UsageCost.planMonthlyUSD(vendorRaw: vendor.rawValue, plan: plan), m.monthly > 0, !m.inferred {
-            return "\(plan) · $\(Int(m.monthly))/mo"
-        }
-        return plan
+        UsageLayoutProjection.sectionSubtitle(vendor: vendor, plan: plan)
     }
 
     var body: some View {
@@ -1762,7 +1937,9 @@ private struct VendorSection: View {
     private var ageText: String {
         if busy && snap?.measuredAt == nil { return "reading…" }
         guard let m = snap?.measuredAt else { return "" }
-        let s = Int(Date().timeIntervalSince(m))
+        let raw = Date().timeIntervalSince(m)
+        guard raw.isFinite else { return "" }
+        let s = Int(min(max(0, raw), Double(365_000 * 86_400)))
         let t = s < 60 ? "just now" : s < 3600 ? "\(s / 60) min ago" : s < 86400 ? "\(s / 3600) h ago" : "\(s / 86400) d ago"
         return (snap?.state == .ok && !isStale(snap) ? "updated " : "last good ") + t
     }
@@ -1936,6 +2113,25 @@ private struct HostBudgetPillCard: View {
                     Text(mcpText)
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Ink.detail)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.top, 6)
+                .opacity(stale ? 0.72 : 1.0)
+            }
+
+            if let gatewayText = budget.gatewayHeadlineLabel {
+                let gatewaySaturated = !stale && budget.gatewaySessions?.isSaturated == true
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Gateway")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Ink.main)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: 6)
+                    Text(gatewayText)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(gatewaySaturated ? Ink.hot : Ink.detail)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }

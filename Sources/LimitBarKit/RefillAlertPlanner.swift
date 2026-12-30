@@ -112,7 +112,17 @@ public struct RefillAlertDedupeLedger: Codable, Equatable, Sendable {
     /// Rounds `resetsAt` to a 5-minute bucket so 10–30 second server timestamp drift never triggers a duplicate nudge
     /// for the same refill cycle.
     public static func cycleKey(providerKey: String, windowID: String, kind: RefillAlertKind, resetsAt: Date) -> String {
-        let bucket = Int((resetsAt.timeIntervalSince1970 / 300.0).rounded())
+        let raw = (resetsAt.timeIntervalSince1970 / 300.0).rounded()
+        let bucket: Int64
+        if !raw.isFinite {
+            bucket = 0
+        } else if raw >= Double(Int64.max / 2) {
+            bucket = Int64.max / 2
+        } else if raw <= Double(Int64.min / 2) {
+            bucket = Int64.min / 2
+        } else {
+            bucket = Int64(raw)
+        }
         return "\(providerKey)|\(windowID)|\(kind.rawValue)|\(bucket)"
     }
 }

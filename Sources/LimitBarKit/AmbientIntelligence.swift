@@ -606,6 +606,12 @@ public enum AmbientIntelligence {
 
     // MARK: 2. Next Reset & Lifecycle Timeline (Quota Reset vs Promo Expiry vs Subscription Renewal)
 
+    private static func safeMinuteBucket(_ date: Date) -> Int64? {
+        let m = (date.timeIntervalSince1970 / 60.0).rounded(.down)
+        guard m.isFinite, m >= Double(Int64.min / 2), m <= Double(Int64.max / 2) else { return nil }
+        return Int64(m)
+    }
+
     public static func lifecycleEvents(
         readings: [ProviderReading],
         banked: [BankedReset],
@@ -623,10 +629,10 @@ public enum AmbientIntelligence {
 
             // 1. Recurring quota window resets (distinct from promo credit windows)
             for w in q.windows {
-                guard let effective = w.effectiveReset, effective > now else { continue }
+                guard let effective = w.effectiveReset, effective > now,
+                      let minuteBucket = safeMinuteBucket(effective) else { continue }
                 let isPromoWindow = w.period == .credit || ClaudeDuetMerge.isDuetWindow(w)
                 let kind: LifecycleEventKind = isPromoWindow ? .promoCreditExpiry : .quotaReset
-                let minuteBucket = Int(effective.timeIntervalSince1970 / 60)
                 let key = "\(kind.rawValue)|\(q.id.rawValue)|\(minuteBucket)"
                 guard seen.insert(key).inserted else { continue }
                 let left = effective.timeIntervalSince(now)
@@ -647,8 +653,8 @@ public enum AmbientIntelligence {
 
             // 2. Explicit promotional credit expiration (e.g., Duet promo end date, Kiro bonus expiry).
             // Uses the exact same dedup key namespace as `.promoCreditExpiry` windows so identical timestamps never duplicate.
-            if let promoExp = q.promoExpiresAt, promoExp > now {
-                let minuteBucket = Int(promoExp.timeIntervalSince1970 / 60)
+            if let promoExp = q.promoExpiresAt, promoExp > now,
+               let minuteBucket = safeMinuteBucket(promoExp) {
                 let key = "\(LifecycleEventKind.promoCreditExpiry.rawValue)|\(q.id.rawValue)|\(minuteBucket)"
                 if seen.insert(key).inserted {
                     events.append(LifecycleEvent(
@@ -684,8 +690,9 @@ public enum AmbientIntelligence {
             }
 
             // 3. Explicit subscription renewal date (distinct from quota reset!)
-            if let renewal = q.subscriptionRenewalAt, renewal > now {
-                let key = "renewal|\(q.id.rawValue)|\(Int(renewal.timeIntervalSince1970 / 60))"
+            if let renewal = q.subscriptionRenewalAt, renewal > now,
+               let renewalBucket = safeMinuteBucket(renewal) {
+                let key = "renewal|\(q.id.rawValue)|\(renewalBucket)"
                 if seen.insert(key).inserted {
                     events.append(LifecycleEvent(
                         id: key,
