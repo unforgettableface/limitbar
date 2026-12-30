@@ -2,7 +2,18 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 30, 2026 — Reconciled Porter Takeout + Roomies V33 + PR #7/#8/#9)
+## State (December 30, 2026 — Roomies Mac `15663a6` refreshed, Swift 6 `SyncAgent` fix & Pigeon canonical-origin docs)
+
+- **Branch & commits:** Built on `origin/main` `15663a6479419366ba021a892b5eba125a24701e` (Porter Takeout `23f5e7a` + Roomies V33 `ce78c95` + PR #7/#8/#9 + scoped resume receipts). Follow-up commit on `agy/porter-pigeon-canonical-docs-20261229` (promoted to `origin/main`) adds:
+  - **Swift 6 strict-concurrency fix (`Companion/MacSync/LimitBarSync.swift`):** Annotated `enum SyncAgent` with `@MainActor` so PR #8's cached `ISO8601DateFormatter` compiles cleanly under `SWIFT_VERSION = 6.0` (all callers are already `@MainActor`; zero locks or unsafe escapes).
+  - **Strict canonical-origin contract for Pigeon (`docs/PORTER.md`):** Documented that `porter_verify_resume` intentionally rejects capability aliases (`roomies.muse`, `ring`, `google.takeout`) and provided the complete capability-to-canonical-origin mapping table (`ScopedAuthResult.destination`). Live Porter broker (`~/.local/bin/porter` `f2a4edba...` + `local.porter.broker`) was NOT reworked.
+- **Installed Roomies Mac apps & rollback proof (no iPhone/Watch reinstalls):**
+  - Refreshed `/Applications/LimitBar.app` (`1.1.0`, strict ad-hoc signed, `sha256: 58f2aa514590823f8b29ad25eb032fdb5a81650ac3a4b132b8754d09566080f7`, PR #9 serialized `WebFetcher` pool + DOM unload) and `/Applications/LimitBar Sync.app` (`33`, Apple Development `TeamIdentifier=N3R66NCB7T`, `Production` CloudKit, `sha256: 63b8fcf3b478cb2c7e7a6ea01cb08a3129a43b55d06cadde0e3559f190b2fe5f`, PR #8 stat-gated `LimitBarSync` + `DispatchSourceFileSystemObject` + scoped QoS).
+  - Prior V33 Mac apps (`LimitBar.app` `16e926a5...`, `LimitBar Sync.app` `42c83569...`) and defaults plist (`235408c2...`) backed up externally; rollback drill and re-activation both verified live with intact user defaults (`limitsSort = weekSoonest`, `provider.gemini.bar = 0`, `provider.devin.bar = 1`), `LimitBarSync --diagnose` (`syncErrorKind: none`), Production CloudKit `--once` & `--fetch` (`records: 1, rejected: 0`), and `porter inspect --destination roomies.muse` (`authenticated`).
+- **Ring Flow 3 prepared session:**
+  - Reused existing `primary-email` Keychain enrollment (zero re-enrollment; legacy Dec 28 `prt_ses_2650e0ffe486423a.json` was already cancelled under `prt_rcpt_d381d1084496a5e0` and lacked the newer `preTriggerEmailMessageIDs` field).
+  - Fresh live `porter mcp` run (`prt_ses_1257d77ce6e0cc7b`, `prt_rcpt_69158a6c7fa16b52`) opened tracked Chrome tab `440254274:440255879` and halted at `status: "human_required"` (`passkey_user_presence` / `passkey_requires_human`). Clicking Ring's `"Sign in with a passkey"` surfaced Chrome's `"Use a saved passkey for ring.com"` sheet (offering **Apple Passwords** and **Google Password Manager**), left open in the background without stealing focus for owner Touch ID approval + `porter resume --session prt_ses_1257d77ce6e0cc7b`.
+- **Previous reconciled state (`15663a6`, December 30, 2026):**
 
 - **Branch & version:** `agy/porter-roomies-v33-reconciled-20261229` reconciles tested Porter Google Takeout commit `23f5e7a` (`origin/agy/porter-google-takeout-20261228`) with Roomies V33 lineage `ce78c95` (`origin/agy/roomies-v33-menu-queue-20261229`, containing `test/roomies-V33` `ef2f76b`, PR #7 `3c96932`, and Mac menu-bar `ProviderQueue` sort `873d2206`), PR #8 `8645d8a` (stat-gated `LimitBarSync`, scoped QoS, WebKit teardown, `build-app.sh` scratch fallback, precompiled OTP regexes in `scripts/porter-messages-helper.py`), and PR #9 `9391304` (serialized `WebFetcher` `WKWebView` queue adapted to multi-account `ProviderAccountID`, DOM unload on teardown, `/api/organizations` Duet discovery), retaining 100% of existing account, quota, chart, and picker/menu-queue behavior.
 - **Porter additions in this reconciled commit:**
@@ -27,12 +38,14 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - The original Porter reconnect URL still refers to the original slot. Native account reauthentication takes an explicit account ID.
 - `WebFetcher` serializes hidden `WKWebView` usage fetches one at a time keyed by `ProviderAccountID` (never vendor-only), and cancels both queued and active requests cleanly per account slot.
 - `porter_verify_resume` always writes a redacted `0600` receipt linked to `source_receipt_id` and fails closed on cancelled sessions (`session_cancelled`), never exposing raw `prt_res_` tokens on disk.
+- Strict canonical-origin validation on `porter_verify_resume` is kept intentionally fail-closed: callers (including Pigeon) must pass `ScopedAuthResult.destination` verbatim (mapped in `docs/PORTER.md`), never a capability alias.
+- `enum SyncAgent` in `Companion/MacSync/LimitBarSync.swift` is `@MainActor`-isolated so PR #8's cached `ISO8601DateFormatter` compiles cleanly under Swift 6 strict concurrency.
 
 ## Next
 
-1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
-2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
-3. Optional: update `/Applications/LimitBar.app` with the PR #8/#9 `WebFetcher` serialization build during the next Roomies Mac app window (running V33 `ce78c95` app remains untouched by this broker-only install).
+1. Complete owner Touch ID / passkey approval on prepared Ring background tab `440254274:440255879` (Apple Passwords or Google Password Manager) and run `~/.local/bin/porter resume --session prt_ses_1257d77ce6e0cc7b` to finish Ring Flow 3 live SMS/readback verification.
+2. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
+3. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
 
 ## Previous V33 candidate state (December 29, 2026 — Reconciled V33 candidate + Mac menu bar queue sort)
 

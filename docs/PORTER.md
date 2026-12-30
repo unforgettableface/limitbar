@@ -48,7 +48,7 @@ Launch the stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, serve
 | `porter_inspect` | `destination` | `app_bundle_id`, `account_alias` | `ActiveSurfaceContext` (redacted active app/window, origin, `authState`, `challengeKind`, `grantClassification`, `requestedScopes`). |
 | `porter_authenticate` | `destination` | `app_bundle_id`, `account_alias`, `caller_agent`, `intent` (`recover_session` \| `authenticate`), `idempotency_key`, `wait_for_human_seconds`, `otp_timeout_seconds` | `ScopedAuthResult` (`sessionID`, `status`, `challengeKind`, `grantClassification`, `accountMatch`, `resumeToken`, `resumeExpiresAt`, `preparedHumanStep`, `readback`, `receiptID`, `refusalReason`). |
 | `porter_status` | `session_id` | — | Current redacted `ScopedAuthResult` for a pending or completed session. |
-| `porter_verify_resume` | `resume_token` | `caller_agent`, `destination` | `ResumeVerificationResult` (`valid`, `sessionID`, `destination`, `callerAgent`, live `readback`, `receiptID`, `reason`). Fails closed on expired, tampered, cancelled, wrong-caller, or wrong-destination tokens and persists a redacted `0600` scoped resume receipt (linking `source_receipt_id` and preserving readiness metadata without ever writing the raw token). |
+| `porter_verify_resume` | `resume_token` | `caller_agent`, `destination` | `ResumeVerificationResult` (`valid`, `sessionID`, `destination`, `callerAgent`, live `readback`, `receiptID`, `reason`). Enforces strict canonical-origin validation (`destination` must match `ScopedAuthResult.destination`, NOT a capability alias like `roomies.muse` or `ring`). Fails closed on expired, tampered, cancelled, wrong-caller, or wrong-destination tokens and persists a redacted `0600` scoped resume receipt (linking `source_receipt_id` and preserving readiness metadata without ever writing the raw token). |
 | `porter_cancel` | `session_id` | — | Aborts pending OTP claims, deletes ephemeral Keychain entries, closes tracked surfaces, writes cancelled receipt. |
 | `porter_list_capabilities` | — | — | Minimal declarative `ProviderCapability` table. |
 
@@ -98,9 +98,29 @@ Pigeon already enforces single-submission `armed()` ledgers, `fcntl.flock` turn 
    {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"porter_authenticate","arguments":{"caller_agent":"pigeon","destination":"<origin>","app_bundle_id":"<bundle_id>","account_alias":"primary-email","intent":"recover_session","idempotency_key":"<turn_id>"}}}
    ```
 3. **Scoped handoff & readback verification:**
-   - On `status == "authenticated"`: Pigeon stores only `(sessionID, resumeToken, receiptID)` in turn state and verifies readiness with `porter_verify_resume` before dispatching the task. No credentials or OTP codes ever cross into Council logs, transcripts, or Warehouse.
+   - On `status == "authenticated"`: Pigeon stores `(sessionID, destination, resumeToken, receiptID)` in turn state and verifies readiness with `porter_verify_resume` before dispatching the task. **Always pass `ScopedAuthResult.destination` verbatim (the canonical primary origin, never a capability alias)** — Porter intentionally keeps canonical-origin validation strict on `porter_verify_resume`, so passing `"roomies.muse"`, `"ring"`, or `"google.takeout"` fails closed with `valid: false`, `reason: "invalid_expired_or_wrong_scope"` and writes a redacted `0600` refusal receipt. No credentials or OTP codes ever cross into Council logs, transcripts, or Warehouse.
    - On `status == "human_required"`: Pigeon surfaces ONLY `preparedHumanStep` (already redacted by `PorterRedactor`) through Council's single-nudge arbitration and polls `porter_status` (or invokes `porter resume --session <sessionID>`) until Porter automatically completes after owner approval.
    - On turn abort/timeout: Pigeon calls `porter_cancel(session_id)` to immediately revoke in-flight OTP claims and close tracked surfaces.
+
+#### Pigeon Capability-to-Canonical-Origin Mapping
+
+`porter_inspect` and `porter_authenticate` accept either a capability ID or an allowed origin/URL. `porter_authenticate` always mints the scoped `resume_token` bound to `allowedOrigins[0]` (returned in `ScopedAuthResult.destination`). Pigeon must pass that canonical origin verbatim to `porter_verify_resume`:
+
+| Capability ID (Input Alias) | Canonical Origin (`ScopedAuthResult.destination`) |
+| --- | --- |
+| `roomies.muse` | `https://muse.ai` |
+| `roomies.devin` | `https://app.devin.ai` |
+| `roomies.cursor` | `https://cursor.com` |
+| `roomies.openrouter` | `https://openrouter.ai` |
+| `roomies.grokbot` | `https://grok.com` |
+| `roomies.geminiapp` | `https://gemini.google.com` |
+| `roomies.duet` | `https://claude.ai` |
+| `publicpaper` | `https://publicpaper.org` |
+| `vercel` | `https://vercel.com` |
+| `ring` | `https://ring.com` |
+| `github` | `https://github.com` |
+| `google.takeout` | `https://takeout.google.com` |
+| `generic.<host>` | `https://<host>` |
 
 ---
 
@@ -139,6 +159,8 @@ All receipts below are stored privately outside Git with `0600` permissions and 
 - **Live Ring login boundary (`prt_rcpt_9ce003a73a24dff6`, session `prt_ses_51e2df39e3698ed2`):**
   - Porter opened one tracked disposable Chrome tab (`chrome:440254274:440255555`) to `https://ring.com/users/sign_in`, submitted the enrolled email on Step 1, verified live account binding (`accountMatch: "matched"`), captured pre-trigger `preTriggerMessagesRowID: 311945`, classified Ring's `Enter Password` step with macOS iCloud Passwords AutoFill ready as `challengeKind: "password_keychain"` (`status: "human_required"`), and preserved the platform Touch ID / password boundary.
   - Per owner instruction, the live Touch ID password unlock step was skipped; `porter cancel --session prt_ses_51e2df39e3698ed2` closed the disposable Ring tab cleanly without touching pre-existing tabs. End-to-end SMS/iMessage OTP extraction, recipient binding, single-submission arming, and readback are additionally verified in `EndToEndOTPFlowTests.messagesOTPFlowRejectsWrongRecipientAndAuthenticatesOnFreshSMS` and `WrongRecipientTests.messagesOTPRejectsWrongRecipientAndWrongBrand`.
+- **Follow-up Ring passkey resume (`prt_rcpt_69158a6c7fa16b52`, session `prt_ses_1257d77ce6e0cc7b`, 2026-12-30 UTC):**
+  - Reusing the existing `primary-email` Keychain enrollment (zero re-enrollment; legacy Dec 28 `prt_ses_2650e0ffe486423a.json` was already cancelled under `prt_rcpt_d381d1084496a5e0` and lacked the newer `preTriggerEmailMessageIDs` field), live `porter mcp` opened tracked Chrome tab `440254274:440255879` and halted cleanly at `status: "human_required"`, `challengeKind: "passkey_user_presence"`, `refusalReason: "passkey_requires_human"`. Clicking Ring's `"Sign in with a passkey"` button surfaced Chrome's `"Use a saved passkey for ring.com"` sheet (offering **Apple Passwords** and **Google Password Manager**). Preserved open in the background without stealing focus from Jose's active tab for owner Touch ID approval and `porter resume --session prt_ses_1257d77ce6e0cc7b`.
 
 ### Flow 5 — Google Takeout Reauthentication & Multi-Part Readiness (`google.takeout`) — PASSED
 - **Live Dec 27 Milo archive (`04c5b246-9a29-4092-9a46-da0680a3cd69`, `8.34 GiB`, 5 parts):**

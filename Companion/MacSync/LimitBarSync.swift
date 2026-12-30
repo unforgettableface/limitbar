@@ -15,6 +15,7 @@ import ServiceManagement
 ///   LimitBarSync --login on|off  start automatically at login (SMAppService)
 ///
 /// Prefer scripts/install-sync-agent.sh over --login: its LaunchAgent also restarts the helper if it exits.
+@MainActor
 enum SyncAgent {
     static let outbox = URL(fileURLWithPath: NSHomeDirectory())
         .appendingPathComponent("Library/Caches/limitbar/companion/outbox.v1.json")
