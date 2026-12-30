@@ -92,8 +92,21 @@ public final class PorterWebAuthWindow: NSObject, WKNavigationDelegate, NSWindow
         }
         webView.stopLoading()
         webView.navigationDelegate = nil
+        webView.loadHTMLString("", baseURL: nil)
+        window.contentView = nil
         window.orderOut(nil)
         window.close()
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        if let c = loadContinuation {
+            loadContinuation = nil
+            c.resume()
+        }
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.loadHTMLString("", baseURL: nil)
+        window.contentView = nil
     }
 
     public func observeSurface() async -> SurfaceObservation {

@@ -46,8 +46,20 @@ enum SyncAgent {
         return build ?? short ?? "unknown"
     }
 
+    private static let isoFormatter = ISO8601DateFormatter()
+
     static func log(_ s: String) {
-        FileHandle.standardError.write(Data("[\(ISO8601DateFormatter().string(from: Date()))] \(s)\n".utf8))
+        let stamp = isoFormatter.string(from: Date())
+        FileHandle.standardError.write(Data("[\(stamp)] \(s)\n".utf8))
+    }
+
+    static func outboxStamp(at url: URL = outbox) -> (mtime: Date, size: UInt64)? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let mtime = attrs[.modificationDate] as? Date,
+              let size = (attrs[.size] as? NSNumber)?.uint64Value else {
+            return nil
+        }
+        return (mtime, size)
     }
 
     static func readOutbox(from url: URL = outbox) throws -> QuotaEnvelope {
@@ -82,7 +94,7 @@ enum SyncAgent {
             let h = p.headline.map { "\($0.label) \(QuotaFormat.percent($0.usedPercent))" } ?? p.status.rawValue
             return "\(p.id.rawValue)=\(h)"
         }
-        return "v\(e.version) \(e.origin.rawValue) from \(e.source.name) at \(ISO8601DateFormatter().string(from: e.generatedAt)): \(ps.joined(separator: ", "))"
+        return "v\(e.version) \(e.origin.rawValue) from \(e.source.name) at \(isoFormatter.string(from: e.generatedAt)): \(ps.joined(separator: ", "))"
     }
 }
 
@@ -91,14 +103,15 @@ final class SyncLoop {
     private let cloud = CloudQuotaSync(containerID: SyncAgent.containerID)
     private var policy = SyncPublishPolicy()
     private var timer: Timer?
-    private var activity: NSObjectProtocol?
+    private var dirWatch: DispatchSourceFileSystemObject?
+    private var dirFD: Int32 = -1
+    private var cachedStamp: (mtime: Date, size: UInt64)?
+    private var cachedOutbox: QuotaEnvelope?
     private var commandPollInFlight = false
     private var lastCommandPoll = Date.distantPast
 
     func start() {
-        // No windows: without this App Nap can stretch the timer far past its interval.
-        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
-                                                         reason: "Publishing quota readings")
+        startDirectoryWatch()
         // A backoff earned before sleep (usually "no network") says nothing about the network after wake.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil,
                                                           queue: .main) { [weak self] _ in
@@ -115,10 +128,45 @@ final class SyncLoop {
         tick()
     }
 
+    private func startDirectoryWatch() {
+        let dirURL = SyncAgent.outbox.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let fd = open(dirURL.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        dirFD = fd
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .extend, .attrib],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        src.setCancelHandler {
+            close(fd)
+        }
+        dirWatch = src
+        src.resume()
+    }
+
+    private func currentOutbox() -> QuotaEnvelope? {
+        guard let stamp = SyncAgent.outboxStamp() else {
+            cachedStamp = nil
+            cachedOutbox = nil
+            return nil
+        }
+        if let prev = cachedStamp, prev.mtime == stamp.mtime, prev.size == stamp.size {
+            return cachedOutbox
+        }
+        cachedStamp = stamp
+        cachedOutbox = try? SyncAgent.readOutbox()
+        return cachedOutbox
+    }
+
     func tick() {
         let now = Date()
         pollCommandsIfNeeded(now: now)
-        let outbox = try? SyncAgent.readOutbox()
+        let outbox = currentOutbox()
         switch policy.evaluateTick(now: now, outbox: outbox) {
         case .exitStuck:
             SyncAgent.log("publish stuck for \(Int(policy.stuckAfter)) s; exiting for a restart")
@@ -128,7 +176,12 @@ final class SyncLoop {
         case .publish:
             guard let e = outbox else { return }
             policy.beginPublish(at: now)
+            let publishActivity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Publishing quota readings"
+            )
             Task { @MainActor in
+                defer { ProcessInfo.processInfo.endActivity(publishActivity) }
                 do {
                     try await cloud.publish(e)
                     policy.recordSuccess(publishedGeneratedAt: e.generatedAt, at: Date())

@@ -30,6 +30,15 @@ PUBLIC_BRANDS = {
     "poke", "wabi", "hark", "pally", "notion", "linear", "shopify", "shop", "amazon",
     "roblox", "plaud", "wispr", "granola", "uber", "lyft", "cloudflare", "tailscale",
 }
+_PUBLIC_BRAND_RES = [(brand, re.compile(rf"\b{re.escape(brand)}\b")) for brand in sorted(PUBLIC_BRANDS)]
+_OTP_PATTERNS_6_TO_8 = [
+    re.compile(r"(?i)(?:verification|security|log[- ]?in|sign[- ]?in|one[- ]?time|passcode|otp|auth|confirm)[^0-9]{0,32}\b(\d{6,8})\b"),
+    re.compile(r"(?i)\b(\d{6,8})\b[^0-9\n]{0,36}\b(?:verification|security|log[- ]?in|sign[- ]?in|one[- ]?time|passcode|otp|code)\b"),
+    re.compile(r"(?i)\bcode\s*(?:is|:)?\s*(\d{6,8})\b"),
+    re.compile(r"\b(\d{6})\b"),
+]
+_OTP_PATTERN_4_TO_5 = re.compile(r"(?i)\b(?:code|otp|pin|passcode)\s*(?:is|:)\s*(\d{4,5})\b")
+_CALENDAR_YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 
 
 def decode_attributed_body(blob):
@@ -66,19 +75,13 @@ def apple_date_to_unix(val):
 
 
 def extract_otp(text):
-    patterns_6_to_8 = [
-        r"(?i)(?:verification|security|log[- ]?in|sign[- ]?in|one[- ]?time|passcode|otp|auth|confirm)[^0-9]{0,32}\b(\d{6,8})\b",
-        r"(?i)\b(\d{6,8})\b[^0-9\n]{0,36}\b(?:verification|security|log[- ]?in|sign[- ]?in|one[- ]?time|passcode|otp|code)\b",
-        r"(?i)\bcode\s*(?:is|:)?\s*(\d{6,8})\b",
-        r"\b(\d{6})\b",
-    ]
-    for pat in patterns_6_to_8:
-        m = re.search(pat, text)
+    for rx in _OTP_PATTERNS_6_TO_8:
+        m = rx.search(text)
         if m:
             return m.group(1)
     # 4-5 digit OTP only when explicitly labeled and not a calendar year (1900-2099).
-    m4 = re.search(r"(?i)\b(?:code|otp|pin|passcode)\s*(?:is|:)\s*(\d{4,5})\b", text)
-    if m4 and not re.match(r"^(?:19|20)\d{2}$", m4.group(1)):
+    m4 = _OTP_PATTERN_4_TO_5.search(text)
+    if m4 and not _CALENDAR_YEAR_RE.match(m4.group(1)):
         return m4.group(1)
     return None
 
@@ -154,8 +157,8 @@ def handle_request(req):
                 if not msg_text or not extract_otp(msg_text):
                     continue
                 low = msg_text.lower()
-                for brand in PUBLIC_BRANDS:
-                    if re.search(rf"\b{re.escape(brand)}\b", low):
+                for brand, brand_rx in _PUBLIC_BRAND_RES:
+                    if brand_rx.search(low):
                         prev = matched.get(brand, {"service": service, "count": 0, "latest_unix": 0.0})
                         ts = apple_date_to_unix(dt)
                         prev["count"] += 1
@@ -171,6 +174,7 @@ def handle_request(req):
         after_rowid = int(req.get("after_rowid", 0))
         not_before_unix = float(req.get("not_before_unix", 0.0))
         brand_keywords = [str(k).lower() for k in (req.get("brand_keywords") or []) if str(k).strip()]
+        brand_keyword_res = [(kw, re.compile(rf"\b{re.escape(kw)}\b")) for kw in brand_keywords]
         allow_from_me = bool(req.get("allow_from_me", False))
         candidates = []
         try:
@@ -201,8 +205,8 @@ def handle_request(req):
                     continue
                 low = (msg_text + " " + (handle_id or "")).lower()
                 matched_brand = None
-                for kw in brand_keywords:
-                    if re.search(rf"\b{re.escape(kw)}\b", low):
+                for kw, kw_rx in brand_keyword_res:
+                    if kw_rx.search(low):
                         matched_brand = kw
                         break
                 if brand_keywords and not matched_brand:
