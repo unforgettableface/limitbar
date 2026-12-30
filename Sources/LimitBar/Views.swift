@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import LimitBarKit
 import ServiceManagement
 import SwiftUI
@@ -99,6 +100,9 @@ struct TrayView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("\(b.provider) banked reset expires in \(left)")
             }
+            if store.barHostBudget, let budget = store.hostBudget {
+                HostBudgetTrayPill(budget: budget, now: now, staleAfter: store.hostBudgetStaleAfter)
+            }
             if !lapsed.isEmpty {
                 // A site session ended (Muse, Devin…): flag it in the menu bar so it is signed in again.
                 Image(systemName: "exclamationmark.circle.fill")
@@ -190,6 +194,10 @@ final class PanelState: ObservableObject {
     /// both set by the app delegate.
     @Published var maxHeight: CGFloat = .greatestFiniteMagnitude
     @Published var scrolls = false
+    /// Natural unconstrained height of the panel's middle region inside `ScrollView`, tracked without
+    /// re-publishing `PanelState` on every geometry pass so scrolling stays mounted.
+    var middleHeight: CGFloat = 0
+    let middleHeightDidChange = PassthroughSubject<CGFloat, Never>()
     /// Panel backdrop material: Clear (ultra-transparent Liquid Glass), Glass (frosted), or Solid (opaque).
     @Published var look: Look {
         didSet {
@@ -257,11 +265,23 @@ struct PanelView: View {
                 .padding(EdgeInsets(top: PanelSurface.outerPadding, leading: PanelSurface.outerPadding,
                                     bottom: 8, trailing: PanelSurface.outerPadding))
             // The switch and the footer stay put; only the middle scrolls, and only on a screen too short
-            // for it (many models on Usage).
-            if ui.scrolls {
-                ScrollView(.vertical) { middle }.frame(height: max(120, ui.maxHeight - 84))
-            } else {
+            // for it (many models on Usage). Keep a single ScrollView mounted so telemetry updates never
+            // destroy the scroll container or reset scroll position.
+            ScrollView(.vertical, showsIndicators: ui.scrolls) {
                 middle
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear.preference(key: PanelMiddleHeightKey.self, value: ceil(geo.size.height))
+                        }
+                    )
+            }
+            .scrollDisabled(!ui.scrolls)
+            .fixedSize(horizontal: false, vertical: !ui.scrolls)
+            .frame(height: ui.scrolls ? max(120, ui.maxHeight - PanelLayoutPolicy.scrollViewportChromeOffset) : nil)
+            .onPreferenceChange(PanelMiddleHeightKey.self) { h in
+                guard h > 0, abs(ui.middleHeight - h) >= 0.5 else { return }
+                ui.middleHeight = h
+                ui.middleHeightDidChange.send(h)
             }
             Hairline()
                 .padding(.horizontal, PanelSurface.outerPadding)
@@ -302,6 +322,10 @@ struct PanelView: View {
                          account: { store.accounts.selected(for: $0) },
                          name: { store.accountLabel($0, id: store.accounts.selected(for: $0)) },
                          add: { store.addReset($0); ui.addingReset = nil }, cancel: { ui.addingReset = nil })
+                .panelCard()
+        }
+        if store.panelHostBudget, let budget = store.hostBudget {
+            HostBudgetPillCard(budget: budget, now: now, staleAfter: store.hostBudgetStaleAfter)
                 .panelCard()
         }
         let rows = BankedReset.interleave(queue.orderedVendors(sort: ui.sort, now: now), banked: store.bankedResets,
@@ -392,6 +416,13 @@ struct PanelView: View {
         .help("Sort: \(ui.sort.title)")
         .accessibilityLabel("Sort")
         .accessibilityValue(ui.sort.title)
+    }
+}
+
+private struct PanelMiddleHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -1737,6 +1768,188 @@ private struct VendorSection: View {
     }
 }
 
+/// Three-state readiness dot for Host Budget admission tier:
+/// emerald = normal, amber = pressured, red = held; hollow neutral ring when stale so an outdated
+/// snapshot never masquerades as live clearance.
+private struct HostBudgetTierDot: View {
+    let tier: HostBudgetTier
+    var stale: Bool = false
+    var size: CGFloat = 8
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        if stale {
+            Circle()
+                .strokeBorder(Ink.faint, lineWidth: 1.3)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            let fill: Color = switch tier {
+            case .normal: Color(nsColor: .systemGreen)
+            case .pressured: Color(nsColor: .systemOrange)
+            case .held: Color.hot
+            }
+            Circle()
+                .fill(fill)
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(dark ? 0.22 : 0.18), lineWidth: 0.5)
+                )
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Flat native menu-bar Host Budget item matching `TrayView`'s unboxed provider rhythm.
+private struct HostBudgetTrayPill: View {
+    let budget: HostBudgetSnapshot
+    let now: Date
+    var staleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter
+
+    var body: some View {
+        let stale = budget.isStale(now: now, staleAfter: staleAfter)
+        let browserPinned = budget.mcpPool?.hasActiveBrowserSession == true
+        let crit = !stale && budget.tier == .held
+        HStack(spacing: 3) {
+            Image(systemName: "hammer.fill")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(crit ? Color.hot : Color.primary)
+            Text(budget.traySlotLabel)
+                .font(.system(size: 12.5, weight: crit ? .semibold : .regular).monospacedDigit())
+                .foregroundStyle(crit ? Color.hot : Color.primary)
+            if browserPinned {
+                Image(systemName: "macwindow")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .opacity(stale ? 0.5 : 1.0)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("tray-host-budget")
+        .accessibilityLabel(budget.accessibilitySummary(now: now, staleAfter: staleAfter))
+    }
+}
+
+/// Read-only Host Budget card on the Limits tab matching `VendorSection`'s exact alignment spine,
+/// plain-English wording, and restrained neutral palette.
+private struct HostBudgetPillCard: View {
+    let budget: HostBudgetSnapshot
+    let now: Date
+    var staleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let stale = budget.isStale(now: now, staleAfter: staleAfter)
+        let heldLive = !stale && budget.tier == .held
+        let swapTriggeredHold = heldLive && budget.host.swapUsedGiB.isFinite && budget.host.swapUsedGiB >= 16.0
+
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 7) {
+                HostBudgetTierDot(tier: budget.tier, stale: stale, size: 8.5)
+                    .frame(width: 18, height: 18)
+                Text("Host budget")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Ink.main)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(2)
+                if let stateBadge = budget.nonNormalBadgeLabel {
+                    let isHeld = budget.tier == .held
+                    Text(stateBadge)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(
+                            stale
+                                ? Ink.detail
+                                : (isHeld
+                                    ? Ink.hot
+                                    : (dark ? Color(red: 1.0, green: 0.78, blue: 0.42) : Color(red: 0.72, green: 0.36, blue: 0.02)))
+                        )
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(
+                                    stale
+                                        ? Color.primary.opacity(0.07)
+                                        : (isHeld ? Color.hot.opacity(dark ? 0.20 : 0.13) : Color.orange.opacity(dark ? 0.18 : 0.13))
+                                )
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .strokeBorder(
+                                            stale
+                                                ? Color.primary.opacity(0.14)
+                                                : (isHeld ? Color.hot.opacity(0.40) : Color.orange.opacity(0.36)),
+                                            lineWidth: 0.5
+                                        )
+                                )
+                        )
+                }
+                Spacer(minLength: 4)
+                Text(budget.freshnessLabel(now: now, staleAfter: staleAfter))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Ink.faint)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Builds")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Ink.main)
+                        .lineLimit(1)
+                    Text(budget.storageSubtitleLabel)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Ink.detail)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(budget.slotsDetailLabel)
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(heldLive ? Ink.hot : Ink.main)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Text(budget.swapSummaryLabel)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(swapTriggeredHold ? Ink.hot : Ink.detail)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .padding(.top, 7)
+            .opacity(stale ? 0.72 : 1.0)
+
+            if let mcpText = budget.mcpHeadlineLabel {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("MCP pool")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Ink.main)
+                        .lineLimit(1)
+                        .fixedSize()
+                    Spacer(minLength: 6)
+                    Text(mcpText)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(Ink.detail)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.top, 6)
+                .opacity(stale ? 0.72 : 1.0)
+            }
+        }
+        .padding(EdgeInsets(top: 8, leading: 12, bottom: 9, trailing: 12))
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("panel-host-budget-pill")
+        .accessibilityLabel(budget.accessibilitySummary(now: now, staleAfter: staleAfter))
+    }
+}
+
 /// CLIs that aren't installed: one quiet line, so the panel says what limitbar can read once they are.
 private struct MissingRow: View {
     let vendors: [Vendor]
@@ -1897,13 +2110,28 @@ private struct ProvidersPage: View {
             }
             .panelCard()
             VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text("In the menu bar").font(.system(size: 12, weight: .medium))
                 Spacer(minLength: 4)
                 Toggle("Reset times", isOn: $store.barResetTimes)
+                    .frame(width: 82, alignment: .leading)
                     .help("Time until each limit in the menu bar resets")
                 Toggle("Banked reset", isOn: $store.barBankedReset)
+                    .frame(width: 88, alignment: .leading)
                     .help("Time until your next banked reset expires")
+            }
+            .toggleStyle(CircularCheckboxStyle(size: 12.5)).font(.system(size: 10.5))
+            .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))
+            Hairline()
+            HStack(spacing: 8) {
+                Text("Host budget").font(.system(size: 12, weight: .medium))
+                Spacer(minLength: 4)
+                Toggle("In Limits", isOn: $store.panelHostBudget)
+                    .frame(width: 82, alignment: .leading)
+                    .help("Read-only build slots, storage, swap pressure and heavy MCP pool state on Limits")
+                Toggle("In menu bar", isOn: $store.barHostBudget)
+                    .frame(width: 88, alignment: .leading)
+                    .help("Compact build-slot and active-browser indicator in the menu bar")
             }
             .toggleStyle(CircularCheckboxStyle(size: 12.5)).font(.system(size: 10.5))
             .padding(EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12))

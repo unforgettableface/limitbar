@@ -3,6 +3,74 @@ import Combine
 import LimitBarKit
 import SwiftUI
 
+/// Only structural changes to the Limits Host Budget card can alter panel height.
+/// Routine telemetry refreshes on other tabs, while hidden, or with the same row layout
+/// are ignored so panel sizing and active scroll positions stay undisturbed.
+struct PanelHostBudgetLayoutKey: Equatable {
+    var showsCardOnLimits: Bool
+    var showsMCPRowOnLimits: Bool
+
+    init(page: PanelState.Page, panelHostBudget: Bool, hostBudget: HostBudgetSnapshot?) {
+        let visible = (page == .limits) && panelHostBudget && (hostBudget != nil)
+        self.showsCardOnLimits = visible
+        self.showsMCPRowOnLimits = visible && (hostBudget?.mcpHeadlineLabel != nil)
+    }
+}
+
+enum TrayRefreshPolicy {
+    static func needsPeriodicInvalidation(
+        sort: ProviderSort,
+        barResetTimes: Bool,
+        barBankedReset: Bool,
+        barHostBudget: Bool,
+        hasHostBudget: Bool
+    ) -> Bool {
+        sort != .standard || barResetTimes || barBankedReset || (barHostBudget && hasHostBudget)
+    }
+}
+
+enum PanelLayoutPolicy {
+    static let scrollViewportChromeOffset: CGFloat = 84
+
+    /// Decides whether the panel's middle region must scroll to fit `room` without temporarily toggling
+    /// `scrolls` off (which would reset scroll state).
+    static func shouldScroll(
+        currentlyScrolling: Bool,
+        fittingHeight: CGFloat,
+        middleHeight: CGFloat,
+        room: CGFloat
+    ) -> Bool {
+        guard room.isFinite, room > 0 else { return false }
+        if !currentlyScrolling {
+            return fittingHeight > room
+        }
+        guard middleHeight > 0 else { return true }
+        let viewportHeight = max(120, room - scrollViewportChromeOffset)
+        let chromeHeight = max(0, fittingHeight - viewportHeight)
+        let naturalHeight = chromeHeight + middleHeight
+        return naturalHeight > room
+    }
+
+    @MainActor
+    static func syncScrollMode(host: NSView, ui: PanelState, room: CGFloat) -> NSSize {
+        host.needsLayout = true
+        host.layoutSubtreeIfNeeded()
+        let size = host.fittingSize
+        guard size.height > 0 else { return size }
+        if ui.maxHeight != room { ui.maxHeight = room }
+        let nextScrolls = shouldScroll(
+            currentlyScrolling: ui.scrolls,
+            fittingHeight: size.height,
+            middleHeight: ui.middleHeight,
+            room: room
+        )
+        if ui.scrolls != nextScrolls {
+            ui.scrolls = nextScrolls
+        }
+        return size
+    }
+}
+
 /// The status item and its panel. Only a click opens the panel; a click on the item or anywhere else closes
 /// it. Hovering never opens it (V13: hover-open fired when the item resized under a resting pointer, and the
 /// next click then only "pinned" the already-open panel, so closing took two clicks). One non-activating
@@ -68,9 +136,16 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
             .receive(on: RunLoop.main).sink { [weak self] _ in
                 DispatchQueue.main.async { self?.resizeItem() }
             }.store(in: &subs)
-        // A time-based rank can change at a reset even when the countdown labels are hidden.
+        // A time-based rank, reset countdown, or bar host-budget freshness state can change as time passes.
         Timer.publish(every: 60, tolerance: 10, on: .main, in: .common).autoconnect().sink { [weak self] _ in
-            guard let self, self.ui.sort != .standard || self.store.barResetTimes || self.store.barBankedReset else { return }
+            guard let self,
+                  TrayRefreshPolicy.needsPeriodicInvalidation(
+                      sort: self.ui.sort,
+                      barResetTimes: self.store.barResetTimes,
+                      barBankedReset: self.store.barBankedReset,
+                      barHostBudget: self.store.barHostBudget,
+                      hasHostBudget: self.store.hostBudget != nil
+                  ) else { return }
             self.store.objectWillChange.send()
         }.store(in: &subs)
         // Typing needs the keyboard; the panel takes it without bringing the app forward.
@@ -88,15 +163,13 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
                 self?.ui.objectWillChange.send()
             }.store(in: &subs)
         NSApp.mainMenu = Self.editMenu()
-        // The Usage page changes the panel's height: on every switch and whenever new totals arrive. Each
-        // change measures the natural height again (scrolling off) before deciding whether it must scroll.
-        Publishers.MergeMany(ui.$page.map { _ in () }.eraseToAnyPublisher(), ui.$range.map { _ in () }.eraseToAnyPublisher(),
-                             usage.$summary.map { _ in () }.eraseToAnyPublisher(), usage.$reading.map { _ in () }.eraseToAnyPublisher(),
-                             ui.$addingReset.map { _ in () }.eraseToAnyPublisher(), store.$manualResets.map { _ in () }.eraseToAnyPublisher())
+        // Resize the panel when layout-affecting content changes, without disabling `ui.scrolls`
+        // (preserving ScrollView identity and user scroll offset across telemetry ticks).
+        Self.panelLayoutTriggers(ui: ui, store: store, usage: usage)
             .receive(on: RunLoop.main).sink { [weak self] _ in
-                DispatchQueue.main.async { self?.ui.scrolls = false; DispatchQueue.main.async { self?.resizePanel() } }
+                DispatchQueue.main.async { self?.resizePanel() }
             }.store(in: &subs)
-        ui.$scrolls.dropFirst().filter { $0 }.receive(on: RunLoop.main).sink { [weak self] _ in
+        ui.$scrolls.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
             DispatchQueue.main.async { self?.resizePanel() }
         }.store(in: &subs)
         ui.$page.sink { [weak self] page in
@@ -215,11 +288,31 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         panel.invalidateShadow()
     }
 
+    static func panelLayoutTriggers(ui: PanelState, store: Store, usage: UsageStore) -> AnyPublisher<Void, Never> {
+        let hostBudgetStructure = Publishers.CombineLatest3(ui.$page, store.$panelHostBudget, store.$hostBudget)
+            .map { page, enabled, budget in
+                PanelHostBudgetLayoutKey(page: page, panelHostBudget: enabled, hostBudget: budget)
+            }
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in () }
+            .eraseToAnyPublisher()
+
+        return Publishers.MergeMany(
+            ui.$page.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            ui.$range.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            usage.$summary.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            usage.$reading.dropFirst().removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            ui.$addingReset.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            store.$manualResets.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            ui.middleHeightDidChange.map { _ in () }.eraseToAnyPublisher(),
+            hostBudgetStructure
+        )
+        .eraseToAnyPublisher()
+    }
+
     private func resizePanel() {
-        guard panel != nil else { return }
-        panelHost.layoutSubtreeIfNeeded()
-        let size = panelHost.fittingSize
-        guard size.height > 0, let button = item.button, let win = button.window else { return }
+        guard panel != nil, let button = item.button, let win = button.window else { return }
         let rawR = win.convertToScreen(button.convert(button.bounds, to: nil))
         guard let screen = (win.screen ?? NSScreen.main)?.visibleFrame else { return }   // no display attached
         #if DEBUG
@@ -229,11 +322,13 @@ final class AppDelegate: NSResponder, NSApplicationDelegate {   // NSResponder: 
         #else
         let r = rawR
         #endif
-        // Taller than the screen (many models on Usage): the middle scrolls instead. The natural height is
-        // measured without scrolling; the flag change re-renders and calls this again.
+        // Taller than the screen (many models on Usage): the middle scrolls instead, keeping ScrollView
+        // mounted so telemetry updates never reset the scroll offset.
         let room = screen.height - 16
-        if ui.maxHeight != room { ui.maxHeight = room }
-        if !ui.scrolls, size.height > room { ui.scrolls = true; return }
+        let previousScrolls = ui.scrolls
+        let size = PanelLayoutPolicy.syncScrollMode(host: panelHost, ui: ui, room: room)
+        guard size.height > 0 else { return }
+        if ui.scrolls != previousScrolls { return }
         let height = min(size.height, room)
         var x = r.midX - size.width / 2
         x = min(max(x, screen.minX + 8), screen.maxX - size.width - 8)

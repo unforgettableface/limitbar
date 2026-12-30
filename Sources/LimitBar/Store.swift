@@ -81,6 +81,87 @@ final class Store: ObservableObject {
     @Published var barBankedReset = UserDefaults.standard.bool(forKey: "bar.bankedReset") {
         didSet { UserDefaults.standard.set(barBankedReset, forKey: "bar.bankedReset") }
     }
+    /// Read-only Host Budget pill on the Limits tab (on by default) and optional compact menu-bar badge (opt-in).
+    @Published var panelHostBudget: Bool = {
+        #if DEBUG
+        if CommandLine.arguments.contains("--no-host-budget") { return false }
+        #endif
+        return (UserDefaults.standard.object(forKey: "panel.hostBudget") as? Bool) ?? true
+    }() {
+        didSet { UserDefaults.standard.set(panelHostBudget, forKey: "panel.hostBudget") }
+    }
+    @Published var barHostBudget: Bool = {
+        #if DEBUG
+        if CommandLine.arguments.contains("--bar-host-budget") { return true }
+        #endif
+        return UserDefaults.standard.bool(forKey: "bar.hostBudget")
+    }() {
+        didSet {
+            UserDefaults.standard.set(barHostBudget, forKey: "bar.hostBudget")
+            syncHostBudgetStaleTracking(notifyOnStaleFlip: false)
+        }
+    }
+    @Published private(set) var hostBudget: HostBudgetSnapshot?
+    let hostBudgetStaleAfter: TimeInterval
+    private let hostBudgetReader = HostBudgetReader()
+    private var lastHostBudgetStaleState: Bool?
+    private var hostBudgetStaleTimer: Timer?
+
+    deinit {
+        hostBudgetStaleTimer?.invalidate()
+        timer?.invalidate()
+    }
+
+    func refreshHostBudget(force: Bool = false, now: Date = Date()) {
+        let next = hostBudgetReader.read(force: force)
+        if next != hostBudget {
+            hostBudget = next
+            syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: false)
+        } else {
+            syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: true)
+        }
+    }
+
+    private func syncHostBudgetStaleTracking(now: Date = Date(), notifyOnStaleFlip: Bool) {
+        hostBudgetStaleTimer?.invalidate()
+        hostBudgetStaleTimer = nil
+        guard let budget = hostBudget else {
+            lastHostBudgetStaleState = nil
+            return
+        }
+        let isNowStale = budget.isStale(now: now, staleAfter: hostBudgetStaleAfter)
+        let stateChanged = (lastHostBudgetStaleState != nil && lastHostBudgetStaleState != isNowStale)
+        lastHostBudgetStaleState = isNowStale
+        if notifyOnStaleFlip && stateChanged {
+            objectWillChange.send()
+        }
+        let nextBoundary: Date?
+        if budget.isFutureSkewed(now: now) {
+            // Forward-skewed snapshots become live once `generatedAt - now <= maxFutureSkew`.
+            nextBoundary = budget.generatedAt.addingTimeInterval(-HostBudgetContract.maxFutureSkew)
+        } else if !isNowStale {
+            nextBoundary = budget.generatedAt.addingTimeInterval(hostBudgetStaleAfter)
+        } else {
+            nextBoundary = nil
+        }
+        guard let deadline = nextBoundary else { return }
+        let remaining = max(0.02, deadline.timeIntervalSince(now) + 0.05)
+        let staleTimer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
+            self?.handleHostBudgetStaleBoundary()
+        }
+        RunLoop.main.add(staleTimer, forMode: .common)
+        hostBudgetStaleTimer = staleTimer
+    }
+
+    private func handleHostBudgetStaleBoundary(now: Date = Date()) {
+        let next = hostBudgetReader.read(force: false)
+        if next != hostBudget {
+            hostBudget = next
+            syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: false)
+            return
+        }
+        syncHostBudgetStaleTracking(now: now, notifyOnStaleFlip: true)
+    }
 
     /// Typed in on this Mac, for providers that don't report theirs.
     @Published private(set) var manualResets = ManualResets.load()
@@ -331,7 +412,8 @@ final class Store: ObservableObject {
     }
 
     /// `live: false` only loads the cached readings: no CLI runs, no timers (debug panel renders).
-    init(live: Bool = true) {
+    init(live: Bool = true, hostBudgetStaleAfter: TimeInterval = HostBudgetContract.defaultStaleAfter) {
+        self.hostBudgetStaleAfter = hostBudgetStaleAfter
         #if DEBUG
         if !CommandLine.arguments.contains("--fixture-static") {
             ProviderSettings.migrateUnifiedClaudeIfNeeded()
@@ -340,7 +422,11 @@ final class Store: ObservableObject {
         ProviderSettings.migrateUnifiedClaudeIfNeeded()
         #endif
         loadCache()
+        refreshHostBudget(force: true)
         guard live else { return }
+        hostBudgetReader.startWatching { [weak self] in
+            self?.refreshHostBudget(force: false)
+        }
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.asleep = true }
         ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -354,6 +440,7 @@ final class Store: ObservableObject {
     /// Called by the timer (every 30 s, cheap checks only), on wake, on hover and from the panel.
     func refresh(force: Bool = false, olderThan: TimeInterval? = nil) {
         guard !asleep else { return }
+        refreshHostBudget(force: force)
         // If Duet's promotion retired while the Mac stayed awake, drop its bar and clear it from the iPhone outbox live.
         if !ProviderSettings.duetPromoActive(), accountSnapshots[Vendor.duet.legacyAccount] != nil {
             accountSnapshots[Vendor.duet.legacyAccount] = nil
