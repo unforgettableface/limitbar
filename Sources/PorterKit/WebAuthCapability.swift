@@ -492,6 +492,14 @@ public extension WebAuthAdapter {
         let routePath = observation.urlPath ?? "/"
         let pathLower = routePath.lowercased()
 
+        guard contract.accountContract.bindingMode != .explicitAliasRequired
+                || !(expectedAccountCommitment?.isEmpty ?? true) else {
+            return WebAuthenticatedReadback(
+                verified: false, origin: normOrigin, routePath: routePath,
+                refusalReason: .accountBindingRequired, summary: "Explicit enrolled account binding is required"
+            )
+        }
+
         guard !normOrigin.isEmpty, contract.isOriginAllowed(normOrigin) else {
             return WebAuthenticatedReadback(
                 verified: false,
