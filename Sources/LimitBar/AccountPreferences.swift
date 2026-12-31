@@ -31,6 +31,7 @@ struct CollectorAccounts: Codable {
     }
 
     func accounts(for v: Vendor) -> [ProviderAccount] {
+        if v.kind == .accountFree { return [ProviderAccount(id: v.legacyAccount, nickname: "Original")] }
         let primary = ProviderAccount(id: v.legacyAccount, nickname: "Original", sharedPool: primaryPools[v.rawValue])
         return [primary] + extras.filter { $0.id.provider == primary.id.provider }
     }
@@ -65,7 +66,7 @@ struct CollectorAccounts: Codable {
     }
 
     mutating func setPool(_ pool: UUID?, for id: ProviderAccountID, vendor v: Vendor) {
-        guard contains(id, for: v) else { return }
+        guard v.kind != .accountFree, contains(id, for: v) else { return }
         if id.slot == nil {
             primaryPools[v.rawValue] = pool
         } else if let index = extras.firstIndex(where: { $0.id == id }) {

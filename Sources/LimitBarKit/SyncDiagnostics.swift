@@ -275,7 +275,8 @@ public struct SyncDiagnosticReceipt: Codable, Hashable, Sendable {
         let clockSkewDetected = hasReal && (sources.contains(where: \.futureSkewed) || providers.contains(where: \.futureSkewed))
         let macSilent = hasReal ? policy.macIsSilent(lastGeneratedAt: snapshot.latestGeneratedAt, now: now) : true
         let hasStale = hasReal && providers.contains { $0.freshness == .stale }
-        let hasUnavailable = hasReal && providers.contains { $0.freshness == .unavailable }
+        // An explicit catalog-only unavailable row is not a collector or transport problem.
+        let hasUnavailable = hasReal && providers.contains { $0.freshness == .unavailable && $0.status != ProviderStatus.unavailable.rawValue }
         let hasSchemaError = !cleanRejected.isEmpty || syncErrorKind == .schemaOrDecode
         let explicitEnvMismatch = syncErrorKind == .environmentMismatch
             || (expectedRemoteEnvironment != nil && expectedRemoteEnvironment != cloudEnvironment)
@@ -412,7 +413,7 @@ public struct SyncDiagnosticReceipt: Codable, Hashable, Sendable {
         let uploadPending = policyState.isUploadPending(outbox: outbox, now: now, freshnessPolicy: freshnessPolicy)
         let collectorSilent = outbox == nil || freshnessPolicy.macIsSilent(lastGeneratedAt: outbox?.generatedAt, now: now)
         let hasStale = providers.contains { $0.freshness == .stale }
-        let hasUnavailable = providers.contains { $0.freshness == .unavailable }
+        let hasUnavailable = providers.contains { $0.freshness == .unavailable && $0.status != ProviderStatus.unavailable.rawValue }
         let hasSchemaError = cleanDecodeErr != nil || policyState.lastErrorKind == .schemaOrDecode
         let hasEnvError = policyState.lastErrorKind == .environmentMismatch
 

@@ -14,13 +14,16 @@ enum Vendor: String, CaseIterable, Codable {
     case geminiApp = "geminiapp"
     // Not a quota of its own: mirrors Claude's plan limits, which Claude Duet shares (docs/web-providers.md).
     case duet
+    // Catalog-only: no verified, account-free usage source is available. Never probe the app or its account.
+    case hark
 
-    enum Kind { case cli, web, shared }
+    enum Kind { case cli, web, shared, accountFree }
     var kind: Kind {
         switch self {
         case .claude, .gemini, .codex, .grok, .copilot, .kiro, .amp: return .cli
         case .grokBot, .cursor, .openRouter, .muse, .devin, .geminiApp: return .web
         case .duet: return .shared
+        case .hark: return .accountFree
         }
     }
     static var cliCases: [Vendor] { allCases.filter { $0.kind == .cli } }
@@ -29,7 +32,7 @@ enum Vendor: String, CaseIterable, Codable {
         ["claude": "Claude", "gemini": "Antigravity", "codex": "Codex", "grok": "Grok",
          "grokbot": "Grok Bot", "copilot": "Copilot", "kiro": "Kiro", "amp": "Amp",
          "cursor": "Cursor", "openrouter": "OpenRouter",
-         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini"][rawValue]!
+         "muse": "Muse", "devin": "Devin", "duet": "Claude Duet", "geminiapp": "Gemini", "hark": "Hark"][rawValue]!
     }
     /// The CLI limitbar asks, and what the panel suggests when it is missing or signed out. Web providers have none.
     var cli: String {
@@ -41,7 +44,7 @@ enum Vendor: String, CaseIterable, Codable {
          "grokbot": "Grok Bot", "copilot": "GitHub Copilot", "kiro": "Kiro CLI", "amp": "Amp CLI",
          "cursor": "Cursor", "openrouter": "OpenRouter multi-model",
          "muse": "muse.ai", "devin": "Devin", "duet": "Claude plan (shared)",
-         "geminiapp": "Gemini app subscription"][rawValue]!
+         "geminiapp": "Gemini app subscription", "hark": "Hark assistant"][rawValue]!
     }
     var loginHint: String {
         ["claude": "run `claude`, then /login", "gemini": "run `agy` once and sign in",
@@ -50,7 +53,7 @@ enum Vendor: String, CaseIterable, Codable {
          "copilot": "run `gh auth login`", "kiro": "run `kiro-cli login`", "amp": "run `amp login`",
          "cursor": "Sign in under Providers", "openrouter": "Sign in under Providers",
          "muse": "Sign in under Providers", "devin": "Sign in under Providers",
-         "duet": "sign in to Claude Code", "geminiapp": "Sign in under Providers"][rawValue]!
+         "duet": "sign in to Claude Code", "geminiapp": "Sign in under Providers", "hark": "No verified account-free usage source"][rawValue]!
     }
     /// An SVG in Resources/marks, or an SF Symbol (prefixed "sf:").
     var mark: String {
@@ -58,7 +61,7 @@ enum Vendor: String, CaseIterable, Codable {
          "grokbot": "grokbot", "copilot": "copilot", "kiro": "kiro", "amp": "amp",
          "cursor": "cursor", "openrouter": "openrouter",
          "muse": "muse", "devin": "devin", "duet": "claude",
-         "geminiapp": "gemini-app"][rawValue]!
+         "geminiapp": "gemini-app", "hark": "sf:waveform.bubble"][rawValue]!
     }
     /// Muse and Gemini App keep their artwork's own colours; every other mark is tinted as a template.
     var markIsTemplate: Bool { self != .muse && self != .geminiApp }
@@ -73,6 +76,7 @@ enum VendorState: String, Codable {
     case failed         // it ran and did not give limits (timeout, error, changed format)
     case expired        // web providers: the saved session was rejected — sign in again
     case disabled       // turned off under Providers: never fetched, not shown
+    case unavailable    // catalog-only: no verified source, not a sign-in or collection failure
 }
 
 /// One limit window as the vendor reports it. `used` is percent USED, 0–100.
@@ -120,6 +124,11 @@ struct Snapshot: Codable, Equatable {
     /// Any window of this vendor at ≥ 90 % other than the one in the bar → "!" next to the digit.
     var otherHot: Bool {
         windows.contains { $0 != bar && !$0.resetPassed && ($0.used ?? 0) >= 90 }
+    }
+
+    /// No credentials, data source, timestamp, or assumed percentage for an unsupported account-free provider.
+    static func accountFreeUnavailable(_ v: Vendor) -> Snapshot {
+        .status(v, .unavailable, "No verified account-free usage source. Plan, quota, balance and reset are unknown.")
     }
 
     static func status(_ v: Vendor, _ state: VendorState, _ error: String? = nil) -> Snapshot {

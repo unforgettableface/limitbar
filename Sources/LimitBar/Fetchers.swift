@@ -415,7 +415,7 @@ enum Sandbox {
         case .amp:
             state = "\(home)/.local/share/amp"
             execDir = (dir as NSString).deletingLastPathComponent
-        case .claude, .grokBot, .cursor, .openRouter, .muse, .devin, .duet, .geminiApp: return nil
+        case .claude, .grokBot, .cursor, .openRouter, .muse, .devin, .duet, .geminiApp, .hark: return nil
         }
         // A script CLI (npm's `#!/usr/bin/env node`) is started through its checked interpreter, explicitly.
         guard let start = CLI.launch(bin), let interp = start.first else { return nil }

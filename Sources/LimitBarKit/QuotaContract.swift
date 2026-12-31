@@ -33,25 +33,27 @@ public struct ProviderID: RawRepresentable, Codable, Hashable, Sendable, Compara
                       amp = ProviderID("amp"), cursor = ProviderID("cursor"),
                       openRouter = ProviderID("openrouter"),
                       muse = ProviderID("muse"), devin = ProviderID("devin"),
-                      geminiApp = ProviderID("geminiapp"), duet = ProviderID("duet")
+                      geminiApp = ProviderID("geminiapp"), duet = ProviderID("duet"),
+                      hark = ProviderID("hark")
     /// Display order when nothing else decides it (matches the Mac's own order).
     public static let knownOrder: [ProviderID] = [
         .claude, .gemini, .codex, .grok, .grokBot, .copilot, .kiro, .amp, .cursor, .openRouter,
-        .muse, .devin, .geminiApp, .duet
+        .muse, .devin, .geminiApp, .duet, .hark
     ]
 }
 
 /// Why a provider shows (or does not show) numbers on the Mac. Mirrors the Mac's VendorState.
 public enum ProviderStatus: String, Codable, Sendable, CaseIterable {
-    case ok, missing, untrusted, signedOut, failed, expired, disabled, unknown
+    case ok, missing, untrusted, signedOut, failed, expired, disabled, unavailable, unknown
     public init(from decoder: Decoder) throws {
         self = ProviderStatus(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
     }
 }
 
-/// How the Mac obtains the provider: a local CLI, a signed-in web session, or another provider's pool.
+/// How the Mac obtains the provider: a local CLI, a signed-in web session, another provider's pool,
+/// or an account-free catalog entry without verified usage data.
 public enum ProviderKind: String, Codable, Sendable {
-    case cli, web, shared, unknown
+    case cli, web, shared, accountFree, unknown
     public init(from decoder: Decoder) throws {
         self = ProviderKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
     }

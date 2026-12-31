@@ -233,6 +233,7 @@ enum ProviderPalette {
         case .openRouter: return Color(red: 0x4F / 255, green: 0x46 / 255, blue: 0xE5 / 255)
         case .muse: return Color(red: 0x0E / 255, green: 0x67 / 255, blue: 0xDE / 255)
         case .devin: return Color(red: 0x0A / 255, green: 0x7A / 255, blue: 0x89 / 255)
+        case .hark: return .secondary
         default: return .accentColor
         }
     }
@@ -251,6 +252,7 @@ enum ProviderPalette {
         case .openRouter: return "point.3.connected.trianglepath.dotted"
         case .muse: return "waveform"
         case .devin: return "cpu.fill"
+        case .hark: return "waveform.bubble"
         default: return "circle.grid.2x2.fill"
         }
     }

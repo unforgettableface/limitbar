@@ -114,6 +114,7 @@ public struct ProviderCatalogEntry: Identifiable, Hashable, Sendable {
         .init(id: .muse, name: "Muse", product: "muse.ai", kind: .web, setupHint: "Enable on Mac · sign in to muse.ai under Providers"),
         .init(id: .devin, name: "Devin", product: "Devin", kind: .web, setupHint: "Enable on Mac · sign in to app.devin.ai under Providers"),
         .init(id: .geminiApp, name: "Gemini App", product: "Gemini app subscription", kind: .web, setupHint: "Enable on Mac · sign in to gemini.google.com under Providers"),
+        .init(id: .hark, name: "Hark", product: "Hark assistant", kind: .accountFree, setupHint: "Usage unavailable · no verified source; Roomies does not sign in"),
     ]
 
     public static func entry(for id: ProviderID) -> ProviderCatalogEntry? {

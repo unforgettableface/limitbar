@@ -412,3 +412,18 @@ func envelope(_ providers: [ProviderQuota], at t: TimeInterval = -30, source: So
         #expect(usage(.claude, fiveUsed: nil, weekUsed: nil).quota.useFirstScore(now: now) == nil)
     }
 }
+
+@Suite struct HarkCatalogContractTests {
+    @Test func accountFreeUnknownUsageRoundTrip() throws {
+        let json = #"""
+        {"schema":"limitbar.quota","version":1,"origin":"collector","generatedAt":"2026-12-31T00:00:00Z",
+        "source":{"id":"fixture","name":"Mac"},"providers":[{"id":"hark","name":"Hark","kind":"accountFree","status":"unavailable","windows":[]}]}
+        """#
+        let envelope = try QuotaCodec.decode(Data(json.utf8))
+        let entry = try #require(envelope.providers.first)
+        #expect(ProviderID.knownOrder.contains(.hark))
+        #expect(entry.id.rawValue == "hark" && entry.kind == .accountFree && entry.status == .unavailable)
+        #expect(entry.plan == nil && entry.windows.isEmpty && entry.balances.isEmpty)
+        #expect(try QuotaCodec.decode(QuotaCodec.encode(envelope)) == envelope)
+    }
+}

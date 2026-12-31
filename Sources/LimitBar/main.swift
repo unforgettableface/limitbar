@@ -46,6 +46,8 @@ if args.contains("--probe") {
                 FileHandle.standardError.write(Data("\(v.rawValue): \(e.outcome) status=\(e.status.map(String.init) ?? "-") detail=\(e.detail ?? "-")\n".utf8))
             }
             all[v.rawValue] = WebParse.snapshot(v, env!).0
+        case .hark:
+            all[v.rawValue] = ProviderSettings.enabled(v) ? .accountFreeUnavailable(v) : .status(v, .disabled)
         case .duet: break
         }
     }
@@ -134,7 +136,9 @@ if let i = args.firstIndex(of: "--parse"), i + 2 < args.count, let v = Vendor(ra
     let prev = args.firstIndex(of: "--prev").flatMap { j in j + 1 < args.count ? args[j + 1] : nil }
         .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? dec.decode(Snapshot.self, from: $0) }
     var snap: Snapshot, retry: TimeInterval? = nil
-    if v == .duet {
+    if v.kind == .accountFree {
+        snap = .accountFreeUnavailable(v)
+    } else if v == .duet {
         let promo = args.firstIndex(of: "--promo").flatMap { j in j + 1 < args.count ? args[j + 1] : nil }
             .flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? dec.decode(DuetPromo.self, from: $0) }
         snap = WebParse.duet(from: try? dec.decode(Snapshot.self, from: raw), promo: promo, now: now)

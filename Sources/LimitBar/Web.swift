@@ -58,7 +58,7 @@ enum ProviderSettings {
         d.set(true, forKey: sentinel)
     }
 
-    /// Fetched and shown at all. CLI vendors default on; web providers turn on at sign-in.
+    /// Fetched and shown at all. CLI and account-free catalog vendors default on; web providers turn on at sign-in.
     /// Claude Duet is merged into Claude and automatically retires once `duetPromoActive()` turns false.
     static func enabled(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool {
         if v == .duet { return enabled(.claude) && duetPromoActive() }
@@ -72,7 +72,7 @@ enum ProviderSettings {
     /// Shown in the menu bar (when enabled). Claude owns the single menu-bar icon; Duet never adds a second one.
     static func inBar(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool {
         if v == .duet { return false }
-        return flag(key(v, "bar", account), default: true)
+        return flag(key(v, "bar", account), default: v.kind != .accountFree)
     }
     static func setInBar(_ v: Vendor, _ on: Bool, account: ProviderAccountID? = nil) {
         let k = v == .duet ? Vendor.claude : v
@@ -84,10 +84,12 @@ enum ProviderSettings {
     /// Shows an inline `+` button next to this provider on Limits to log a banked reset manually.
     /// Claude, Codex, and Grok Bot default on; any provider can be toggled under Providers.
     static func givesResets(_ v: Vendor, account: ProviderAccountID? = nil) -> Bool {
+        guard v.kind != .accountFree else { return false }
         let k = resetKeyVendor(v)
         return flag(key(k, "givesResets", account), default: k == .claude || k == .codex || k == .grokBot)
     }
     static func setGivesResets(_ v: Vendor, _ on: Bool, account: ProviderAccountID? = nil) {
+        guard v.kind != .accountFree else { return }
         let k = resetKeyVendor(v)
         d.set(on, forKey: key(k, "givesResets", account))
     }
@@ -201,6 +203,7 @@ struct Envelope {
 enum WebParse {
     /// One fetch outcome as a Snapshot, plus how long to wait before asking again after a failure.
     static func snapshot(_ v: Vendor, _ e: Envelope, now: Date = Date()) -> (Snapshot, retryAfter: TimeInterval?) {
+        if v.kind == .accountFree { return (.accountFreeUnavailable(v), nil) }
         let site = v == .grokBot ? "Grok Bot" : v == .cursor ? "Cursor" : v == .openRouter ? "OpenRouter"
             : v == .muse ? "muse.ai" : v == .geminiApp ? "Gemini" : "Devin"
         switch e.outcome {

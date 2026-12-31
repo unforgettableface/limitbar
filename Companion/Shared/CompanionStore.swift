@@ -358,6 +358,10 @@ final class CompanionStore: ObservableObject {
     /// Queues a non-secret enable, disable, or reconnect command for the Mac via private CloudKit (`LimitBarCommands`).
     func requestProviderAction(_ id: ProviderID, action: ProviderActionKind, accountID: String? = nil) async {
         providerActionIssue = nil
+        // Catalog-only providers have no session to reconnect, even on an older publisher.
+        if action == .reconnect, ProviderCatalogEntry.entry(for: id.vendorID)?.kind == .accountFree {
+            return
+        }
         let req = ProviderActionRequest(providerID: id, accountID: accountID, action: action, requestedAt: Date(), deviceName: "iPhone")
         pendingCommandRequests.removeAll { $0.providerID == id }
         pendingCommandRequests.append(req)

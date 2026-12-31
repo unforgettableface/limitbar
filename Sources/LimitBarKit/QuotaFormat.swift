@@ -66,6 +66,7 @@ public enum QuotaFormat {
         case .failed: return "The Mac couldn't read it"
         case .expired: return "Session expired on the Mac — sign in again"
         case .disabled: return "Turned off on the Mac"
+        case .unavailable: return "Usage unavailable"
         case .unknown: return "Unknown state"
         }
     }
