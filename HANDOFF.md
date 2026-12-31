@@ -1,5 +1,11 @@
 # Roomies handoff
 
+## Pending Hark roster candidate (December 31, 2026)
+- State: source commit `3f494ec`, branch `roster/hark-20261231`. Hark v1 contract check passed; full SwiftPM suite compiled but one WebKit data-store deletion test failed. No device build or visual checks.
+- Decisions: account-free catalog entry only; no invented usage, quota, reset, balance, account, authentication or polling.
+- Next: isolate WebKit test failure, reconcile any concurrent roster changes, verify Mac/iPhone rendering and v1 companion sync before promotion.
+
+
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
 ## State (December 30, 2026 — Ring Flow 3 PASSED: Non-Biometric Apple Passwords + SMS 2SV + Porter Regression Fixes)
