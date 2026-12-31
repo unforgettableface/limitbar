@@ -8,6 +8,7 @@ struct ModelIntelligenceView: View {
 
     var layoutMode: LayoutMode = .compact
     var externalSelectedModelID: Binding<String?>? = nil
+    var usesPublishedDashboard = false
 
     @StateObject private var modelStore = ModelIntelligenceStore.shared
     @EnvironmentObject private var roomies: CompanionStore
@@ -41,6 +42,9 @@ struct ModelIntelligenceView: View {
     @State private var quickPickedIDs: Set<String> = []
     @State private var quickBaselineID: String? = nil
     @State private var linkModel: AAModel? = nil
+    @State private var showBenchmarkProviders = false
+    @State private var showPublishedRoster = false
+    @State private var publishedChartModels: [AAModel]? = nil
 
     private var selectedModelIDBinding: Binding<String?> {
         externalSelectedModelID ?? $internalSelectedID
@@ -110,7 +114,9 @@ struct ModelIntelligenceView: View {
                 scope = modelStore.preferences.defaultScope
                 chartMode = modelStore.preferences.defaultChartMode
                 sortMetricID = modelStore.preferences.defaultSortMetricID
-                modelStore.autoInitializeRosterIfNeeded(activeReadings: roomies.trackedReadings)
+                if !usesPublishedDashboard {
+                    modelStore.autoInitializeRosterIfNeeded(activeReadings: roomies.trackedReadings)
+                }
                 if selectedModelIDBinding.wrappedValue == nil {
                     selectedModelIDBinding.wrappedValue = baselineModel?.id ?? rosterModels.first?.id
                 }
@@ -118,11 +124,16 @@ struct ModelIntelligenceView: View {
             Task { await modelStore.syncCouncilIfAvailable(force: false) }
         }
         .onChange(of: modelStore.catalog?.fetchedAt) { _, _ in
-            modelStore.autoInitializeRosterIfNeeded(activeReadings: roomies.trackedReadings)
+            if !usesPublishedDashboard {
+                modelStore.autoInitializeRosterIfNeeded(activeReadings: roomies.trackedReadings)
+            }
         }
         .onChange(of: chartMode) { _, new in modelStore.preferences.defaultChartMode = new }
         .onChange(of: sortMetricID) { _, new in modelStore.preferences.defaultSortMetricID = new }
-        .onChange(of: scope) { _, new in modelStore.preferences.defaultScope = new }
+        .onChange(of: scope) { _, new in
+            modelStore.preferences.defaultScope = new
+            if new != .overview { showPublishedRoster = false }
+        }
         .sheet(item: $inspectedModel) { model in
             ModelDetailInspectorView(
                 model: model,
@@ -137,6 +148,30 @@ struct ModelIntelligenceView: View {
             .environmentObject(roomies)
         }
         .sheet(isPresented: $showKey) { apiKeySheet }
+        .sheet(isPresented: $showBenchmarkProviders) {
+            NavigationStack {
+                BenchmarkProviderSettings(modelStore: modelStore, onConfirm: { showBenchmarkProviders = false })
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showBenchmarkProviders = false } } }
+            }
+        }
+        .sheet(isPresented: Binding(get: { publishedChartModels != nil }, set: { if !$0 { publishedChartModels = nil } })) {
+            NavigationStack {
+                ScrollView {
+                    chartDeck(
+                        models: publishedChartModels ?? [],
+                        benchmark: .canonical(modelStore.preferences.publishedLens.scoreMetric)
+                    ) { model in
+                        publishedChartModels = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            selectOrInspect(model, inlineInspector: false)
+                        }
+                    }.padding()
+                }
+                .navigationTitle("Interactive charts")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { publishedChartModels = nil } } }
+            }
+        }
         .sheet(isPresented: $showPersonalize) { PersonalizeBenchmarksSheet(modelStore: modelStore) }
         .sheet(isPresented: $showProvidersAndTiers) { ProviderRosterSheet(modelStore: modelStore).environmentObject(roomies) }
         .sheet(isPresented: $showCouncilSync) { CouncilSyncSheet(modelStore: modelStore) }
@@ -193,6 +228,30 @@ struct ModelIntelligenceView: View {
 
             if modelStore.catalog == nil {
                 onboardingView(inlineInspector: inlineInspector)
+            } else if usesPublishedDashboard && scope == .overview && showPublishedRoster {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        Button("Published Benchmarks", systemImage: "chevron.left") { showPublishedRoster = false }
+                            .font(.subheadline.weight(.semibold))
+                        overviewSection(inlineInspector: false, includeCharts: false)
+                        if rosterModels.isEmpty {
+                            Button("Manage your quota roster") { showProvidersAndTiers = true }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 60)
+                }
+            } else if let catalog = modelStore.catalog, usesPublishedDashboard && scope == .overview {
+                ScrollView {
+                    PublishedBenchmarksView(
+                        modelStore: modelStore, catalog: catalog,
+                        onInspect: { selectOrInspect($0, inlineInspector: false) },
+                        onOpenCharts: { publishedChartModels = $0 },
+                        onOpenRoster: { showPublishedRoster = true }
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 60)
+                }
             } else if modelStore.preferences.roster.isEmpty && scope == .overview {
                 quickRosterBuilder(inlineInspector: inlineInspector)
             } else {
@@ -218,25 +277,31 @@ struct ModelIntelligenceView: View {
         .padding(.top, 8)
     }
 
+    private var scopeTitle: String {
+        guard usesPublishedDashboard, modelStore.catalog != nil, scope == .overview else { return "Model Intelligence" }
+        return showPublishedRoster ? "Roster & quota" : "Published Benchmarks"
+    }
+
     // MARK: - Header & Provenance
 
     private func headerBar(inlineInspector: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Model Intelligence")
+                Text(scopeTitle)
                     .font(.title3.weight(.bold))
-                    .lineLimit(1)
+                    .lineLimit(usesPublishedDashboard ? 2 : 1)
                     .minimumScaleFactor(0.82)
                 HStack(spacing: 5) {
                     if let cache = modelStore.catalog {
                         let freshness = modelStore.isOfflineCached ? "Offline cache" : (modelStore.isStale ? "Stale" : cache.fetchedAt.formatted(.relative(presentation: .named)))
-                        Text("AA v\(cache.indexVersion.formatted()) · \(freshness)")
+                        Text(modelStore.isDemoCatalog ? "AA v\(cache.indexVersion.formatted())"
+                             : "AA v\(cache.indexVersion.formatted()) · \(freshness)")
                             .foregroundStyle((modelStore.isOfflineCached || modelStore.isStale) ? Color.orange : Color.secondary)
                     } else {
                         Text("Personal workspace").foregroundStyle(.secondary)
                     }
                     if modelStore.isDemoCatalog {
-                        Text("Test data")
+                        Text(usesPublishedDashboard ? "Demo data" : "Test data")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 5)
@@ -251,14 +316,16 @@ struct ModelIntelligenceView: View {
                 .lineLimit(1)
             }
             Spacer()
-            Button { showPersonalize = true } label: {
-                Image(systemName: "slider.horizontal.3").font(.subheadline.weight(.semibold))
-                    .frame(width: 32, height: 32)
+            if !usesPublishedDashboard {
+                Button { showPersonalize = true } label: {
+                    Image(systemName: "slider.horizontal.3").font(.subheadline.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(Circle())
+                .accessibilityLabel("Customize benchmarks and baseline")
+                .accessibilityIdentifier("models-customize-button")
             }
-            .buttonStyle(.bordered)
-            .clipShape(Circle())
-            .accessibilityLabel("Customize benchmarks and baseline")
-            .accessibilityIdentifier("models-customize-button")
 
             if modelStore.refreshing {
                 ProgressView().frame(width: 32, height: 32)
@@ -274,7 +341,20 @@ struct ModelIntelligenceView: View {
             }
 
             Menu {
-                Button("Providers & reasoning tiers", systemImage: "checklist") { showProvidersAndTiers = true }
+                if usesPublishedDashboard {
+                    if modelStore.catalog != nil && scope == .overview {
+                        Section {
+                            ForEach(ModelWorkspaceScope.allCases.filter { $0 != .overview }) { item in
+                                Button(item.title, systemImage: item.symbol) { scope = item }
+                                    .accessibilityIdentifier("models-scope-\(item.rawValue)")
+                            }
+                        }
+                    }
+                    Button("Benchmark providers", systemImage: "person.2") { showBenchmarkProviders = true }
+                    Button("Customize Benchmarks", systemImage: "slider.horizontal.3") { showPersonalize = true }
+                } else {
+                    Button("Providers & reasoning tiers", systemImage: "checklist") { showProvidersAndTiers = true }
+                }
                 Button("API key", systemImage: "key") { showKey = true }
                 Button("Council evidence & sync", systemImage: "person.badge.shield.checkmark") { showCouncilSync = true }
                 Button("Workloads", systemImage: "dial.medium") { showWorkloads = true }
@@ -291,8 +371,11 @@ struct ModelIntelligenceView: View {
                 #endif
             } label: {
                 Image(systemName: "ellipsis.circle").font(.title3)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Model settings")
+            .accessibilityIdentifier("benchmark-options")
         }
         .padding(.horizontal, inlineInspector ? 0 : 14)
     }
@@ -400,7 +483,7 @@ struct ModelIntelligenceView: View {
     // MARK: - 1. Overview (Immediate Personalized Decision Dashboard)
 
     @ViewBuilder
-    private func overviewSection(inlineInspector: Bool) -> some View {
+    private func overviewSection(inlineInspector: Bool, includeCharts: Bool = true) -> some View {
         let bridge = roomiesBridge
         let readyNow = modelStore.catalog.flatMap { bridge.bestAvailableNow(in: $0, preferences: modelStore.preferences) }
         let diff = modelStore.diffReport
@@ -467,18 +550,8 @@ struct ModelIntelligenceView: View {
         }
 
         // Interactive Native Swift Chart Deck (omitted on Duo Book left leaf where right leaf hosts the deck)
-        if externalSelectedModelID == nil {
-            ModelIntelligenceChartDeck(
-                models: rosterModels,
-                baselineModel: baselineModel,
-                workload: modelStore.preferences.activeWorkload,
-                primaryBenchmark: primaryQualityBenchmark,
-                prioritizedBenchmarks: prioritized,
-                mode: $chartMode,
-                viewports: $modelStore.preferences.chartViewports,
-                selectedModelID: selectedModelIDBinding,
-                onInspect: { selectOrInspect($0, inlineInspector: inlineInspector) }
-            )
+        if includeCharts && externalSelectedModelID == nil {
+            chartDeck(models: rosterModels) { selectOrInspect($0, inlineInspector: inlineInspector) }
         }
 
         // Roster header, quick Providers & Tiers toggle & sort menu
@@ -547,6 +620,22 @@ struct ModelIntelligenceView: View {
         ForEach(rosterModels) { model in
             modelCard(model, bridge: bridge, compactContext: false, inlineInspector: inlineInspector)
         }
+    }
+
+    private func chartDeck(
+        models: [AAModel], benchmark: BenchmarkDescriptor? = nil, onInspect: @escaping (AAModel) -> Void
+    ) -> some View {
+        ModelIntelligenceChartDeck(
+            models: models,
+            baselineModel: baselineModel,
+            workload: modelStore.preferences.activeWorkload,
+            primaryBenchmark: benchmark ?? primaryQualityBenchmark,
+            prioritizedBenchmarks: prioritized,
+            mode: $chartMode,
+            viewports: $modelStore.preferences.chartViewports,
+            selectedModelID: selectedModelIDBinding,
+            onInspect: onInspect
+        )
     }
 
     // MARK: - 2. Compare (Saved & Ad-Hoc Multi-Variant Matrix)
@@ -1340,6 +1429,7 @@ struct ModelIntelligenceView: View {
     enum LayoutMode { case compact, splitWide }
     var layoutMode: LayoutMode = .compact
     var externalSelectedModelID: Binding<String?>? = nil
+    var usesPublishedDashboard = false
     var body: some View { EmptyView() }
 }
 #endif

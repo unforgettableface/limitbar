@@ -2,7 +2,28 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State (December 30, 2026 — Ring Flow 3 PASSED: Non-Biometric Apple Passwords + SMS 2SV + Porter Regression Fixes)
+## State · Published Benchmarks for iPhone (Dec 31, 2026)
+
+- Internal iPhone companion V33 on `codex/roomies-published-benchmarks-20261231`, based on GitHub main `98f36cfa38a94ccc04b7f9d97f3664075a9064ee`. Main contains the V33 account and chart changes from PR #7 plus the later Porter work.
+- Published Benchmarks starts with a provider choice, then opens a compact comparison. Change the model or exact published reasoning effort in place. A one-session comparison keeps occasional models out of the saved comparison. Settings holds provider selection and benchmark customization.
+- Overall pairs the Intelligence Index with published USD per AA evaluation task. Orchestrator highlights the Agentic Index and Executor highlights the Model Coding Index. The score target shows the least expensive measured option meeting the threshold and the score and cost difference versus the strongest measured option. Expand for sources, other metrics, and focused interactive charts.
+- Candidate source commit `aa9e231c8e771a906cd1a9638b7de21358ea4fd1`. The standard iPhone simulator target built with Watch and widget dependencies. The latest run uses this source. SwiftPM passed 181 tests, including the four new Published Benchmarks tests.
+- Earlier `phone-qa` passed `testCaptureDuoPostures`, `testCapturePhoneModelIntelligenceSuite`, and `testPreferencesPersistAcrossRelaunch`. It skipped `testCapturePadAdaptiveOrientations` on iPhone. `testChartRangesAndPointDetails` failed when the expandable section overrode the chart button identifier (2 assertions). `testPublishedBenchmarksProviderPickerAndAdHocComparison` failed when model row identifiers overrode the individual edit buttons (3 assertions). Candidate source removes those parent identifiers and moves the charts action to the top of expanded evidence. The earlier run used an iPhone-only simulator configuration.
+- `final-light` ended with exit 65. Passed: `testCaptureDuoPostures`, `testCapturePhoneModelIntelligenceSuite`, `testChartRangesAndPointDetails` and `testPreferencesPersistAcrossRelaunch`. Skipped on iPhone: `testCapturePadAdaptiveOrientations`. Failed: `testPublishedBenchmarksProviderPickerAndAdHocComparison` at line 81 because XCTest could not find the score-target slider. Xcode could not finalize the result bundle. The retained log records the outcomes.
+- The existing simulator, build folders, logs and result bundles are retained for Dot at the owner's direction. The Seagate evidence folder is `Roomies-Published-Benchmarks-20261231-evidence`. Its earlier light screenshots and V33 baseline document the visual review. Dark mode, live Artificial Analysis data and signed physical-device acceptance remain to verify.
+
+## Decisions
+
+- Broad shortlist: use AA Intelligence Index for general capability, cost per Index task for economic trade-offs, and time to first answer for interactive turns. The task mix and API rates determine published cost. Subscription headroom and local workload estimates answer different questions. [AA intelligence methodology](https://artificialanalysis.ai/methodology/intelligence-benchmarking) · [AA performance methodology](https://artificialanalysis.ai/methodology/performance-benchmarking/)
+- Orchestrator: use Agentic as a shortlist signal. Then inspect tool-use decisions, multi-step workflow completion, and the Strategy & Operations Index when relevant. Confirm routing, delegation, exception handling and escalation using the actual tools and agents. [Decision Index and When2Call](https://artificialanalysis.ai/methodology/decision-index)
+- Executor: use domain-specific task results. For coding agents, compare the same agent harness, model and effort with task success, cost and elapsed time. The authenticated Free endpoint exposes model indexes and Intelligence Index task cost. Separate Coding Agent and Decision Index results are linked to their source. [AA API reference](https://artificialanalysis.ai/data-api/docs/reference) · [Coding Agent Index](https://artificialanalysis.ai/agents/coding-agents)
+- Quick picker eligibility uses published release dates and recent AA endpoint throughput. The free model endpoint exposes no retirement or account-level availability flag. Existing saved comparisons and benchmark preferences are preserved. Council scores remain separate from the published measures.
+
+## Next
+
+- Dot reads the retained final-light result first, then verifies the exact PR head with an internal signed iPhone build and an authorized AA key. Confirm the provider prompt and Settings edits, two current variants at different reasoning levels, one-session comparisons, cost and quality details against AA, and chart interaction and persistence on the physical iPhone. Decide on integration and release after those checks.
+
+## Previous state (December 30, 2026 — Ring Flow 3 PASSED: Non-Biometric Apple Passwords + SMS 2SV + Porter Regression Fixes)
 
 - **Branch & commits:** Built on `origin/main` `290b634ff36a91f3ae1681e82c51e445c3bdde17` (Roomies Mac `15663a6` refresh, Swift 6 `SyncAgent` fix & Pigeon canonical-origin docs). Follow-up branch `agy/porter-ring-passkey-regression-20261229` (promoted to `origin/main`) adds:
   - **Messages helper schema fix (`scripts/porter-messages-helper.py`):** Removed non-existent `message.account_login` column from `primary_recipient` and `poll_otp` SQL queries (`coalesce(nullif(m.destination_caller_id, ''), nullif(m.account, ''), '')`), unblocking live macOS `chat.db` SMS OTP polling.
@@ -41,7 +62,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
   - Single-owner broker update refreshes `~/.local/bin/porter` + `~/Library/Application Support/Porter/porter-messages-helper.py` + `local.porter.broker` with external rollback backups & live rollback proof; running Roomies V33 Mac apps (`/Applications/LimitBar.app`, team-signed `/Applications/LimitBar Sync.app`) left uninterrupted.
   - Ring prepared session (`prt_ses_2650e0ffe486423a.json`), Dec 27 Takeout archive (already verified on private Seagate, not re-downloaded), Archive Warehouse, and Council CP5 left untouched.
 
-## Decisions
+## Earlier decisions
 
 - An original login keeps its existing keys and WebKit UUID. Every added web login gets its own persistent store. CLI providers stay bound to their existing profile until the underlying adapter supports explicit profiles.
 - Pool membership must be declared with a common opaque UUID (with deterministic `ProviderBillingPool.xaiUnifiedPoolID` when live telemetry proves `grok` and `grokbot` share unified xAI billing). A shared pool gets one presentation entry while its logins, health, and alert preferences retain their own identity. The existing Claude Duet promotional-credit behavior stays with the original Claude account.
@@ -53,7 +74,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - Strict canonical-origin validation on `porter_verify_resume` is kept intentionally fail-closed: callers (including Pigeon) must pass `ScopedAuthResult.destination` verbatim (mapped in `docs/PORTER.md`), never a capability alias.
 - `enum SyncAgent` in `Companion/MacSync/LimitBarSync.swift` is `@MainActor`-isolated so PR #8's cached `ISO8601DateFormatter` compiles cleanly under Swift 6 strict concurrency.
 
-## Next
+## Earlier next steps
 
 1. Complete owner-only sign-in for Grok Build (`grok login`) and Grok Bot (Roomies native `SignInWindow` via Mac Providers or iPhone **Providers → Available to enable on Mac → Grok Bot → Enable**) and verify live quota + shared xAI pool dedup.
 2. Confirm embedded Roomies V33 Watch app installation and live quota/expiry sync on the paired Apple Watch, and exercise a real before/at-refill alert + Dynamic Island countdown on primary phone.
