@@ -164,13 +164,21 @@ enum ModelIntelligenceDemoData {
             if let inPrice { prices["price_1m_input_tokens"] = inPrice } else { prices["price_1m_input_tokens"] = nil }
             if let outPrice { prices["price_1m_output_tokens"] = outPrice } else { prices["price_1m_output_tokens"] = nil }
 
+            let taskCosts: [String: Double] = [
+                "demo-claude-opus-55-high": 5.80, "demo-claude-opus-55-med": 3.10, "demo-claude-opus-55-low": 1.75,
+                "demo-claude-opus-55-max": 9.30, "demo-claude-sonnet-55-med": 0.92,
+                "demo-gpt-62-sol-low": 1.10, "demo-gpt-62-sol-med": 1.70, "demo-gpt-62-sol-high": 2.65,
+                "demo-gpt-62-sol-xhigh": 4.90, "demo-gemini-4-pro-low": 0.88, "demo-gemini-4-pro-high": 1.30,
+                "demo-gemini-4-flash": 0.22, "demo-grok-45-beta": 0.40, "demo-qwen-local-zero": 0
+            ]
             let perf: [String: Double?]? = (speed != nil || ttft != nil || taskSec != nil)
                 ? ["mean_output_tokens_per_second": speed, "mean_time_to_first_answer_token_seconds": ttft, "time_per_task_seconds": taskSec]
                 : nil
 
             return AAModel(
                 id: id, name: name, slug: id, release_date: iso(relDaysAgo),
-                model_creator: creator, evaluations: evals, pricing: prices, performance_v3: perf
+                model_creator: creator, evaluations: evals, pricing: prices, performance_v3: perf,
+                artificial_analysis_intelligence_index_cost: taskCosts[id].map(AAModel.EvaluationCost.init(costPerTask:))
             )
         }
 

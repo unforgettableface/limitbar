@@ -31,7 +31,6 @@ What I ask for in a prompt beats these rules. Where another section of a reposit
 **New or redesigned things people will see** (screen, icon, page, render, 3D part, document):
 1. Get it working end to end. That is a first draft.
 2. Look at each state you changed at full size. List the worst faults by number and fix them. Keep behavior as it was.
-3. Give a fresh subagent my request and the result, not your reasoning, and ask for a picky critique. Fix what it finds, look once more and stop. If you have no subagents, review from the request and the pictures alone, and say it wasn't a fresh review.
 
 **Pictures.** If I describe something on a screen, capture that screen before changing it. On a marked-up picture, whatever isn't marked stays as it was. If something I said I attached isn't there, say so first and do the parts that don't need it.
 
