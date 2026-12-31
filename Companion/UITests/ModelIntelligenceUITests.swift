@@ -77,10 +77,14 @@ final class ModelIntelligenceUITests: XCTestCase {
         let scoreTarget = app.buttons["Score target"]
         XCTAssertTrue(scoreTarget.waitForExistence(timeout: 5))
         scoreTarget.tap()
-        app.switches["Apply score target"].tap()
-        app.sliders["benchmark-score-floor"].adjust(toNormalizedSliderPosition: 1)
-        XCTAssertTrue(app.staticTexts["Below target"].exists)
-        app.switches["Apply score target"].tap()
+        let applyTarget = app.switches["benchmark-score-target-enabled"]
+        setSwitch(applyTarget, to: true)
+        let scoreFloor = app.sliders["benchmark-score-floor"]
+        XCTAssertTrue(scoreFloor.waitForExistence(timeout: 5), "Enabled score target must expose its slider")
+        scoreFloor.adjust(toNormalizedSliderPosition: 1)
+        XCTAssertTrue(app.staticTexts["Below target"].waitForExistence(timeout: 5))
+        setSwitch(applyTarget, to: false)
+        XCTAssertTrue(app.staticTexts["Below target"].waitForNonExistence(timeout: 5))
 
         app.buttons["benchmark-add-model"].tap()
         app.buttons["Other providers · compare once"].tap()
@@ -103,15 +107,30 @@ final class ModelIntelligenceUITests: XCTestCase {
         openBenchmarkProviderSettings(app)
         let openAI = app.switches["benchmark-provider-openai"]
         XCTAssertTrue(openAI.waitForExistence(timeout: 5))
-        openAI.tap()
+        setSwitch(openAI, to: false)
         closeSettings(app)
         XCTAssertTrue(app.buttons["benchmark-edit-m1"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["benchmark-edit-m3"].exists)
 
         openBenchmarkProviderSettings(app)
-        app.switches["benchmark-provider-openai"].tap()
+        setSwitch(app.switches["benchmark-provider-openai"], to: true)
         closeSettings(app)
         XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 5))
+    }
+
+    // SwiftUI can expose the full label row as a Switch; its midpoint may be
+    // blank space. Target the native thumb, then verify the actual state.
+    private func setSwitch(_ control: XCUIElement, to enabled: Bool,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let expected = enabled ? "1" : "0"
+        XCTAssertTrue(control.waitForExistence(timeout: 5), file: file, line: line)
+        guard control.exists else { return }
+        if control.value as? String != expected {
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        }
+        let changed = NSPredicate(format: "value == %@", expected)
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: control)], timeout: 5)
+        XCTAssertEqual(result, .completed, "Switch must change to \(expected)", file: file, line: line)
     }
 
     private func openBenchmarkProviderSettings(_ app: XCUIApplication) {

@@ -311,6 +311,8 @@ struct PublishedBenchmarksView: View {
                         get: { minimumScore != nil },
                         set: { minimumScore = $0 ? max(0, scoreCeiling - 5) : nil }
                     ))
+                    .toggleStyle(.switch)
+                    .accessibilityIdentifier("benchmark-score-target-enabled")
                     if let minimumScore {
                         Text("Minimum score: \(ModelBrandStyle.formatValue(minimumScore))")
                             .fontWeight(.semibold)
