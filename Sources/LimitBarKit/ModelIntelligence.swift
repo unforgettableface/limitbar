@@ -160,6 +160,9 @@ public struct BenchmarkDescriptor: Identifiable, Codable, Equatable, Hashable, S
             "ifbench": "IFBench",
             "tau2": "Tau2",
             "math_500": "MATH-500",
+            "artificial_analysis_strategy_and_ops_index": "Strategy & Operations Index",
+            "artificial_analysis_engineering_index": "Engineering Index",
+            "artificial_analysis_finance_and_accounting_index": "Finance & Accounting Index",
         ]
         if let hit = known[key.lowercased()] { return hit }
         let cleaned = key
@@ -246,10 +249,31 @@ public struct AAModel: Codable, Identifiable, Equatable, Sendable {
     public let evaluations: [String: Double?]
     public let pricing: [String: Double?]
     public let performance_v3: [String: Double?]?
+    public let artificial_analysis_intelligence_index_cost: EvaluationCost?
+
+    public struct EvaluationCost: Codable, Equatable, Sendable {
+        public struct PerTask: Codable, Equatable, Sendable {
+            public let total_cost: Double?
+        }
+
+        public let cost_per_task: PerTask?
+
+        public init(costPerTask: Double) {
+            self.cost_per_task = PerTask(total_cost: costPerTask)
+        }
+    }
+
+    /// USD per Artificial Analysis Intelligence Index task, as reported by AA.
+    public var publishedCostPerTask: Double? {
+        guard let cost = artificial_analysis_intelligence_index_cost?.cost_per_task?.total_cost,
+              cost.isFinite, cost >= 0 else { return nil }
+        return cost
+    }
 
     public init(id: String, name: String, slug: String, release_date: String? = nil,
                 model_creator: Creator, evaluations: [String: Double?] = [:],
-                pricing: [String: Double?] = [:], performance_v3: [String: Double?]? = nil) {
+                pricing: [String: Double?] = [:], performance_v3: [String: Double?]? = nil,
+                artificial_analysis_intelligence_index_cost: EvaluationCost? = nil) {
         self.id = id
         self.name = name
         self.slug = slug
@@ -258,6 +282,7 @@ public struct AAModel: Codable, Identifiable, Equatable, Sendable {
         self.evaluations = evaluations
         self.pricing = pricing
         self.performance_v3 = performance_v3
+        self.artificial_analysis_intelligence_index_cost = artificial_analysis_intelligence_index_cost
     }
 
     public func value(_ metric: IntelligenceMetric) -> Double? {
@@ -637,6 +662,11 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
     public var disabledReasoningTiers: Set<CanonicalReasoningTier> = [.xhigh, .max]
     public var rememberedProviderModels: [String: Set<String>] = [:]
 
+    // A nil provider selection awaits confirmation. An empty set is an explicit choice.
+    public var publishedProviderIDs: Set<String>? = nil
+    public var publishedComparisonIDs: [String]? = nil
+    public var publishedLens: PublishedBenchmarkLens = .overall
+
     public init() {}
 
     enum CodingKeys: String, CodingKey {
@@ -645,6 +675,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         case defaultSortMetricID, defaultChartMode, defaultScope, chartViewports
         case workloads, selectedWorkloadID, providerLinks, acknowledgedDigestIDs, councilEndpointURL
         case rosterInitializedFromProviders, disabledReasoningTiers, rememberedProviderModels
+        case publishedProviderIDs, publishedComparisonIDs, publishedLens
     }
 
     public init(from decoder: Decoder) throws {
@@ -673,6 +704,9 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         rosterInitializedFromProviders = try c.decodeIfPresent(Bool.self, forKey: .rosterInitializedFromProviders) ?? false
         disabledReasoningTiers = try c.decodeIfPresent(Set<CanonicalReasoningTier>.self, forKey: .disabledReasoningTiers) ?? [.xhigh, .max]
         rememberedProviderModels = try c.decodeIfPresent([String: Set<String>].self, forKey: .rememberedProviderModels) ?? [:]
+        publishedProviderIDs = try c.decodeIfPresent(Set<String>.self, forKey: .publishedProviderIDs)
+        publishedComparisonIDs = try c.decodeIfPresent([String].self, forKey: .publishedComparisonIDs)
+        publishedLens = (try? c.decode(PublishedBenchmarkLens.self, forKey: .publishedLens)) ?? .overall
     }
 
     public var activeWorkload: RepresentativeWorkload {
