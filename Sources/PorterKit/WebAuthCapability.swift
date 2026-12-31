@@ -601,6 +601,13 @@ public extension WebAuthAdapter {
             accountVerified = detected.commitment != nil
         }
 
+        if contract.accountContract.requireAuthenticatedAccountReadback && !accountVerified {
+            return WebAuthenticatedReadback(
+                verified: false, origin: normOrigin, routePath: routePath,
+                accountVerified: false, summary: "Required authenticated account readback is missing"
+            )
+        }
+
         var meta: [String: String] = [
             "adapter_id": adapterID,
             "authenticated_origin": normOrigin,

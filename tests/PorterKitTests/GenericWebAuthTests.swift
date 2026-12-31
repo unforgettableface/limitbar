@@ -43,6 +43,7 @@ struct GenericWebAuthTests {
         #expect(!adapter.verifyAuthenticatedReadback(observation: obs, expectedAccountCommitment: expected, salt: salt).verified)
         obs.urlOrigin = "https://openrouter.ai"; obs.elements = [SurfaceElement(role: "AXTextField", label: "Email", value: account)]
         #expect(!adapter.verifyAuthenticatedReadback(observation: obs, expectedAccountCommitment: expected, salt: salt).verified)
+        #expect(!adapter.verifyAuthenticatedReadback(observation: obs, expectedAccountCommitment: nil, salt: salt).verified)
         obs.elements = [SurfaceElement(role: "AXStaticText", label: "other@example.invalid")]
         #expect(adapter.verifyAuthenticatedReadback(observation: obs, expectedAccountCommitment: expected, salt: salt).refusalReason == .accountMismatch)
     }
@@ -76,4 +77,19 @@ struct GenericWebAuthTests {
         let receipt = try #require(await vault.loadReceipt(id: result.receiptID))
         try PorterRedactor.assertRedacted(JSONEncoder().encode(receipt), knownSecrets: ["fixture-owner@example.invalid"])
     }
+    @Test func pausedAliasCannotBeRetargetedByReenrollment() async throws {
+        let dir = makeTempPorterDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let vault = PorterVault(baseDirectory: dir, keychain: InMemoryKeychainStore())
+        _ = try await vault.enrollAccount(alias: "fixture-account", kind: "email", rawIdentifier: "fixture-owner@example.invalid")
+        let obs = SurfaceObservation(appBundleID: "fixture.browser", appName: "Fixture", windowTitle: "Use your passkey", urlOrigin: "https://openrouter.ai", urlPath: "/sign-in", pageText: "Use your passkey Touch ID", elements: [])
+        let driver = FakeSurfaceDriver(observations: [obs])
+        let engine = PorterEngine(vault: vault, otpBroker: OTPBroker(salt: await vault.salt), surfaceDriver: driver)
+        let paused = await engine.authenticate(AuthenticateRequest(callerAgent: "fixture-agent", destination: "web.openrouter", accountAlias: "fixture-account"))
+        #expect(paused.status == .humanRequired)
+        _ = try await vault.enrollAccount(alias: "fixture-account", kind: "email", rawIdentifier: "other@example.invalid")
+        let resumed = await engine.resumePendingChallenge(sessionID: paused.sessionID, maxWaitSeconds: 1)
+        #expect(resumed.status == .failed && resumed.refusalReason == .accountMismatch)
+        #expect(driver.closedTabs.count == 1 && driver.clickLog.isEmpty)
+    }
+
 }

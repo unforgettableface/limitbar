@@ -2518,7 +2518,7 @@ public actor PorterEngine {
                 }
                 if authRB.verified,
                    contract.isAuthenticatedOrigin(authRB.origin),
-                   (!contract.accountContract.requireAuthenticatedAccountReadback || boundAccount == nil || authRB.accountVerified) {
+                   (!contract.accountContract.requireAuthenticatedAccountReadback || authRB.accountVerified) {
                     var meta = authRB.metadata
                     if let idRB = lastIdentifierReadback {
                         for (k, v) in idRB.toRedactedMetadata() { meta[k] = v }
@@ -2679,12 +2679,15 @@ public actor PorterEngine {
                                     && !el.label.lowercased().contains("address and search")
                                     && !el.label.lowercased().contains("search or type")
                             }
-                            if hasVisibleIdentifierInput {
-                                let obsVal = await driver.readIdentifierFieldValue(
-                                    observation: obs,
-                                    roleHint: bound.roleHint,
-                                    fieldFingerprint: nil
-                                )
+                            do {
+                                let obsVal: String?
+                                if hasVisibleIdentifierInput {
+                                    obsVal = await driver.readIdentifierFieldValue(
+                                        observation: obs, roleHint: bound.roleHint, fieldFingerprint: nil
+                                    )
+                                } else {
+                                    obsVal = obs.detectedAccountRaw
+                                }
                                 let idRB = WebIdentifierReadbackVerifier.verify(
                                     observedRawValue: obsVal,
                                     expectedRawIdentifier: bound.rawIdentifier,
@@ -3942,6 +3945,17 @@ public actor PorterEngine {
                     reason: reason,
                     cleanedUp: [tab.identifier],
                     startedAt: started
+                )
+            }
+            // Re-enrolling the alias while paused must not retarget an existing challenge.
+            if let original = state.accountCommitment, boundAccount?.commitment != original {
+                activeTrackedSurfaces.removeValue(forKey: sessionID)
+                await cleanupSurfaces([tab])
+                deletePendingState(sessionID: sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID, receiptID: state.receiptID, req: req, capability: capability,
+                    grantClassification: state.grantClassification, challenges: state.challengesObserved,
+                    reason: .accountMismatch, cleanedUp: [tab.identifier], startedAt: started
                 )
             }
             let expectedCommitment = boundAccount?.commitment ?? state.accountCommitment
