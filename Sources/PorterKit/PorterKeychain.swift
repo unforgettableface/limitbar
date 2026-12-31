@@ -178,6 +178,24 @@ public actor PorterVault {
         readJSON([EnrolledAccountMetadata].self, from: baseDirectory.appendingPathComponent("accounts.json")) ?? []
     }
 
+    public func resolveEnrolledAccountMetadata(alias: String) -> EnrolledAccountMetadata? {
+        let clean = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return loadEnrolledAccounts().first(where: { $0.alias == clean })
+    }
+
+    public static func inferIdentifierKind(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("@"), !trimmed.contains(where: \.isWhitespace) {
+            return "email"
+        }
+        let digits = trimmed.filter(\.isNumber)
+        if digits.count >= 7, trimmed.allSatisfy({ $0.isNumber || "+-() .".contains($0) }) {
+            return "phone"
+        }
+        return "handle"
+    }
+
     public func resolveAccountSecret(alias: String) -> String? {
         keychain.getSecret(service: "local.porter.account", account: alias)
     }

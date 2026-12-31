@@ -105,6 +105,10 @@ struct PorterCLIMain {
             let res = await engine.cancel(sessionID: sid)
             emitRedactedJSON(res)
 
+        case "capabilities":
+            let caps = await engine.listCapabilities()
+            emitRedactedJSON(caps, allowScopedResumeToken: false)
+
         case "enroll-account":
             guard let alias = flagValue("--alias", in: args),
                   let kind = flagValue("--kind", in: args) else {
@@ -298,6 +302,7 @@ struct PorterCLIMain {
           porter status --session <session_id>
           porter verify-resume --token <resume_token> [--destination <dest>] [--caller <agent>]
           porter cancel --session <session_id>
+          porter capabilities
           porter enroll-account --alias <alias> --kind <email|phone|handle>   (owner-only; reads value from stdin)
           porter owner-approve --session <session_id> [--max-scopes <csv>]    (owner-only; not exposed over MCP)
           porter resume --session <session_id> [--wait <sec>]                 (resumes paused human_required challenge)

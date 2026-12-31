@@ -252,8 +252,9 @@ public final class PorterWebAuthWindow: NSObject, WKNavigationDelegate, NSWindow
             return false;
           }
           const target = inputs.find(i =>
-            (kind === 'email' && ((i.type || '').toLowerCase() === 'email' || /email/i.test((i.name || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || ''))))
+            (kind === 'email' && ((i.type || '').toLowerCase() === 'email' || /email|identifier|username/i.test((i.name || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || ''))))
             || (kind === 'phone' && ((i.type || '').toLowerCase() === 'tel' || /phone|mobile/i.test((i.name || '') + ' ' + (i.placeholder || ''))))
+            || ((kind === 'handle' || kind === 'username' || kind === 'identifier') && /username|handle|identifier|email/i.test((i.name || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '')))
           ) || inputs.find(i => {
             const t = (i.type || 'text').toLowerCase();
             return t === 'text' || t === 'email';
@@ -271,6 +272,33 @@ public final class PorterWebAuthWindow: NSObject, WKNavigationDelegate, NSWindow
         if let b = result as? Bool { return b }
         if let n = result as? NSNumber { return n.boolValue }
         return false
+    }
+
+    /// Reads the current value of a visible non-password identifier `<input>` strictly in memory
+    /// for deterministic pre-submission verification. Never reads `type="password"` inputs.
+    public func readIdentifierInputValue(kind: String) async -> String? {
+        guard let argsJSON = jsonLiteral(["kind": kind]) else { return nil }
+        let script = """
+        ((args) => {
+          const kind = String(args.kind || '').toLowerCase();
+          const visible = el => {
+            const s = window.getComputedStyle(el);
+            const t = (el.type || 'text').toLowerCase();
+            return s && s.display !== 'none' && s.visibility !== 'hidden' && !el.disabled
+              && t !== 'hidden' && t !== 'password' && t !== 'checkbox' && t !== 'radio' && t !== 'submit';
+          };
+          const inputs = Array.from(document.querySelectorAll('input')).filter(visible);
+          const target = inputs.find(i =>
+            (kind === 'email' && ((i.type || '').toLowerCase() === 'email' || /email|identifier|username/i.test((i.name || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || ''))))
+            || (kind === 'phone' && ((i.type || '').toLowerCase() === 'tel' || /phone|mobile/i.test((i.name || '') + ' ' + (i.placeholder || ''))))
+            || ((kind === 'handle' || kind === 'username' || kind === 'identifier') && /username|handle|identifier|email/i.test((i.name || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '')))
+          ) || (inputs.length === 1 ? inputs[0] : null);
+          if (!target) return null;
+          return typeof target.value === 'string' ? target.value : null;
+        })(\(argsJSON))
+        """
+        let result = try? await webView.evaluateJavaScript(script)
+        return result as? String
     }
 
     public func clickButton(matching keywords: [String]) async -> Bool {

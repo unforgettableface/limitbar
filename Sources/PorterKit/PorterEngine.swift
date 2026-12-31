@@ -46,6 +46,8 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
     public var accountCommitment: String?
     public var preTriggerEmailMessageIDs: [String]
     public var preTriggerMessagesRowID: Int64?
+    public var identifierSubmissionArmed: Bool
+    public var identifierReadbackVerified: Bool
     public var intent: AuthIntent
     public var status: AuthSessionStatus
     public var challengeKind: ChallengeKind
@@ -77,6 +79,8 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
         accountCommitment: String? = nil,
         preTriggerEmailMessageIDs: [String] = [],
         preTriggerMessagesRowID: Int64? = nil,
+        identifierSubmissionArmed: Bool = false,
+        identifierReadbackVerified: Bool = false,
         intent: AuthIntent,
         status: AuthSessionStatus,
         challengeKind: ChallengeKind,
@@ -107,6 +111,8 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
         self.accountCommitment = accountCommitment
         self.preTriggerEmailMessageIDs = preTriggerEmailMessageIDs
         self.preTriggerMessagesRowID = preTriggerMessagesRowID
+        self.identifierSubmissionArmed = identifierSubmissionArmed
+        self.identifierReadbackVerified = identifierReadbackVerified
         self.intent = intent
         self.status = status
         self.challengeKind = challengeKind
@@ -142,6 +148,8 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
         accountCommitment = try c.decodeIfPresent(String.self, forKey: .accountCommitment)
         preTriggerEmailMessageIDs = try c.decodeIfPresent([String].self, forKey: .preTriggerEmailMessageIDs) ?? []
         preTriggerMessagesRowID = try c.decodeIfPresent(Int64.self, forKey: .preTriggerMessagesRowID)
+        identifierSubmissionArmed = try c.decodeIfPresent(Bool.self, forKey: .identifierSubmissionArmed) ?? false
+        identifierReadbackVerified = try c.decodeIfPresent(Bool.self, forKey: .identifierReadbackVerified) ?? false
         intent = try c.decodeIfPresent(AuthIntent.self, forKey: .intent) ?? .authenticate
         status = try c.decode(AuthSessionStatus.self, forKey: .status)
         challengeKind = try c.decodeIfPresent(ChallengeKind.self, forKey: .challengeKind) ?? .none
@@ -203,8 +211,10 @@ public actor PorterEngine {
     private let messagesSource: OTPSourceProtocol?
     private let deviceClient: DeviceAuthClientProtocol?
     private let roomiesAdapter: RoomiesAdapterProtocol?
+    private let webAdapters: [any WebAuthAdapter]
 
     private var activeDestinationLocks: [String: String] = [:] // dest|acct -> sessionID
+    private var activeTrackedSurfaces: [String: [TrackedSurface]] = [:]
     private var idempotencyResults: [String: ScopedAuthResult] = [:]
     private var cancelledSessions: Set<String> = []
     private var backgroundPollers: [String: Task<Void, Never>] = [:]
@@ -216,7 +226,8 @@ public actor PorterEngine {
         emailSource: OTPSourceProtocol? = nil,
         messagesSource: OTPSourceProtocol? = nil,
         deviceClient: DeviceAuthClientProtocol? = nil,
-        roomiesAdapter: RoomiesAdapterProtocol? = nil
+        roomiesAdapter: RoomiesAdapterProtocol? = nil,
+        webAdapters: [any WebAuthAdapter] = WebAuthAdapterRegistry.builtIn
     ) {
         self.vault = vault
         self.otpBroker = otpBroker
@@ -225,6 +236,35 @@ public actor PorterEngine {
         self.messagesSource = messagesSource
         self.deviceClient = deviceClient
         self.roomiesAdapter = roomiesAdapter
+        self.webAdapters = webAdapters
+    }
+
+    private func resolveCapability(destination: String, appBundleID: String? = nil) -> ProviderCapability {
+        ProviderCapabilityRegistry.resolve(
+            destination: destination,
+            appBundleID: appBundleID,
+            customWebAdapters: webAdapters
+        )
+    }
+
+    private func resolveWebAdapter(for capability: ProviderCapability) -> (any WebAuthAdapter)? {
+        WebAuthAdapterRegistry.adapter(for: capability, customAdapters: webAdapters)
+    }
+
+    private var isLiveSurfaceDriver: Bool {
+        #if os(macOS)
+        return surfaceDriver is CuaAccessibilityAdapter
+        #else
+        return false
+        #endif
+    }
+
+    private func sleepIfLive(nanoseconds: UInt64) async {
+        if isLiveSurfaceDriver {
+            try? await Task.sleep(nanoseconds: nanoseconds)
+        } else {
+            await Task.yield()
+        }
     }
 
     #if os(macOS)
@@ -254,7 +294,7 @@ public actor PorterEngine {
         accountAlias: String? = nil,
         explicitObservation: SurfaceObservation? = nil
     ) async -> ActiveSurfaceContext {
-        let capability = ProviderCapabilityRegistry.resolve(destination: destination, appBundleID: appBundleID)
+        let capability = resolveCapability(destination: destination, appBundleID: appBundleID)
         let expectedCommitment = accountAlias != nil ? await vault.resolveAccountCommitment(alias: accountAlias!) : nil
 
         // Native Roomies fast-path status readback
@@ -290,12 +330,37 @@ public actor PorterEngine {
         }
 
         let ledger = await vault.grantLedger()
-        let decision = ChallengeClassifier.classify(
+        var decision = ChallengeClassifier.classify(
             observation: obs,
             capability: capability,
             grantLedger: ledger,
             expectedAccountCommitment: expectedCommitment
         )
+        if let adapter = resolveWebAdapter(for: capability) {
+            decision = adapter.refineChallengeDecision(observation: obs, baseDecision: decision, intent: .authenticate)
+            if decision.authState == .authenticated {
+                let salt = await vault.salt
+                let authRB = adapter.verifyAuthenticatedReadback(
+                    observation: obs,
+                    expectedAccountCommitment: expectedCommitment,
+                    salt: salt
+                )
+                if let refusal = authRB.refusalReason {
+                    decision = ClassificationDecision(
+                        authState: .failed,
+                        challengeKind: decision.challengeKind,
+                        grantClassification: decision.grantClassification,
+                        refusalReason: refusal
+                    )
+                } else if !authRB.verified {
+                    decision = ClassificationDecision(
+                        authState: .verifying,
+                        challengeKind: .existingSession,
+                        grantClassification: .existingSessionRecovery
+                    )
+                }
+            }
+        }
         return ActiveSurfaceContext(
             appBundleID: obs.appBundleID,
             appName: obs.appName,
@@ -323,7 +388,7 @@ public actor PorterEngine {
         let now = Date()
         let sessionID = "prt_ses_\(PorterVault.randomHex(bytes: 8))"
         let receiptID = "prt_rcpt_\(PorterVault.randomHex(bytes: 8))"
-        let capability = ProviderCapabilityRegistry.resolve(destination: req.destination, appBundleID: req.appBundleID)
+        let capability = resolveCapability(destination: req.destination, appBundleID: req.appBundleID)
         if capability.allowedOrigins.isEmpty {
             return await finalizeFailure(
                 sessionID: sessionID,
@@ -438,6 +503,19 @@ public actor PorterEngine {
                 startedAt: now
             )
             #endif
+            if result.status != .humanRequired {
+                activeDestinationLocks.removeValue(forKey: lockKey)
+            }
+
+        case .genericWeb(let contract):
+            result = await runGenericWebCapabilityFlow(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                contract: contract,
+                startedAt: now
+            )
             if result.status != .humanRequired {
                 activeDestinationLocks.removeValue(forKey: lockKey)
             }
@@ -801,7 +879,9 @@ public actor PorterEngine {
         startedAt: Date,
         knownSecrets: [String],
         preTriggerEmailMessageIDs: [String] = [],
-        preTriggerMessagesRowID: Int64? = nil
+        preTriggerMessagesRowID: Int64? = nil,
+        identifierSubmissionArmed: Bool = false,
+        identifierReadbackVerified: Bool = false
     ) async -> ScopedAuthResult {
         let now = Date()
         let step = PorterRedactor.redact(
@@ -813,12 +893,14 @@ public actor PorterEngine {
             receiptID: receiptID,
             callerAgent: req.callerAgent,
             capabilityID: capability.id,
-            destination: capability.allowedOrigins.first ?? req.destination,
+            destination: capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination,
             appBundleID: req.appBundleID ?? obs.appBundleID,
             accountAlias: req.accountAlias,
             accountCommitment: accountCommitment ?? obs.detectedAccountCommitment,
             preTriggerEmailMessageIDs: preTriggerEmailMessageIDs,
             preTriggerMessagesRowID: preTriggerMessagesRowID,
+            identifierSubmissionArmed: identifierSubmissionArmed,
+            identifierReadbackVerified: identifierReadbackVerified,
             intent: req.intent,
             status: .humanRequired,
             challengeKind: decision.challengeKind,
@@ -897,7 +979,7 @@ public actor PorterEngine {
               let deviceCode = await vault.loadServiceCredential(service: "local.porter.ephemeral.device", account: sessionID) else {
             return nil
         }
-        let capability = ProviderCapabilityRegistry.resolve(destination: state.destination, appBundleID: state.appBundleID)
+        let capability = resolveCapability(destination: state.destination, appBundleID: state.appBundleID)
         let spec = DeviceAuthSpec(
             initiateURL: "",
             tokenPollURL: pollURL,
@@ -2043,6 +2125,1050 @@ public actor PorterEngine {
         )
     }
 
+    // MARK: - 2D. Generic Web Capability Flow (Explicit Origin/Account Contract + Adapters)
+
+    private struct BoundWebAccount: Sendable {
+        var alias: String
+        var kind: String
+        var rawIdentifier: String
+        var commitment: String
+        var mask: String
+        var roleHint: String
+    }
+
+    private func resolveBoundWebAccount(
+        alias: String?,
+        contract: WebAuthContract
+    ) async -> Result<BoundWebAccount?, RefusalReason> {
+        let trimmedAlias = alias?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmedAlias.isEmpty {
+            if contract.accountContract.bindingMode == .explicitAliasRequired {
+                return .failure(.accountBindingRequired)
+            }
+            return .success(nil)
+        }
+        guard let rawSecret = await vault.resolveAccountSecret(alias: trimmedAlias) else {
+            return .failure(.accountBindingRequired)
+        }
+        let cleanedRaw = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedRaw.isEmpty else {
+            return .failure(.accountBindingRequired)
+        }
+        let meta = await vault.resolveEnrolledAccountMetadata(alias: trimmedAlias)
+        let kind = (meta?.kind ?? PorterVault.inferIdentifierKind(cleanedRaw)).lowercased()
+        guard contract.accountContract.accepts(kind: kind) else {
+            return .failure(.accountBindingRequired)
+        }
+        let salt = await vault.salt
+        let canonical = WebIdentifierReadbackVerifier.canonicalizeIdentifier(cleanedRaw, kind: kind)
+        let commitment = PorterRedactor.commitment(namespace: "acct", salt: salt, secret: canonical)
+        let mask = meta?.mask ?? PorterRedactor.maskAccount(cleanedRaw)
+        let roleHint: String
+        switch kind {
+        case "email": roleHint = "email"
+        case "phone": roleHint = "phone"
+        default: roleHint = "handle"
+        }
+        return .success(BoundWebAccount(
+            alias: trimmedAlias,
+            kind: kind,
+            rawIdentifier: cleanedRaw,
+            commitment: commitment,
+            mask: mask,
+            roleHint: roleHint
+        ))
+    }
+
+    private func runGenericWebCapabilityFlow(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        contract: WebAuthContract,
+        startedAt: Date
+    ) async -> ScopedAuthResult {
+        guard contract.isValid(),
+              let adapter = resolveWebAdapter(for: capability),
+              let entryURL = adapter.resolveEntryURL(for: req.destination),
+              contract.isOriginAllowed(ProviderCapability.normalizeOrigin(entryURL)) else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .untrustedOrigin,
+                startedAt: startedAt
+            )
+        }
+
+        let boundAccount: BoundWebAccount?
+        switch await resolveBoundWebAccount(alias: req.accountAlias, contract: contract) {
+        case .success(let resolved):
+            boundAccount = resolved
+        case .failure(let reason):
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: reason,
+                startedAt: startedAt
+            )
+        }
+
+        var knownSecrets: [String] = []
+        if let raw = boundAccount?.rawIdentifier {
+            knownSecrets.append(raw)
+        }
+
+        if isSessionCancelled(sessionID) {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .cancelled,
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        }
+
+        guard let driver = surfaceDriver else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        }
+
+        let useIncognito = contract.isolationMode != .trackedBrowserTab
+        let tab: TrackedSurface
+        do {
+            tab = try await driver.openBrowserTab(url: entryURL, incognito: useIncognito)
+        } catch let reason as RefusalReason {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: reason,
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        } catch {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        }
+
+        activeTrackedSurfaces[sessionID] = [tab]
+        if isSessionCancelled(sessionID) {
+            activeTrackedSurfaces.removeValue(forKey: sessionID)
+            await cleanupSurfaces([tab])
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .cancelled,
+                cleanedUp: [tab.identifier],
+                startedAt: startedAt,
+                knownSecrets: knownSecrets
+            )
+        }
+
+        await sleepIfLive(nanoseconds: 3_500_000_000)
+        return await driveGenericWebSession(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            contract: contract,
+            adapter: adapter,
+            tab: tab,
+            boundAccount: boundAccount,
+            startedAt: startedAt,
+            preCapturedEmailBaseline: nil,
+            preCapturedMsgBaseline: nil,
+            challengesObserved: [],
+            initialIdentifierSubmissionArmed: false,
+            initialIdentifierReadbackVerified: false,
+            initialObservation: nil
+        )
+    }
+
+    private func cleanupAndFinishGenericSurface(sessionID: String, tab: TrackedSurface) async {
+        activeTrackedSurfaces.removeValue(forKey: sessionID)
+        await cleanupSurfaces([tab])
+        deletePendingState(sessionID: sessionID)
+    }
+
+    private func driveGenericWebSession(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        contract: WebAuthContract,
+        adapter: any WebAuthAdapter,
+        tab: TrackedSurface,
+        boundAccount: BoundWebAccount?,
+        startedAt: Date,
+        preCapturedEmailBaseline: (rowID: Int64?, messageIDs: Set<String>)?,
+        preCapturedMsgBaseline: (rowID: Int64?, messageIDs: Set<String>)?,
+        challengesObserved initialChallenges: [ChallengeKind],
+        initialIdentifierSubmissionArmed: Bool,
+        initialIdentifierReadbackVerified: Bool,
+        initialObservation: SurfaceObservation?
+    ) async -> ScopedAuthResult {
+        guard let driver = surfaceDriver else {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: initialChallenges,
+                reason: .missingCapabilityOrSource,
+                startedAt: startedAt
+            )
+        }
+
+        activeTrackedSurfaces[sessionID] = [tab]
+        var challengesObserved = initialChallenges
+        var knownSecrets: [String] = []
+        if let raw = boundAccount?.rawIdentifier {
+            knownSecrets.append(raw)
+        }
+        var preTriggerEmailBaseline = preCapturedEmailBaseline
+        var preTriggerMsgBaseline = preCapturedMsgBaseline
+        var identifierSubmissionArmed = initialIdentifierSubmissionArmed
+        var identifierReadbackVerified = initialIdentifierReadbackVerified
+        var identifierPostSubmitGraceUsed = false
+        var lastIdentifierReadback: IdentifierSubmissionReadback?
+        var passwordAutoSubmitted = false
+        var otpChannelUsed: OTPChannel?
+        var armedOTPCommitment: (msg: String, code: String)?
+        var lastAuthReadbackFailureSummary: String?
+        var pendingInitialObs = initialObservation
+        let salt = await vault.salt
+
+        for _ in 0..<10 {
+            if isSessionCancelled(sessionID) {
+                await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: .routineVerification,
+                    challenges: challengesObserved,
+                    reason: .cancelled,
+                    otpChannel: otpChannelUsed,
+                    messageCommitment: armedOTPCommitment?.msg,
+                    codeCommitment: armedOTPCommitment?.code,
+                    singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                    cleanedUp: [tab.identifier],
+                    startedAt: startedAt,
+                    knownSecrets: knownSecrets
+                )
+            }
+
+            let obs: SurfaceObservation
+            if let preObs = pendingInitialObs {
+                obs = preObs
+                pendingInitialObs = nil
+            } else {
+                obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+            }
+
+            // 1. Exact canonical allowlisted origin gate (fail closed on missing or non-allowlisted origin).
+            guard let rawOrigin = obs.urlOrigin, !rawOrigin.isEmpty, contract.isOriginAllowed(rawOrigin) else {
+                await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: .routineVerification,
+                    challenges: challengesObserved,
+                    reason: .untrustedOrigin,
+                    otpChannel: otpChannelUsed,
+                    messageCommitment: armedOTPCommitment?.msg,
+                    codeCommitment: armedOTPCommitment?.code,
+                    singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                    cleanedUp: [tab.identifier],
+                    startedAt: startedAt,
+                    knownSecrets: knownSecrets
+                )
+            }
+
+            // 2. Hard account binding gate (never switch accounts silently).
+            if let expected = boundAccount?.commitment,
+               let detected = obs.detectedAccountCommitment,
+               !expected.isEmpty, !detected.isEmpty,
+               detected != expected {
+                await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: .routineVerification,
+                    challenges: challengesObserved,
+                    reason: .accountMismatch,
+                    otpChannel: otpChannelUsed,
+                    messageCommitment: armedOTPCommitment?.msg,
+                    codeCommitment: armedOTPCommitment?.code,
+                    singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                    cleanedUp: [tab.identifier],
+                    startedAt: startedAt,
+                    knownSecrets: knownSecrets
+                )
+            }
+
+            let ledger = await vault.grantLedger()
+            let baseDecision = ChallengeClassifier.classify(
+                observation: obs,
+                capability: capability,
+                grantLedger: ledger,
+                expectedAccountCommitment: boundAccount?.commitment,
+                intent: req.intent
+            )
+            let decision = adapter.refineChallengeDecision(
+                observation: obs,
+                baseDecision: baseDecision,
+                intent: req.intent
+            )
+            if !challengesObserved.contains(decision.challengeKind) {
+                challengesObserved.append(decision.challengeKind)
+            }
+
+            // 3. Hard refusal decisions fail closed immediately with cleanup.
+            if decision.authState == .failed, let reason = decision.refusalReason {
+                await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: decision.grantClassification,
+                    challenges: challengesObserved,
+                    reason: reason,
+                    otpChannel: otpChannelUsed,
+                    messageCommitment: armedOTPCommitment?.msg,
+                    codeCommitment: armedOTPCommitment?.code,
+                    singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                    cleanedUp: [tab.identifier],
+                    startedAt: startedAt,
+                    knownSecrets: knownSecrets
+                )
+            }
+
+            // 4. Deterministic non-secret readback of authenticated origin + bound account BEFORE success.
+            let isNonChallengeState = decision.authState == .authenticated
+                || (decision.authState == .verifying && contract.isAuthenticatedOrigin(rawOrigin))
+            if isNonChallengeState {
+                let authRB = adapter.verifyAuthenticatedReadback(
+                    observation: obs,
+                    expectedAccountCommitment: boundAccount?.commitment,
+                    salt: salt
+                )
+                if let refusal = authRB.refusalReason {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: refusal,
+                        otpChannel: otpChannelUsed,
+                        messageCommitment: armedOTPCommitment?.msg,
+                        codeCommitment: armedOTPCommitment?.code,
+                        singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+                if authRB.verified,
+                   contract.isAuthenticatedOrigin(authRB.origin),
+                   (!contract.accountContract.requireAuthenticatedAccountReadback || boundAccount == nil || authRB.accountVerified) {
+                    var meta = authRB.metadata
+                    if let idRB = lastIdentifierReadback {
+                        for (k, v) in idRB.toRedactedMetadata() { meta[k] = v }
+                    } else if identifierReadbackVerified {
+                        meta["identifier_readback_verified"] = "true"
+                    }
+                    let readback = ReadbackProof(
+                        verified: true,
+                        surface: "web_adapter_readback",
+                        statusSummary: PorterRedactor.redact(authRB.summary),
+                        measuredAt: PorterDateFormat.iso8601(Date()),
+                        metadata: meta
+                    )
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeAuthenticated(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        challengeKind: otpChannelUsed == .messages ? .smsIMessageOTP : (otpChannelUsed == .email ? .emailOTP : .existingSession),
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        otpChannel: otpChannelUsed,
+                        messageCommitment: armedOTPCommitment?.msg,
+                        codeCommitment: armedOTPCommitment?.code,
+                        singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                        readback: readback,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                } else if decision.authState == .authenticated {
+                    lastAuthReadbackFailureSummary = authRB.summary
+                    if !isLiveSurfaceDriver {
+                        // In deterministic non-live flows, do not spin indefinitely when authenticated origin lacks required account readback.
+                        break
+                    }
+                }
+            }
+
+            // 5. Owner-presence challenges stop cleanly for the owner (preserving tracked tab for scoped resume).
+            let mustPauseForOwner = decision.authState == .humanRequired
+                || decision.challengeKind == .mfaOwnerPresence
+                || (contract.requireOwnerForAllPasskeys && decision.challengeKind == .passkeyUserPresence)
+            if mustPauseForOwner {
+                if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
+                if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
+                let pauseDecision: ClassificationDecision
+                if decision.authState == .humanRequired {
+                    pauseDecision = decision
+                } else {
+                    pauseDecision = ClassificationDecision(
+                        authState: .humanRequired,
+                        challengeKind: decision.challengeKind,
+                        grantClassification: decision.grantClassification,
+                        refusalReason: decision.challengeKind == .passkeyUserPresence ? .passkeyRequiresHuman : .ownerPresenceRequired,
+                        preparedHumanStep: "Owner presence is required to complete verification for \(capability.displayName) in \(obs.appName) (\(PorterRedactor.redact(obs.windowTitle))); Porter will resume automatically."
+                    )
+                }
+                return await pauseForHumanApproval(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    spec: nil,
+                    obs: obs,
+                    decision: pauseDecision,
+                    tracked: [tab],
+                    challenges: challengesObserved,
+                    accountCommitment: boundAccount?.commitment,
+                    interval: 3,
+                    startedAt: startedAt,
+                    knownSecrets: knownSecrets,
+                    preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                    preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID,
+                    identifierSubmissionArmed: identifierSubmissionArmed,
+                    identifierReadbackVerified: identifierReadbackVerified
+                )
+            }
+
+            let lowPage = (obs.windowTitle + " " + obs.pageText).lowercased()
+            let lowPath = (obs.urlPath ?? "").lowercased()
+
+            // 6. Account chooser: select ONLY the bound enrolled account, never guess.
+            if lowPath.contains("accountchooser") || lowPage.contains("choose an account") {
+                guard let bound = boundAccount else {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .accountBindingRequired,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+                let targetLower = bound.rawIdentifier.lowercased()
+                if obs.elements.contains(where: { $0.label.lowercased().contains(targetLower) }) {
+                    try? await driver.clickButton(observation: obs, labelKeywords: [bound.rawIdentifier])
+                    await sleepIfLive(nanoseconds: 2_500_000_000)
+                    continue
+                } else {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .accountMismatch,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+            }
+
+            // 7. Interactive landing trigger (non-social email entry only; never click third-party OAuth triggers).
+            if decision.challengeKind == .otherInteractive && !identifierSubmissionArmed {
+                let socialKeywords = ["google", "github", "apple", "metamask", "discord", "microsoft", "facebook"]
+                let nonSocialTrigger = obs.elements.first { el in
+                    guard (el.role == "AXButton" || el.role == "AXLink") && el.enabled else { return false }
+                    let lbl = el.label.lowercased()
+                    guard !socialKeywords.contains(where: { lbl.contains($0) }) else { return false }
+                    return adapter.emailEntryTriggerKeywords.contains(where: { lbl.contains($0.lowercased()) })
+                }
+                if let trigger = nonSocialTrigger {
+                    try? await driver.clickButton(observation: obs, labelKeywords: [trigger.label])
+                    await sleepIfLive(nanoseconds: 2_000_000_000)
+                    continue
+                }
+            }
+
+            // 8. Password / Identifier step with mandatory deterministic pre-submit readback & duplicate suppression.
+            if decision.challengeKind == .passwordKeychain {
+                let passwordField = obs.elements.first {
+                    $0.role == "AXSecureTextField"
+                        || $0.inputType?.lowercased() == "password"
+                        || ($0.role == "AXTextField" && $0.label.lowercased().contains("password"))
+                }
+                if let pw = passwordField {
+                    // Never inject arbitrary passwords. Only submit when OS/browser autofill ALREADY populated the field
+                    // and the contract explicitly allows `.osPasswordAutofill`.
+                    if let val = pw.value, !val.isEmpty,
+                       contract.supportedMethods.contains(.osPasswordAutofill),
+                       !passwordAutoSubmitted {
+                        if let bound = boundAccount, contract.accountContract.requireIdentifierReadbackBeforeSubmit {
+                            let hasVisibleIdentifierInput = obs.elements.contains { el in
+                                (el.role == "AXTextField" || el.role == "AXTextArea")
+                                    && el.role != "AXSecureTextField"
+                                    && el.inputType?.lowercased() != "password"
+                                    && !el.label.lowercased().contains("password")
+                                    && !el.label.lowercased().contains("address and search")
+                                    && !el.label.lowercased().contains("search or type")
+                            }
+                            if hasVisibleIdentifierInput {
+                                let obsVal = await driver.readIdentifierFieldValue(
+                                    observation: obs,
+                                    roleHint: bound.roleHint,
+                                    fieldFingerprint: nil
+                                )
+                                let idRB = WebIdentifierReadbackVerifier.verify(
+                                    observedRawValue: obsVal,
+                                    expectedRawIdentifier: bound.rawIdentifier,
+                                    identifierKind: bound.kind,
+                                    expectedAccountCommitment: bound.commitment,
+                                    origin: ProviderCapability.normalizeOrigin(rawOrigin),
+                                    fieldFingerprint: "pre_password_autofill",
+                                    salt: salt
+                                )
+                                guard idRB.verified else {
+                                    let failProof = ReadbackProof(
+                                        verified: false,
+                                        surface: "identifier_pre_submit_readback",
+                                        statusSummary: "Bound identifier readback mismatch alongside password autofill; submission aborted",
+                                        measuredAt: idRB.verifiedAt,
+                                        metadata: idRB.toRedactedMetadata()
+                                    )
+                                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                                    return await finalizeFailure(
+                                        sessionID: sessionID,
+                                        receiptID: receiptID,
+                                        req: req,
+                                        capability: capability,
+                                        grantClassification: decision.grantClassification,
+                                        challenges: challengesObserved,
+                                        reason: .identifierReadbackMismatch,
+                                        readback: failProof,
+                                        cleanedUp: [tab.identifier],
+                                        startedAt: startedAt,
+                                        knownSecrets: knownSecrets
+                                    )
+                                }
+                                lastIdentifierReadback = idRB
+                                identifierReadbackVerified = true
+                            }
+                        }
+                        if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
+                        if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
+                        if isSessionCancelled(sessionID) { continue }
+                        do {
+                            try await driver.clickButton(observation: obs, labelKeywords: adapter.identifierSubmitButtonKeywords)
+                            passwordAutoSubmitted = true
+                            await sleepIfLive(nanoseconds: 3_500_000_000)
+                            continue
+                        } catch {
+                            // Fall through to owner-presence pause below.
+                        }
+                    }
+
+                    // Empty password field or unsupported autofill -> pause cleanly for owner presence.
+                    if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
+                    if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
+                    let humanDecision = ClassificationDecision(
+                        authState: .humanRequired,
+                        challengeKind: .passwordKeychain,
+                        grantClassification: decision.grantClassification,
+                        refusalReason: .ownerPresenceRequired,
+                        preparedHumanStep: "Complete password sign-in or OS Passwords autofill for \(capability.displayName) in the prepared \(obs.appName) tab; Porter does not inject plaintext passwords and will resume automatically."
+                    )
+                    return await pauseForHumanApproval(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        spec: nil,
+                        obs: obs,
+                        decision: humanDecision,
+                        tracked: [tab],
+                        challenges: challengesObserved,
+                        accountCommitment: boundAccount?.commitment,
+                        interval: 3,
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets,
+                        preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                        preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID,
+                        identifierSubmissionArmed: identifierSubmissionArmed,
+                        identifierReadbackVerified: identifierReadbackVerified
+                    )
+                }
+
+                // Identifier-first entry (e.g. OpenRouter email input).
+                if identifierSubmissionArmed {
+                    // Duplicate submission suppression: never submit the identifier a second time in the same session.
+                    if isLiveSurfaceDriver && !identifierPostSubmitGraceUsed {
+                        identifierPostSubmitGraceUsed = true
+                        await sleepIfLive(nanoseconds: 2_500_000_000)
+                        continue
+                    }
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .duplicateSubmission,
+                        singleSubmissionArmed: true,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+
+                guard let bound = boundAccount else {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .accountBindingRequired,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+
+                if isSessionCancelled(sessionID) { continue }
+                if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
+                if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
+
+                do {
+                    let fieldFP = try await driver.fillField(observation: obs, roleHint: bound.roleHint, value: bound.rawIdentifier)
+                    await sleepIfLive(nanoseconds: 500_000_000)
+                    if isSessionCancelled(sessionID) { continue }
+
+                    // Re-observe live surface and re-verify canonical origin + complete identifier BEFORE any submission!
+                    let postFillObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                    guard let postOrigin = postFillObs.urlOrigin, !postOrigin.isEmpty, contract.isOriginAllowed(postOrigin) else {
+                        await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                        return await finalizeFailure(
+                            sessionID: sessionID,
+                            receiptID: receiptID,
+                            req: req,
+                            capability: capability,
+                            grantClassification: decision.grantClassification,
+                            challenges: challengesObserved,
+                            reason: .untrustedOrigin,
+                            cleanedUp: [tab.identifier],
+                            startedAt: startedAt,
+                            knownSecrets: knownSecrets
+                        )
+                    }
+
+                    if contract.accountContract.requireIdentifierReadbackBeforeSubmit {
+                        let observedFieldVal = await driver.readIdentifierFieldValue(
+                            observation: postFillObs,
+                            roleHint: bound.roleHint,
+                            fieldFingerprint: fieldFP
+                        )
+                        let idRB = WebIdentifierReadbackVerifier.verify(
+                            observedRawValue: observedFieldVal,
+                            expectedRawIdentifier: bound.rawIdentifier,
+                            identifierKind: bound.kind,
+                            expectedAccountCommitment: bound.commitment,
+                            origin: ProviderCapability.normalizeOrigin(postOrigin),
+                            fieldFingerprint: fieldFP,
+                            salt: salt
+                        )
+                        guard idRB.verified else {
+                            let failProof = ReadbackProof(
+                                verified: false,
+                                surface: "identifier_pre_submit_readback",
+                                statusSummary: "Pre-submit identifier readback failed to match complete bound identifier; submission aborted",
+                                measuredAt: idRB.verifiedAt,
+                                metadata: idRB.toRedactedMetadata()
+                            )
+                            await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                            return await finalizeFailure(
+                                sessionID: sessionID,
+                                receiptID: receiptID,
+                                req: req,
+                                capability: capability,
+                                grantClassification: decision.grantClassification,
+                                challenges: challengesObserved,
+                                reason: .identifierReadbackMismatch,
+                                readback: failProof,
+                                cleanedUp: [tab.identifier],
+                                startedAt: startedAt,
+                                knownSecrets: knownSecrets
+                            )
+                        }
+                        lastIdentifierReadback = idRB
+                        identifierReadbackVerified = true
+                    }
+
+                    if isSessionCancelled(sessionID) { continue }
+                    // Arm single identifier submission strictly BEFORE clicking Submit.
+                    identifierSubmissionArmed = true
+                    try await driver.clickButton(observation: postFillObs, labelKeywords: adapter.identifierSubmitButtonKeywords)
+                    await sleepIfLive(nanoseconds: 4_000_000_000)
+                    continue
+                } catch let reason as RefusalReason {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: reason,
+                        singleSubmissionArmed: identifierSubmissionArmed,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                } catch {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .readbackFailed,
+                        singleSubmissionArmed: identifierSubmissionArmed,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+            }
+
+            // 9. Routine OTP challenge (strictly gated by contract.supportedMethods + OTPBroker).
+            if (decision.challengeKind == .emailOTP || decision.challengeKind == .smsIMessageOTP) && armedOTPCommitment == nil {
+                let channel: OTPChannel = decision.challengeKind == .emailOTP ? .email : .messages
+                guard contract.supportsOTPChannel(channel) else {
+                    let humanDecision = ClassificationDecision(
+                        authState: .humanRequired,
+                        challengeKind: decision.challengeKind,
+                        grantClassification: decision.grantClassification,
+                        refusalReason: .ownerPresenceRequired,
+                        preparedHumanStep: "Verification channel \(channel.rawValue) is not enabled in \(capability.displayName)'s contract; complete verification in \(obs.appName) for scoped resume."
+                    )
+                    return await pauseForHumanApproval(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        spec: nil,
+                        obs: obs,
+                        decision: humanDecision,
+                        tracked: [tab],
+                        challenges: challengesObserved,
+                        accountCommitment: boundAccount?.commitment,
+                        interval: 3,
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets,
+                        preTriggerEmailMessageIDs: Array(preTriggerEmailBaseline?.messageIDs ?? []),
+                        preTriggerMessagesRowID: preTriggerMsgBaseline?.rowID,
+                        identifierSubmissionArmed: identifierSubmissionArmed,
+                        identifierReadbackVerified: identifierReadbackVerified
+                    )
+                }
+
+                otpChannelUsed = channel
+                guard let source = (channel == .email ? emailSource : messagesSource) else {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .missingCapabilityOrSource,
+                        otpChannel: channel,
+                        singleSubmissionArmed: identifierSubmissionArmed,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+
+                if channel == .email && boundAccount == nil {
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .accountBindingRequired,
+                        otpChannel: channel,
+                        singleSubmissionArmed: identifierSubmissionArmed,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+
+                let recipCommit = resolveChannelRecipientCommitment(
+                    channel: channel,
+                    salt: salt,
+                    rawAcct: boundAccount?.rawIdentifier,
+                    expectedCommitment: boundAccount?.commitment
+                )
+                let baseline: (rowID: Int64?, messageIDs: Set<String>)
+                if let pre = (channel == .email ? preTriggerEmailBaseline : preTriggerMsgBaseline) {
+                    baseline = pre
+                } else {
+                    baseline = await source.captureBaseline()
+                }
+                let ticket = ChallengeTicket(
+                    sessionID: sessionID,
+                    destination: capability.id,
+                    accountCommitment: recipCommit,
+                    expectedRecipientCommitment: recipCommit,
+                    channel: channel,
+                    senderDomains: capability.otpSenderDomains,
+                    brandKeywords: capability.otpBrandKeywords,
+                    baselineRowID: baseline.rowID,
+                    baselineMessageIDs: baseline.messageIDs,
+                    issuedAt: startedAt
+                )
+                do {
+                    _ = try await otpBroker.beginChallenge(ticket)
+                    let timeoutSec = isLiveSurfaceDriver ? max(req.otpTimeoutSeconds, 45) : max(req.otpTimeoutSeconds, 2)
+                    let deadline = Date().addingTimeInterval(TimeInterval(timeoutSec))
+                    var boundOTP: BoundOTP?
+                    var lastRefusal: RefusalReason = .staleCode
+                    var pollAttempts = 0
+
+                    while Date() < deadline && boundOTP == nil {
+                        if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                        try await otpBroker.checkNotCancelled(sessionID)
+                        let candidates = await source.pollCandidates(
+                            afterRowID: baseline.rowID,
+                            notBefore: startedAt,
+                            senderDomains: capability.otpSenderDomains,
+                            brandKeywords: capability.otpBrandKeywords,
+                            salt: salt,
+                            expectedAccountFallback: boundAccount?.rawIdentifier
+                        )
+                        for cand in candidates {
+                            knownSecrets.append(cand.code)
+                            do {
+                                boundOTP = try await otpBroker.evaluateCandidate(cand, for: sessionID, now: Date())
+                                break
+                            } catch let r as RefusalReason {
+                                lastRefusal = r
+                                if r == .cancelled || r == .competingRequest || r == .duplicateSubmission {
+                                    throw r
+                                }
+                            }
+                        }
+                        pollAttempts += 1
+                        if boundOTP == nil {
+                            if !isLiveSurfaceDriver && pollAttempts >= 2 {
+                                break
+                            }
+                            await sleepIfLive(nanoseconds: 2_000_000_000)
+                        }
+                    }
+
+                    guard let verifiedOTP = boundOTP else { throw lastRefusal }
+                    knownSecrets.append(verifiedOTP.code)
+                    if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+                    try await otpBroker.checkNotCancelled(sessionID)
+
+                    // Arm single-submission BEFORE typing OTP to guarantee anti-replay & cancellation safety.
+                    let armed = try await otpBroker.armSubmission(
+                        boundOTP: verifiedOTP,
+                        fieldFingerprint: "web:\(capability.id):\(tab.identifier):otp",
+                        now: Date()
+                    )
+                    armedOTPCommitment = (armed.messageCommitment, armed.codeCommitment)
+                    _ = try await driver.fillField(observation: obs, roleHint: "code", value: verifiedOTP.code)
+                    await sleepIfLive(nanoseconds: 2_500_000_000)
+                    if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
+
+                    let postObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                    guard let postOrigin = postObs.urlOrigin, !postOrigin.isEmpty, contract.isOriginAllowed(postOrigin) else {
+                        throw RefusalReason.untrustedOrigin
+                    }
+                    let postBase = ChallengeClassifier.classify(
+                        observation: postObs,
+                        capability: capability,
+                        grantLedger: ledger,
+                        expectedAccountCommitment: boundAccount?.commitment,
+                        intent: req.intent
+                    )
+                    let postDecision = adapter.refineChallengeDecision(observation: postObs, baseDecision: postBase, intent: req.intent)
+                    if postDecision.challengeKind == .emailOTP || postDecision.challengeKind == .smsIMessageOTP {
+                        try? await driver.clickButton(observation: postObs, labelKeywords: adapter.otpSubmitButtonKeywords)
+                        await sleepIfLive(nanoseconds: 4_000_000_000)
+                    } else {
+                        // Reuse already-observed post-OTP surface on next loop iteration without double-polling.
+                        pendingInitialObs = postObs
+                        await sleepIfLive(nanoseconds: 1_500_000_000)
+                    }
+                    await otpBroker.finish(sessionID)
+                    continue
+                } catch let reason as RefusalReason {
+                    await otpBroker.finish(sessionID)
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: reason,
+                        otpChannel: channel,
+                        messageCommitment: armedOTPCommitment?.msg,
+                        codeCommitment: armedOTPCommitment?.code,
+                        singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                } catch {
+                    await otpBroker.finish(sessionID)
+                    await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: challengesObserved,
+                        reason: .readbackFailed,
+                        otpChannel: channel,
+                        messageCommitment: armedOTPCommitment?.msg,
+                        codeCommitment: armedOTPCommitment?.code,
+                        singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+                        cleanedUp: [tab.identifier],
+                        startedAt: startedAt,
+                        knownSecrets: knownSecrets
+                    )
+                }
+            }
+
+            await sleepIfLive(nanoseconds: 2_000_000_000)
+        }
+
+        let finalObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+        await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+        var failMeta: [String: String] = [
+            "adapter_id": adapter.adapterID,
+            "url_origin": PorterRedactor.redact(finalObs.urlOrigin ?? ""),
+            "url_path": PorterRedactor.redact(finalObs.urlPath ?? ""),
+            "window_title": PorterRedactor.redact(finalObs.windowTitle),
+            "identifier_submitted": identifierSubmissionArmed ? "true" : "false",
+            "identifier_readback_verified": identifierReadbackVerified ? "true" : "false",
+        ]
+        if let idRB = lastIdentifierReadback {
+            for (k, v) in idRB.toRedactedMetadata() { failMeta[k] = v }
+        }
+        let failReadback = ReadbackProof(
+            verified: false,
+            surface: "web_adapter_readback",
+            statusSummary: PorterRedactor.redact(
+                lastAuthReadbackFailureSummary ?? "Did not reach verified authenticated origin and account state"
+            ),
+            measuredAt: PorterDateFormat.iso8601(Date()),
+            metadata: failMeta
+        )
+        return await finalizeFailure(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            grantClassification: .routineVerification,
+            challenges: challengesObserved,
+            reason: .readbackFailed,
+            otpChannel: otpChannelUsed,
+            messageCommitment: armedOTPCommitment?.msg,
+            codeCommitment: armedOTPCommitment?.code,
+            singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
+            readback: failReadback,
+            cleanedUp: [tab.identifier],
+            startedAt: startedAt,
+            knownSecrets: knownSecrets
+        )
+    }
+
     private func resolveChannelRecipientCommitment(
         channel: OTPChannel,
         salt: String,
@@ -2442,7 +3568,7 @@ public actor PorterEngine {
             )
         }
         let sourceReceipt = await vault.listReceipts().first(where: { $0.sessionID == payload.sessionID && $0.status == .authenticated })
-        let capability = ProviderCapabilityRegistry.resolve(destination: payload.destination, appBundleID: payload.appBundleID)
+        let capability = resolveCapability(destination: payload.destination, appBundleID: payload.appBundleID)
         var readback: ReadbackProof?
         switch capability.readbackSpec {
         case .roomiesCache(let vendor):
@@ -2461,19 +3587,47 @@ public actor PorterEngine {
                 readback = await client.verifyAuthenticatedReadback(url: url, bearerToken: secret, expectedField: expectedField)
             }
         case .surfaceMarkers:
-            var meta: [String: String] = [:]
-            if let sourceMeta = sourceReceipt?.readback?.metadata {
-                for key in ["parts_ready", "archive_id", "total_size"] {
+            if let contract = capability.webContract {
+                let sourceMeta = sourceReceipt?.readback?.metadata ?? [:]
+                let sourceOK = sourceReceipt != nil
+                    && sourceReceipt?.destination == contract.canonicalOrigin
+                    && sourceReceipt?.readback?.verified == true
+                let originOK = sourceMeta["authenticated_origin"].map { contract.isAuthenticatedOrigin($0) } ?? false
+                let accountOK = !contract.accountContract.requireAuthenticatedAccountReadback
+                    || sourceMeta["account_verified"] == "true"
+                var meta: [String: String] = ["adapter_id": contract.adapterID]
+                for key in [
+                    "authenticated_origin", "route_state", "route_path",
+                    "account_commitment", "account_mask", "account_verified",
+                    "identifier_readback_verified",
+                ] {
                     if let val = sourceMeta[key] { meta[key] = val }
                 }
+                let verified = sourceOK && originOK && accountOK
+                readback = ReadbackProof(
+                    verified: verified,
+                    surface: "web_adapter_resume_verified",
+                    statusSummary: verified
+                        ? "Scoped resume token verified against authenticated canonical origin and account receipt"
+                        : "Source receipt did not satisfy generic web canonical origin/account verification",
+                    measuredAt: PorterDateFormat.iso8601(Date()),
+                    metadata: meta
+                )
+            } else {
+                var meta: [String: String] = [:]
+                if let sourceMeta = sourceReceipt?.readback?.metadata {
+                    for key in ["parts_ready", "archive_id", "total_size"] {
+                        if let val = sourceMeta[key] { meta[key] = val }
+                    }
+                }
+                readback = ReadbackProof(
+                    verified: true,
+                    surface: "resume_token_verified",
+                    statusSummary: "Scoped resume token active and signature verified",
+                    measuredAt: PorterDateFormat.iso8601(Date()),
+                    metadata: meta
+                )
             }
-            readback = ReadbackProof(
-                verified: true,
-                surface: "resume_token_verified",
-                statusSummary: "Scoped resume token active and signature verified",
-                measuredAt: PorterDateFormat.iso8601(Date()),
-                metadata: meta
-            )
         }
         if let sourceReceiptID = sourceReceipt?.receiptID {
             var enriched = readback ?? ReadbackProof(
@@ -2527,14 +3681,23 @@ public actor PorterEngine {
         var receiptID = "prt_rcpt_\(PorterVault.randomHex(bytes: 8))"
         var caller = "agent"
         var appID: String?
+        var surfacesToClose: [TrackedSurface] = []
         if let pending = loadPendingState(sessionID: sessionID) {
             destination = pending.destination
             receiptID = pending.receiptID
             caller = pending.callerAgent
             appID = pending.appBundleID
-            await cleanupSurfaces(pending.trackedSurfaces)
-            cleaned = pending.trackedSurfaces.map(\.identifier)
+            surfacesToClose.append(contentsOf: pending.trackedSurfaces)
             deletePendingState(sessionID: sessionID)
+        }
+        if let active = activeTrackedSurfaces.removeValue(forKey: sessionID) {
+            for surface in active where !surfacesToClose.contains(where: { $0.identifier == surface.identifier }) {
+                surfacesToClose.append(surface)
+            }
+        }
+        if !surfacesToClose.isEmpty {
+            await cleanupSurfaces(surfacesToClose)
+            cleaned = surfacesToClose.map(\.identifier)
         }
 
         let now = PorterDateFormat.iso8601(Date())
@@ -2588,7 +3751,7 @@ public actor PorterEngine {
             )
         }
 
-        let capability = ProviderCapabilityRegistry.resolve(destination: state.destination, appBundleID: state.appBundleID)
+        let capability = resolveCapability(destination: state.destination, appBundleID: state.appBundleID)
         let allowedSet = Set(maxAllowedScopes.map { $0.lowercased() }.filter { !$0.isEmpty })
         var liveObs: SurfaceObservation?
         if let tab = state.trackedSurfaces.first, let driver = surfaceDriver {
@@ -2732,7 +3895,7 @@ public actor PorterEngine {
             )
         }
 
-        let capability = ProviderCapabilityRegistry.resolve(destination: state.destination, appBundleID: state.appBundleID)
+        let capability = resolveCapability(destination: state.destination, appBundleID: state.appBundleID)
         let started = PorterDateFormat.parseISO8601(state.startedAt) ?? Date()
         let req = AuthenticateRequest(
             callerAgent: state.callerAgent,
@@ -2757,6 +3920,165 @@ public actor PorterEngine {
         }
         let deadline = Date().addingTimeInterval(TimeInterval(max(maxWaitSeconds, 15)))
         let ledger = await vault.grantLedger()
+
+        // Scoped resume path for generic web capabilities (e.g. OpenRouter and custom WebAuthAdapter contracts).
+        if case .genericWeb(let contract) = capability.preferredMechanism,
+           let adapter = resolveWebAdapter(for: capability) {
+            let boundAccount: BoundWebAccount?
+            switch await resolveBoundWebAccount(alias: state.accountAlias, contract: contract) {
+            case .success(let resolved):
+                boundAccount = resolved
+            case .failure(let reason):
+                activeTrackedSurfaces.removeValue(forKey: sessionID)
+                await cleanupSurfaces([tab])
+                deletePendingState(sessionID: sessionID)
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: state.receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: state.grantClassification,
+                    challenges: state.challengesObserved,
+                    reason: reason,
+                    cleanedUp: [tab.identifier],
+                    startedAt: started
+                )
+            }
+            let expectedCommitment = boundAccount?.commitment ?? state.accountCommitment
+            let salt = await vault.salt
+            let maxAttempts = isLiveSurfaceDriver ? Int.max : 6
+            var attempts = 0
+
+            while Date() < deadline && attempts < maxAttempts {
+                attempts += 1
+                if isSessionCancelled(sessionID) {
+                    return await cancel(sessionID: sessionID)
+                }
+                let obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                guard let rawOrigin = obs.urlOrigin, !rawOrigin.isEmpty, contract.isOriginAllowed(rawOrigin) else {
+                    activeTrackedSurfaces.removeValue(forKey: sessionID)
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: state.receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: state.grantClassification,
+                        challenges: state.challengesObserved,
+                        reason: .untrustedOrigin,
+                        cleanedUp: [tab.identifier],
+                        startedAt: started
+                    )
+                }
+                if let expected = expectedCommitment,
+                   let detected = obs.detectedAccountCommitment,
+                   !expected.isEmpty, !detected.isEmpty,
+                   detected != expected {
+                    activeTrackedSurfaces.removeValue(forKey: sessionID)
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: state.receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: state.grantClassification,
+                        challenges: state.challengesObserved,
+                        reason: .accountMismatch,
+                        cleanedUp: [tab.identifier],
+                        startedAt: started
+                    )
+                }
+
+                let baseDecision = ChallengeClassifier.classify(
+                    observation: obs,
+                    capability: capability,
+                    grantLedger: ledger,
+                    expectedAccountCommitment: expectedCommitment,
+                    intent: state.intent
+                )
+                let decision = adapter.refineChallengeDecision(
+                    observation: obs,
+                    baseDecision: baseDecision,
+                    intent: state.intent
+                )
+                if decision.authState == .failed, let reason = decision.refusalReason {
+                    activeTrackedSurfaces.removeValue(forKey: sessionID)
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: state.receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: state.challengesObserved,
+                        reason: reason,
+                        cleanedUp: [tab.identifier],
+                        startedAt: started
+                    )
+                }
+
+                let authRB = adapter.verifyAuthenticatedReadback(
+                    observation: obs,
+                    expectedAccountCommitment: expectedCommitment,
+                    salt: salt
+                )
+                if let refusal = authRB.refusalReason {
+                    activeTrackedSurfaces.removeValue(forKey: sessionID)
+                    await cleanupSurfaces([tab])
+                    deletePendingState(sessionID: sessionID)
+                    return await finalizeFailure(
+                        sessionID: sessionID,
+                        receiptID: state.receiptID,
+                        req: req,
+                        capability: capability,
+                        grantClassification: decision.grantClassification,
+                        challenges: state.challengesObserved,
+                        reason: refusal,
+                        cleanedUp: [tab.identifier],
+                        startedAt: started
+                    )
+                }
+
+                let otpReady = (decision.challengeKind == .emailOTP && contract.supportsOTPChannel(.email))
+                    || (decision.challengeKind == .smsIMessageOTP && contract.supportsOTPChannel(.messages))
+                if authRB.verified || otpReady {
+                    return await driveGenericWebSession(
+                        sessionID: sessionID,
+                        receiptID: state.receiptID,
+                        req: req,
+                        capability: capability,
+                        contract: contract,
+                        adapter: adapter,
+                        tab: tab,
+                        boundAccount: boundAccount,
+                        startedAt: started,
+                        preCapturedEmailBaseline: emailBaseline,
+                        preCapturedMsgBaseline: msgBaseline,
+                        challengesObserved: state.challengesObserved,
+                        initialIdentifierSubmissionArmed: state.identifierSubmissionArmed,
+                        initialIdentifierReadbackVerified: state.identifierReadbackVerified,
+                        initialObservation: obs
+                    )
+                }
+                await sleepIfLive(nanoseconds: 1_500_000_000)
+            }
+
+            return ScopedAuthResult(
+                sessionID: sessionID,
+                status: .humanRequired,
+                challengeKind: state.challengeKind,
+                grantClassification: state.grantClassification,
+                appBundleID: state.appBundleID,
+                destination: state.destination,
+                accountMatch: "pending_human",
+                preparedHumanStep: state.preparedHumanStep,
+                receiptID: state.receiptID,
+                refusalReason: state.refusalReason
+            )
+        }
 
         while Date() < deadline {
             if isSessionCancelled(sessionID) {
@@ -2825,7 +4147,7 @@ public actor PorterEngine {
     }
 
     public func listCapabilities() -> [ProviderCapability] {
-        ProviderCapabilityRegistry.builtIn
+        ProviderCapabilityRegistry.allBuiltIn(customWebAdapters: webAdapters)
     }
 
     // MARK: - Helpers
@@ -2862,7 +4184,7 @@ public actor PorterEngine {
     ) async -> ScopedAuthResult {
         releaseLocks(forSession: sessionID)
         let now = Date()
-        let destination = capability.allowedOrigins.first ?? req.destination
+        let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
         let minted = try? await vault.mintResumeToken(
             sessionID: sessionID,
             callerAgent: req.callerAgent,
@@ -2925,7 +4247,7 @@ public actor PorterEngine {
         releaseLocks(forSession: sessionID)
         let now = Date()
         let status: AuthSessionStatus = reason == .cancelled ? .cancelled : .failed
-        let destination = capability.allowedOrigins.first ?? req.destination
+        let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
         let receipt = PorterReceipt(
             receiptID: receiptID,
             sessionID: sessionID,
