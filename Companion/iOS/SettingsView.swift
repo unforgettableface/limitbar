@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var showBanked = false
     @ObservedObject private var pro = ProStore.shared
     @State private var showPaywall = false
+    #if DEBUG || ROOMIES_INTERNAL_TEST
+    @State private var customizeBenchmarks = false
+    #endif
     @State private var showManage = false
     @State private var restoring = false
     @State private var restoreMessage: String?
@@ -40,6 +43,18 @@ struct SettingsView: View {
                             .navigationTitle("Appearance")
                     }
                 }
+
+                #if DEBUG || ROOMIES_INTERNAL_TEST
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Section("Published Benchmarks") {
+                        NavigationLink("Benchmark providers") {
+                            BenchmarkProviderSettings(modelStore: .shared)
+                        }
+                        .accessibilityIdentifier("settings-benchmark-providers")
+                        Button("Customize Benchmarks") { customizeBenchmarks = true }
+                    }
+                }
+                #endif
 
                 Section("Sync") {
                     NavigationLink {
@@ -108,6 +123,9 @@ struct SettingsView: View {
             .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, reported: store.reportedResets, now: .now) }
         }
         .sheet(isPresented: $showPaywall) { PaywallView() }
+        #if DEBUG || ROOMIES_INTERNAL_TEST
+        .sheet(isPresented: $customizeBenchmarks) { PersonalizeBenchmarksSheet(modelStore: .shared) }
+        #endif
     }
 
     private var subscription: some View {

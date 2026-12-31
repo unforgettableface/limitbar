@@ -89,7 +89,7 @@ struct DashboardView: View {
                         case .providers:
                             providersPage
                         case .models:
-                            ModelIntelligenceView()
+                            ModelIntelligenceView(usesPublishedDashboard: true)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

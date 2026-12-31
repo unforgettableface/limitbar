@@ -24,102 +24,116 @@ final class ModelIntelligenceUITests: XCTestCase {
             throw XCTSkip("iPhone capture suite runs on iPhone simulator")
         }
         let app = XCUIApplication()
-        // 1. Onboarding / Setup state (clean isolated temp dir, no catalog)
-        let cleanDir = NSTemporaryDirectory() + "roomies-mi-clean-\(UUID().uuidString)"
-        app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", cleanDir]
-        app.launch()
-        XCTAssertTrue(app.staticTexts["Model Intelligence"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Your personal model dashboard"].waitForExistence(timeout: 10))
-        saveShot(app, "iphone-01-setup-empty")
-        app.terminate()
-
-        // 2. Demo Catalog: Overview (Value Frontier + Ready Now + Diff Digest + Roster)
         app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDemo"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Model Intelligence"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.buttons["models-scope-overview"].waitForExistence(timeout: 10))
-        sleep(1)
-        saveShot(app, "iphone-02-overview-frontier")
-
-        // Switch chart -> Speed
-        let speedBtn = app.buttons["chart-mode-speedVsIntelligence"]
-        if speedBtn.waitForExistence(timeout: 5) {
-            speedBtn.tap()
-            sleep(1)
-            saveShot(app, "iphone-03-overview-speed")
-        }
-
-        // Switch chart -> Reasoning diminishing returns
-        let reasoningBtn = app.buttons["chart-mode-reasoningReturns"]
-        if reasoningBtn.waitForExistence(timeout: 5) {
-            reasoningBtn.tap()
-            sleep(2)
-            saveShot(app, "iphone-04-overview-reasoning")
-        }
-
-        // Scroll slightly to show roster cards with Quota + Council strips + Providers & Tiers trigger
+        let choose = app.buttons["benchmark-choose-providers"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 20))
+        saveShot(app, "iphone-01-choose-providers")
+        choose.tap()
+        XCTAssertTrue(app.buttons["benchmark-confirm-providers"].waitForExistence(timeout: 5))
+        saveShot(app, "iphone-02-provider-setup")
+        app.buttons["benchmark-confirm-providers"].tap()
+        let add = app.buttons["benchmark-add-model"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        saveShot(app, "iphone-03-comparison")
+        add.tap()
+        app.buttons["benchmark-expand-provider-openai"].tap()
+        app.buttons["benchmark-family-openai-gpt-6-2-sol"].tap()
+        XCTAssertTrue(app.sliders["benchmark-effort-slider"].waitForExistence(timeout: 5))
+        saveShot(app, "iphone-04-model-effort")
+        app.buttons["benchmark-close-picker"].tap()
+        openComparisonEvidence(app)
         app.swipeUp()
-        sleep(1)
-        saveShot(app, "iphone-05-overview-roster-cards")
+        saveShot(app, "iphone-05-benchmark-evidence")
+    }
 
-        // Open Providers & Tiers expandable tree -> unfold Claude + ChatGPT + GPT-6.2 Sol
-        let providersBtn = app.buttons["models-providers-tiers-button"]
-        if providersBtn.waitForExistence(timeout: 5) {
-            providersBtn.tap()
-            XCTAssertTrue(app.navigationBars["Providers & Tiers"].waitForExistence(timeout: 5))
-            let expandClaude = app.buttons["provider-expand-anthropic"]
-            if expandClaude.waitForExistence(timeout: 3) { expandClaude.tap() }
-            let expandOpenAI = app.buttons["provider-expand-openai"]
-            if expandOpenAI.waitForExistence(timeout: 3) {
-                expandOpenAI.tap()
-                let expandSol = app.buttons["Expand GPT-6.2 Sol reasoning levels"]
-                if expandSol.waitForExistence(timeout: 3) { expandSol.tap() }
-            }
-            sleep(1)
-            saveShot(app, "iphone-12-providers-tiers-tree")
-            app.buttons["Done"].tap()
-        }
+    func testPublishedBenchmarksProviderPickerAndAdHocComparison() throws {
+        let dir = try makeChartFixture(configured: false)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let app = XCUIApplication()
+        app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", dir]
+        app.launch()
 
-        // Open Customize Benchmarks sheet
-        let customizeBtn = app.buttons["models-customize-button"]
-        if customizeBtn.waitForExistence(timeout: 5) {
-            customizeBtn.tap()
-            XCTAssertTrue(app.navigationBars["Personalize"].waitForExistence(timeout: 5))
-            sleep(1)
-            saveShot(app, "iphone-06-customize-benchmarks")
-            app.buttons["Done"].tap()
-        }
+        let choose = app.buttons["benchmark-choose-providers"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 20))
+        choose.tap()
+        let anthropic = app.switches["benchmark-provider-anthropic"]
+        XCTAssertTrue(anthropic.waitForExistence(timeout: 5))
+        // The original roster is proposed, with a confirmation step.
+        XCTAssertEqual(anthropic.value as? String, "1")
+        XCTAssertEqual(app.switches["benchmark-provider-openai"].value as? String, "1")
+        app.buttons["benchmark-confirm-providers"].tap()
+        XCTAssertTrue(app.buttons["benchmark-edit-m1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["benchmark-edit-m2"].exists)
 
-        // Compare scope -> Load my roster
-        app.buttons["models-scope-compare"].tap()
-        sleep(1)
-        let loadRoster = app.buttons["Load my roster"]
-        if loadRoster.waitForExistence(timeout: 3) {
-            loadRoster.tap()
-            sleep(1)
-        }
-        saveShot(app, "iphone-07-compare-matrix")
+        app.buttons["benchmark-edit-m2"].tap()
+        let effort = app.sliders["benchmark-effort-slider"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.adjust(toNormalizedSliderPosition: 1)
+        XCTAssertEqual(effort.value as? String, "High")
+        app.buttons["benchmark-close-picker"].tap()
+        XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["benchmark-edit-m2"].exists)
+        let scoreTarget = app.buttons["Score target"]
+        XCTAssertTrue(scoreTarget.waitForExistence(timeout: 5))
+        scoreTarget.tap()
+        app.switches["Apply score target"].tap()
+        app.sliders["benchmark-score-floor"].adjust(toNormalizedSliderPosition: 1)
+        XCTAssertTrue(app.staticTexts["Below target"].exists)
+        app.switches["Apply score target"].tap()
 
-        // Releases scope
-        app.buttons["models-scope-releases"].tap()
-        sleep(1)
-        saveShot(app, "iphone-08-releases-radar")
+        app.buttons["benchmark-add-model"].tap()
+        app.buttons["Other providers · compare once"].tap()
+        app.buttons["benchmark-expand-provider-xai"].tap()
+        XCTAssertFalse(app.buttons["benchmark-family-xai-archived"].exists)
+        app.buttons["benchmark-family-xai-gamma"].tap()
+        app.buttons["benchmark-close-picker"].tap()
+        XCTAssertTrue(app.buttons["benchmark-edit-m4"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["This session"].exists)
 
-        // Value scope
-        app.buttons["models-scope-value"].tap()
-        sleep(1)
-        saveShot(app, "iphone-09-value-workloads")
-
-        // Catalog scope (scroll horizontal scope bar before querying offscreen hittability)
-        app.buttons["models-scope-releases"].swipeLeft()
-        sleep(1)
-        let discoverBtn = app.buttons["models-scope-discover"]
-        XCTAssertTrue(discoverBtn.waitForExistence(timeout: 5))
-        discoverBtn.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.textFields["Search models or creators"].waitForExistence(timeout: 5))
-        sleep(1)
-        saveShot(app, "iphone-10-catalog-discover")
+        app.buttons["Executor"].tap()
+        XCTAssertTrue(app.staticTexts["Model Coding Index"].exists)
         app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Model Coding Index"].exists)
+        XCTAssertFalse(app.buttons["benchmark-edit-m4"].exists)
+        XCTAssertFalse(choose.exists)
+
+        openBenchmarkProviderSettings(app)
+        let openAI = app.switches["benchmark-provider-openai"]
+        XCTAssertTrue(openAI.waitForExistence(timeout: 5))
+        openAI.tap()
+        closeSettings(app)
+        XCTAssertTrue(app.buttons["benchmark-edit-m1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["benchmark-edit-m3"].exists)
+
+        openBenchmarkProviderSettings(app)
+        app.switches["benchmark-provider-openai"].tap()
+        closeSettings(app)
+        XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 5))
+    }
+
+    private func openBenchmarkProviderSettings(_ app: XCUIApplication) {
+        app.buttons["Usage"].tap()
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        app.buttons["settings-benchmark-providers"].tap()
+    }
+
+    private func closeSettings(_ app: XCUIApplication) {
+        let done = app.buttons["Done"]
+        if !done.isHittable { app.navigationBars["Benchmark providers"].buttons["Settings"].tap() }
+        done.tap()
+        app.buttons["Models"].tap()
+    }
+
+    private func openComparisonEvidence(_ app: XCUIApplication) {
+        let evidence = app.buttons["Benchmarks & evidence"].firstMatch
+        if !evidence.isHittable { app.swipeUp() }
+        XCTAssertTrue(evidence.waitForExistence(timeout: 5))
+        evidence.tap()
     }
 
     func testCaptureDuoPostures() throws {
@@ -165,20 +179,24 @@ final class ModelIntelligenceUITests: XCTestCase {
         app.terminate()
     }
 
-    private func makeChartFixture() throws -> String {
+    private func makeChartFixture(configured: Bool = true) throws -> String {
         let dir = NSTemporaryDirectory() + "roomies-mi-persist-\(UUID().uuidString)"
         let fm = FileManager.default
         try fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
         let catJSON = """
         {"models":[
-          {"id":"m1","name":"Alpha (High)","slug":"alpha-high","release_date":"2026-12-20","model_creator":{"id":"anthropic","name":"Anthropic"},"evaluations":{"artificial_analysis_intelligence_index":65},"pricing":{"price_1m_input_tokens":4,"price_1m_output_tokens":20},"performance_v3":{"mean_output_tokens_per_second":60}},
-          {"id":"m2","name":"Beta (Low)","slug":"beta-low","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":58},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":120}}
+          {"id":"m1","name":"Alpha (High)","slug":"alpha-high","release_date":"2026-12-20","model_creator":{"id":"anthropic","name":"Anthropic"},"evaluations":{"artificial_analysis_intelligence_index":65,"artificial_analysis_coding_index":63},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":2.2}},"pricing":{"price_1m_input_tokens":4,"price_1m_output_tokens":20},"performance_v3":{"mean_output_tokens_per_second":60}},
+          {"id":"m2","name":"Beta (Low)","slug":"beta-low","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":58,"artificial_analysis_coding_index":64},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":0.42}},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":120}},
+          {"id":"m3","name":"Beta (High)","slug":"beta-high","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":64,"artificial_analysis_coding_index":70},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":0.83}},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":90}},
+          {"id":"m4","name":"Gamma","slug":"gamma","release_date":"2026-12-24","model_creator":{"id":"xai","name":"xAI"},"evaluations":{"artificial_analysis_intelligence_index":59},"pricing":{},"performance_v3":{"mean_output_tokens_per_second":180}},
+          {"id":"m5","name":"Archived","slug":"archived","release_date":"2024-12-24","model_creator":{"id":"xai","name":"xAI"},"evaluations":{"artificial_analysis_intelligence_index":44},"pricing":{},"performance_v3":null}
         ],"fetchedAt":\(Date().timeIntervalSinceReferenceDate),"indexVersion":5.1}
         """
         try Data(catJSON.utf8).write(to: URL(fileURLWithPath: dir).appendingPathComponent("catalog.json"))
+        let published = configured ? #","publishedProviderIDs":["anthropic","openai"],"publishedComparisonIDs":["m1","m2"]"# : ""
         let prefsJSON = """
-        {"roster":["m1","m2"],"baselineModelID":"m1","defaultScope":"overview","defaultChartMode":"valueFrontier"}
+        {"roster":["m1","m2"],"baselineModelID":"m1","defaultScope":"overview","defaultChartMode":"valueFrontier"\(published)}
         """
         try Data(prefsJSON.utf8).write(to: URL(fileURLWithPath: dir).appendingPathComponent("preferences.json"))
 
@@ -191,6 +209,7 @@ final class ModelIntelligenceUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", dir]
         app.launch()
+        openFocusedCharts(app)
         let zoomIn = app.buttons["chart-zoom-in"]
         let zoom = app.buttons["chart-zoom-levels"]
         let reset = app.buttons["chart-reset"]
@@ -227,6 +246,7 @@ final class ModelIntelligenceUITests: XCTestCase {
 
         app.terminate()
         app.launch()
+        openFocusedCharts(app)
         XCTAssertTrue(zoom.waitForExistence(timeout: 20))
         XCTAssertTrue(zoom.label.contains("X 1.6× · Y 1.6×"))
         XCTAssertEqual(axis.value as? String, afterYPan)
@@ -254,14 +274,25 @@ final class ModelIntelligenceUITests: XCTestCase {
         app.terminate()
     }
 
+    private func openFocusedCharts(_ app: XCUIApplication) {
+        XCTAssertTrue(app.buttons["benchmark-add-model"].waitForExistence(timeout: 20))
+        openComparisonEvidence(app)
+        let charts = app.buttons["benchmark-open-charts"]
+        for _ in 0..<3 where !charts.isHittable { app.swipeUp() }
+        XCTAssertTrue(charts.waitForExistence(timeout: 5))
+        charts.tap()
+    }
+
     func testPreferencesPersistAcrossRelaunch() throws {
         let dir = try makeChartFixture()
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let app = XCUIApplication()
         app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", dir]
         app.launch()
-        XCTAssertTrue(app.buttons["models-scope-value"].waitForExistence(timeout: 20))
-        app.buttons["models-scope-value"].tap()
+        let options = app.buttons["benchmark-options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 20))
+        options.tap()
+        app.buttons["Value"].tap()
         XCTAssertTrue(app.staticTexts["Representative Workload"].waitForExistence(timeout: 5))
         app.terminate()
 
