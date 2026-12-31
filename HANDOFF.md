@@ -2,6 +2,28 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
+## State (December 31, 2026 — Generic web source candidate)
+
+Branch `roster/porter-20261231`, source `8d2d8219de19ab6fad6dbfe1805bed9bfd271fc3` (initial recovered feature `3e8eaa7831ebe7aa12a6cd7b4564aa799626f581`). Fetched canonical `85e04c6a58c5898c1fb298c744d7e601a0d52e68` and merged all eight newer accepted commits as `728bc4a049a7ccc52e1e1047927ecec7afa5317d`, retaining current Roomies benchmark work. Exact candidate is the commit containing this handoff. No main promotion, broker install, live authentication or release.
+
+Generic website authentication uses an explicit exact-origin/account contract and the first `web.openrouter` adapter, separate from `roomies.openrouter`. Identifier submission reads back the complete enrolled account; authenticated success requires canonical origin and bound-account evidence. Owner-presence MFA/passkeys stop for the owner; scoped resume and task-owned tab cleanup are retained.
+
+Review tightened mismatched identifier commitments, required account readback, password-autofill identifier proof, and account-alias re-enrollment during a paused challenge. Six new synthetic tests cover capability separation, origins, identifier proof, authenticated readback, no-alias refusal, existing-session scoped receipts/cleanup, and paused alias re-enrollment (the readback test combines multiple cases).
+
+Checks: changed PorterEngine/WebAuthCapability/GenericWebAuthTests syntax parse passed; `git diff --check` passed. Default SwiftPM `swiftbuild` focused invocation stalled at 125/245 with no compiler diagnostics; isolated-cache native full-suite retry stalled at source compilation, also without diagnostics. Both task-owned process trees stopped. These are incomplete checks, not passing tests or asserted product failures. An exact internal copy of Package.swift/Sources/tests with isolated native SwiftPM cache compiled and passed **179 tests in 35 suites**, including all six generic-web tests and Ring/Takeout regressions. Its 164 static source files match the saved SHA-256 manifest. The first internal run found a required-alias readback gap; that product defect was fixed and the final suite passed. Logs retain the failed initial run and successful final run separately.
+
+Not checked: any actual website sign-in, installed broker behavior, OS/browser surface readback, real accounts or owner-presence completion. This branch is ready for Dot release validation; live acceptance and installed-broker gates remain open.
+
+## Decisions
+
+Keep existing Ring, Takeout and Roomies adapters; generic web is separate. Never guess or silently retarget accounts. Only enrolled secure references and OS-managed autofill are reused; no arbitrary password injection or stored raw credentials. A complete identifier and authenticated account readback are required before their respective actions can succeed.
+
+## Next
+
+Dot: validate the exact pushed branch and internal-copy check receipt, review the passing compile/test receipt, then coordinate owner-authorized OpenRouter first live acceptance and terminal/cancellation cleanup. Reconcile against the authoritative release lineage before any broker/app install. No merge, live auth, account change, install or public release is implied by this handoff.
+
+## Prior handoff history
+
 ## State · Published Benchmarks for iPhone (Dec 31, 2026)
 
 - Internal iPhone companion V33 on `codex/roomies-published-benchmarks-20261231`, based on GitHub main `98f36cfa38a94ccc04b7f9d97f3664075a9064ee`. Main contains the V33 account and chart changes from PR #7 plus the later Porter work.
