@@ -349,6 +349,20 @@ public struct AAModel: Codable, Identifiable, Equatable, Sendable {
             let insideLower = inside.lowercased()
             let base = String(trimmed[..<open]).trimmingCharacters(in: .whitespacesAndNewlines)
             if !base.isEmpty {
+                // AA publishes compound effort labels such as "Max, Default Fallback".
+                // The first comma-delimited component is a real effort; the fallback
+                // annotation is provenance, not a model family or an effort level.
+                // Keep the complete upstream name on AAModel for evidence/details.
+                let components = inside.split(separator: ",").map {
+                    String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if let first = components.first,
+                   let entry = qualifierMap.first(where: { $0.token == first.lowercased() }),
+                   components.count > 1,
+                   components.dropFirst().allSatisfy({ $0.caseInsensitiveCompare("Default Fallback") == .orderedSame }) {
+                    let key = Self.familySlug("\(model_creator.id)-\(base)")
+                    return ReasoningVariantInfo(familyKey: key, familyTitle: base, variantLabel: entry.label, effortRank: entry.rank)
+                }
                 for entry in qualifierMap {
                     if insideLower == entry.token || insideLower.hasPrefix(entry.token + " ") || insideLower.contains(", " + entry.token) {
                         let key = Self.familySlug("\(model_creator.id)-\(base)")

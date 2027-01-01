@@ -28,6 +28,64 @@ struct ModelIntelligenceTests {
         #expect(PublishedComparisonSelection.canReplace("low", with: "other", in: switched, guestID: "guest"))
     }
 
+    @Test func compoundFallbackLabelsStayInOneModelFamily() throws {
+        let creator = AAModel.Creator(id: "anthropic", name: "Anthropic")
+        let variants = [("Low", "-low", 1), ("Medium", "-medium", 2),
+                        ("High", "-high", 3), ("Xhigh", "-xhigh", 4), ("Max", "", 5)]
+        for family in ["Opus", "Sonnet"] {
+            let models = variants.map { effort, suffix, rank in
+                AAModel(id: "\(family)-\(rank)", name: "Claude \(family) 5.6 (\(effort), Default Fallback)",
+                        slug: "claude-\(family.lowercased())-5-6\(suffix)", release_date: "2026-12-01",
+                        model_creator: creator, evaluations: ["artificial_analysis_intelligence_index": Double(rank)],
+                        pricing: [:], performance_v3: [:])
+            }
+            #expect(Set(models.map { $0.reasoningVariant.familyKey }).count == 1)
+            #expect(Set(models.map { $0.reasoningVariant.familyTitle }) == ["Claude \(family) 5.6"])
+            #expect(models.map { $0.reasoningVariant.effortRank } == [1, 2, 3, 4, 5])
+            #expect(models.map { $0.reasoningVariant.variantLabel } == ["Low", "Medium", "High", "XHigh", "Max"])
+            #expect(models.allSatisfy { $0.name.contains("Default Fallback") })
+            let catalog = AACatalog(models: models, fetchedAt: .now, indexVersion: 5.1)
+            let tree = RosterHierarchyBuilder.buildTree(catalog: catalog, activeReadings: [], preferences: .init())
+            #expect(tree.first?.families.count == 1)
+            #expect(tree.first?.families.first?.variants.count == 5)
+        }
+    }
+
+    @Test func rankedComparisonPreservesSelectedEffortsAndMissingValues() throws {
+        let creator = AAModel.Creator(id: "anthropic", name: "Anthropic")
+        func m(_ id: String, _ name: String, _ score: Double?) -> AAModel {
+            AAModel(id: id, name: name, slug: id, release_date: "2026-12-01", model_creator: creator,
+                    evaluations: ["artificial_analysis_intelligence_index": score], pricing: [:],
+                    performance_v3: ["mean_output_tokens_per_second": 50])
+        }
+        let low = m("low", "A (Low)", 30), high = m("high", "A (High)", 60)
+        let other = m("other", "B", 45), missing = m("missing", "C", nil)
+        let catalog = AACatalog(models: [low, high, other, missing], fetchedAt: .now, indexVersion: 5.1)
+        let ranked = PublishedBenchmarks.rankedModels(in: catalog, providers: ["anthropic"], selectedIDs: ["low", "high"], preferences: .init(), lens: .overall)
+        #expect(ranked.map(\.id) == ["high", "other", "low", "missing"])
+        let single = PublishedBenchmarks.rankedModels(in: catalog, providers: ["anthropic"], selectedIDs: ["low"], preferences: .init(), lens: .overall)
+        #expect(single.map(\.id) == ["other", "low", "missing"])
+        #expect(PublishedBenchmarks.score(missing, for: .overall) == nil)
+    }
+
+    @Test func radarUsesOnlySharedFinitePublishedDomainIndices() {
+        let creator = AAModel.Creator(id: "anthropic", name: "Anthropic")
+        func m(_ id: String, _ evaluations: [String: Double?]) -> AAModel {
+            AAModel(id: id, name: id, slug: id, release_date: "2026-12-01", model_creator: creator,
+                    evaluations: evaluations, pricing: [:], performance_v3: [:])
+        }
+        let a = m("a", ["artificial_analysis_engineering_index": 0,
+                         "artificial_analysis_economics_index": 70,
+                         "artificial_analysis_legal_index": 25,
+                         "artificial_analysis_finance_and_accounting_index": 40])
+        let b = m("b", ["artificial_analysis_engineering_index": 80,
+                         "artificial_analysis_economics_index": 30,
+                         "artificial_analysis_legal_index": nil,
+                         "artificial_analysis_finance_and_accounting_index": 101])
+        #expect(PublishedBenchmarks.radarAxes(for: [a, b]).map(\.title) == ["Engineering", "Economics"])
+        #expect(PublishedBenchmarks.radarAxes(for: []).isEmpty)
+    }
+
     @Test func variantsAndMissing() throws {
         let p = try page()
         #expect(p.pagination.has_more)

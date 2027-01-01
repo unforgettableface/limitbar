@@ -78,6 +78,70 @@ public enum PublishedBenchmarks {
         return [first.id] + (second.map { [$0.id] } ?? [])
     }
 
+    /// Rank the current families for the configured providers. Preserve every
+    /// explicitly selected variant (including two efforts of the same model).
+    /// Unselected families contribute their saved reasoning preference, not a
+    /// separate bar for every effort. Missing scores sort last, never as zero.
+    public static func rankedModels(
+        in catalog: AACatalog, providers: Set<String>,
+        selectedIDs: [String], preferences: ModelIntelligencePreferences,
+        lens: PublishedBenchmarkLens
+    ) -> [AAModel] {
+        let selected = Set(selectedIDs)
+        let chosen = catalog.models.filter {
+            selected.contains($0.id) && providers.contains(RosterHierarchyBuilder.creatorKey(for: $0))
+        }
+        let chosenFamilies = Set(chosen.map { $0.reasoningVariant.familyKey })
+        let current = AACatalog(models: currentModels(in: catalog).filter {
+            providers.contains(RosterHierarchyBuilder.creatorKey(for: $0))
+        }, fetchedAt: catalog.fetchedAt, indexVersion: catalog.indexVersion)
+        let families = RosterHierarchyBuilder.buildTree(catalog: current, activeReadings: [], preferences: preferences)
+            .flatMap(\.families)
+        let others = families.filter { !chosenFamilies.contains($0.id) }.map { family -> AAModel in
+            if let saved = family.variants.first(where: { preferences.roster.contains($0.id) }),
+               preferences.preferredReasoningTierByFamily[family.id] == nil { return saved }
+            return RosterHierarchyBuilder.preferredVariant(in: family, preferences: preferences)
+        }
+        return (chosen + others).sorted { a, b in
+            if let lhs = score(a, for: lens), let rhs = score(b, for: lens), lhs != rhs { return lhs > rhs }
+            if (score(a, for: lens) != nil) != (score(b, for: lens) != nil) { return score(a, for: lens) != nil }
+            let order = a.reasoningVariant.familyTitle.localizedCaseInsensitiveCompare(b.reasoningVariant.familyTitle)
+            if order != .orderedSame { return order == .orderedAscending }
+            return a.id < b.id
+        }
+    }
+
+    /// Current AA 5.1 domain indices have a common 0...100 points scale.
+    /// Older snapshots may instead contain the canonical coding/agentic/math indices.
+    /// Use only one benchmark set per radar and only shared, finite measured axes.
+    /// Do not mix prices, seconds or arbitrary dynamic evaluation units into a polygon.
+    public static func radarAxes(for models: [AAModel]) -> [BenchmarkDescriptor] {
+        guard !models.isEmpty else { return [] }
+        let domainKeys = [
+            ("engineering", "Engineering"), ("strategy_and_ops", "Strategy & ops"),
+            ("economics", "Economics"), ("finance_and_accounting", "Finance"),
+            ("legal", "Legal"), ("healthcare_and_medical", "Healthcare")
+        ]
+        let current = domainKeys.map { key, title in
+            BenchmarkDescriptor(id: "eval:artificial_analysis_\(key)_index", title: title,
+                                shortTitle: title, category: .quality, isDynamic: true)
+        }
+        let legacy = [IntelligenceMetric.intelligence, .coding, .agentic, .math].map(BenchmarkDescriptor.canonical)
+        func shared(_ metrics: [BenchmarkDescriptor]) -> [BenchmarkDescriptor] {
+            metrics.filter { metric in
+                models.allSatisfy { model in
+                    guard let score = model.value(for: metric.id), score.isFinite else { return false }
+                    return (0...100).contains(score)
+                }
+            }
+        }
+        let domains = shared(current)
+        if models.contains(where: { model in current.contains { model.value(for: $0.id) != nil } }) {
+            return domains
+        }
+        return shared(legacy)
+    }
+
     public static func score(_ model: AAModel, for lens: PublishedBenchmarkLens) -> Double? {
         guard let score = model.value(lens.scoreMetric), score.isFinite else { return nil }
         return score

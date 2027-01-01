@@ -18,6 +18,13 @@ struct PublishedBenchmarksView: View {
     @State private var minimumScore: Double?
     @State private var showEvidence = false
     @State private var showTarget = false
+    @State private var presentation: Presentation = .bars
+    @State private var expandedRanks = false
+
+    private enum Presentation: String, CaseIterable, Identifiable {
+        case bars = "Bars", radar = "Radar", columns = "Side-by-side"
+        var id: String { rawValue }
+    }
 
     private enum Route: Identifiable {
         case providers, add, edit(AAModel)
@@ -57,6 +64,22 @@ struct PublishedBenchmarksView: View {
         )
     }
 
+    private var rankedRows: [AAModel] {
+        var ranked = PublishedBenchmarks.rankedModels(in: catalog, providers: providers,
+            selectedIDs: comparisonIDs, preferences: preferences, lens: lens)
+        if let guest, let fresh = catalog.model(id: guest.id), !ranked.contains(where: { $0.id == fresh.id }) {
+            ranked.append(fresh)
+            ranked.sort { a, b in
+                let lhs = PublishedBenchmarks.score(a, for: lens)
+                let rhs = PublishedBenchmarks.score(b, for: lens)
+                if let lhs, let rhs, lhs != rhs { return lhs > rhs }
+                if (lhs != nil) != (rhs != nil) { return lhs != nil }
+                return a.id < b.id
+            }
+        }
+        return ranked
+    }
+
     var body: some View {
         Group {
             if preferences.publishedProviderIDs == nil {
@@ -85,6 +108,8 @@ struct PublishedBenchmarksView: View {
                     ),
                     roster: providers,
                     editing: route.editingModel,
+                    selectedIDs: Set(rows.map(\.id)),
+                    guestID: guest?.id,
                     onSelect: select
                 )
             }
@@ -112,6 +137,7 @@ struct PublishedBenchmarksView: View {
 
     private var comparison: some View {
         let models = rows
+        let ranked = rankedRows
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Compare models").font(.headline)
@@ -121,7 +147,7 @@ struct PublishedBenchmarksView: View {
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("benchmark-add-model")
             }
-            if models.isEmpty {
+            if ranked.isEmpty && models.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(providers.isEmpty ? "Choose your providers" : "Add a model to compare")
                         .font(.headline)
@@ -134,18 +160,42 @@ struct PublishedBenchmarksView: View {
                 .padding(16)
                 .phoneGlassCard(cornerRadius: 18)
             } else {
-                lensPicker
-                Text(roleExplanation)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                comparisonCard(models)
+                Picker("Comparison view", selection: $presentation) {
+                    ForEach(Presentation.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("benchmark-presentation")
+
+                HStack {
+                    Label("\(models.count) selected", systemImage: "checkmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("benchmark-selection-count")
+                    Spacer(minLength: 6)
+                    lensPicker
+                    if !models.isEmpty {
+                        Button("Clear") { modelStore.preferences.publishedComparisonIDs = []; guest = nil }
+                            .font(.footnote)
+                            .accessibilityIdentifier("benchmark-clear-selection")
+                    }
+                }
+                if presentation == .bars {
+                    rankedCard(ranked, selected: Set(models.map(\.id)))
+                } else if models.isEmpty {
+                    ContentUnavailableView("Select models", systemImage: "checkmark.circle", description: Text("Choose models from the ranked bars to compare them."))
+                    Button("Choose models") { presentation = .bars }
+                        .buttonStyle(.borderedProminent)
+                } else if presentation == .columns {
+                    comparisonCard(models)
+                } else {
+                    PublishedRadarCard(models: models)
+                }
                 if PublishedBenchmarks.tradeoff(models, lens: lens) != nil {
                     tradeoffCard(models)
                 }
                 if models.count == 1 {
                     Text("Add another model to see the trade-off.").font(.footnote).foregroundStyle(.secondary)
                 }
-                evidence(models)
+                if !models.isEmpty { evidence(models) }
             }
             Button("Roster & quota", systemImage: "person.2") { onOpenRoster() }
                 .font(.subheadline.weight(.semibold))
@@ -154,23 +204,113 @@ struct PublishedBenchmarksView: View {
         }
     }
 
-    private var lensPicker: some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                rolePicker.pickerStyle(.menu)
-            } else {
-                rolePicker.pickerStyle(.segmented)
+    private func rankedCard(_ ranked: [AAModel], selected: Set<String>) -> some View {
+        let ceiling = max(100, ranked.compactMap { PublishedBenchmarks.score($0, for: lens) }.max() ?? 100)
+        let topIDs = Set(ranked.prefix(12).map(\.id))
+        let shown = expandedRanks ? ranked : ranked.filter { topIDs.contains($0.id) || selected.contains($0.id) }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(lens.scoreTitle).font(.headline)
+            Text("Select models to compare; tap a name for reasoning.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(shown) { model in
+                rankedRow(model, selected: selected.contains(model.id), ceiling: ceiling)
+                if model.id != shown.last?.id { Divider() }
             }
+            if ranked.count > shown.count || expandedRanks && ranked.count > 12 {
+                Button(expandedRanks ? "Show fewer models" : "Show all \(ranked.count) models") { expandedRanks.toggle() }
+                    .font(.subheadline.weight(.semibold))
+            }
+            Text("Published AA scores · points. — means unavailable.")
+                .font(.caption2).foregroundStyle(.secondary)
         }
-        .accessibilityIdentifier("benchmark-task-role")
+        .padding(14)
+        .phoneGlassCard(cornerRadius: 22)
     }
 
-    private var rolePicker: some View {
-        Picker("Task role", selection: $modelStore.preferences.publishedLens) {
-            ForEach(PublishedBenchmarkLens.allCases) { option in
-                Text(option.title).tag(option)
+    private func rankedRow(_ model: AAModel, selected: Bool, ceiling: Double) -> some View {
+        let score = PublishedBenchmarks.score(model, for: lens)
+        let color = ModelBrandStyle.color(for: model)
+        return HStack(alignment: .center, spacing: 8) {
+            Button {
+                if selected { remove(model) }
+                else { modelStore.preferences.publishedComparisonIDs = comparisonIDs + [model.id] }
+            } label: {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(selected ? "Remove" : "Select") \(model.reasoningVariant.familyTitle) \(effortTitle(model))")
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+            .accessibilityIdentifier("benchmark-select-\(model.id)")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .center, spacing: 6) {
+                    Button {
+                        if guest?.id == model.id { onInspect(model) }
+                        else { editTarget = model.id; route = .edit(model) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.reasoningVariant.familyTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(guest?.id == model.id ? "This session" : model.model_creator.name)
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("benchmark-edit-\(model.id)")
+                    Spacer(minLength: 2)
+                    if selected { effortMenu(model) }
+                    else { Text(effortTitle(model)).font(.caption).foregroundStyle(.secondary) }
+                }
+                HStack(spacing: 8) {
+                    GeometryReader { proxy in
+                        Capsule().fill(.quaternary)
+                            .overlay(alignment: .leading) {
+                                if let score, score >= 0 {
+                                    Capsule().fill(color).frame(width: proxy.size.width * CGFloat(min(1, score / ceiling)))
+                                }
+                            }
+                    }
+                    .frame(height: 9)
+                    .accessibilityHidden(true)
+                    Text(ModelBrandStyle.formatValue(score))
+                        .font(.subheadline.monospacedDigit().weight(.bold))
+                        .frame(minWidth: 36, alignment: .trailing)
+                        .accessibilityLabel(score.map { "\(lens.scoreTitle) \(ModelBrandStyle.formatValue($0)) points" } ?? "Score unavailable")
+                }
+                HStack(spacing: 6) {
+                    Text(model.publishedCostPerTask.map { "\(costLabel($0)) / task" } ?? "Cost unavailable")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    if let minimumScore, let score, score < minimumScore, selected {
+                        Text("Below target").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var lensPicker: some View {
+        Menu {
+            ForEach(PublishedBenchmarkLens.allCases) { option in
+                Button {
+                    modelStore.preferences.publishedLens = option
+                } label: {
+                    if lens == option { Label(option.title, systemImage: "checkmark") }
+                    else { Text(option.title) }
+                }
+            }
+        } label: {
+            Label(lens.title, systemImage: "chevron.down")
+                .font(.footnote.weight(.semibold))
+        }
+        .accessibilityLabel("Score basis: \(lens.title)")
+        .accessibilityIdentifier("benchmark-task-role")
     }
 
     // MARK: - Apple-style side-by-side columns
@@ -282,7 +422,7 @@ struct PublishedBenchmarksView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(model.reasoningVariant.variantLabel ?? "Default")
+                    Text(effortTitle(model))
                         .font(.caption.weight(.semibold))
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8, weight: .bold))
@@ -294,6 +434,8 @@ struct PublishedBenchmarksView: View {
             }
             .accessibilityLabel("Reasoning effort for \(model.name)")
             .accessibilityIdentifier("benchmark-effort-\(model.id)")
+        } else if model.reasoningVariant.variantLabel != nil {
+            Text(effortTitle(model)).font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -372,7 +514,7 @@ struct PublishedBenchmarksView: View {
         return abs(value - extreme) < 0.0001
     }
 
-    private func modelIdentity(_ model: AAModel, color: Color) -> some View {
+    private func modelIdentity(_ model: AAModel, color: Color, showOptions: Bool = true) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Button {
                 if guest?.id == model.id {
@@ -389,8 +531,8 @@ struct PublishedBenchmarksView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         let context = guest?.id == model.id ? "This session" : model.model_creator.name
                         HStack(spacing: 4) {
-                            if let effort = model.reasoningVariant.variantLabel {
-                                Text(effort)
+                            if !showOptions {
+                                Text(effortTitle(model))
                             }
                             Text(context).foregroundStyle(.secondary)
                             if guest?.id != model.id {
@@ -408,15 +550,17 @@ struct PublishedBenchmarksView: View {
             .accessibilityHint(guest?.id == model.id ? "Shows benchmark details" : "Changes model or reasoning effort")
             .accessibilityIdentifier("benchmark-edit-\(model.id)")
 
-            Menu {
-                Button("Model details", systemImage: "info.circle") { onInspect(model) }
-                Button("Remove from comparison", systemImage: "minus.circle", role: .destructive) { remove(model) }
-            } label: {
-                Image(systemName: "ellipsis").font(.caption.weight(.bold))
-                    .frame(width: 40, height: 44)
-                    .contentShape(Rectangle())
+            if showOptions {
+                Menu {
+                    Button("Model details", systemImage: "info.circle") { onInspect(model) }
+                    Button("Remove from comparison", systemImage: "minus.circle", role: .destructive) { remove(model) }
+                } label: {
+                    Image(systemName: "ellipsis").font(.caption.weight(.bold))
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Options for \(model.name)")
             }
-            .accessibilityLabel("Options for \(model.name)")
         }
     }
 
@@ -439,11 +583,19 @@ struct PublishedBenchmarksView: View {
             }
             if scoreCeiling > 0 {
                 DisclosureGroup(isExpanded: $showTarget) {
-                    Toggle("Apply score target", isOn: Binding(
-                        get: { minimumScore != nil },
-                        set: { minimumScore = $0 ? scoreCeiling : nil }
-                    ))
-                    .toggleStyle(.switch)
+                    Button {
+                        minimumScore = minimumScore == nil ? scoreCeiling : nil
+                    } label: {
+                        HStack {
+                            Text("Apply score target")
+                            Spacer()
+                            Image(systemName: minimumScore == nil ? "circle" : "checkmark.circle.fill")
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(minimumScore == nil ? "Off" : "On")
                     .accessibilityIdentifier("benchmark-score-target-enabled")
                     if let minimumScore {
                         Text("Minimum score: \(ModelBrandStyle.formatValue(minimumScore))")
@@ -548,7 +700,7 @@ struct PublishedBenchmarksView: View {
                     ids.append(model.id)
                 }
                 modelStore.preferences.publishedComparisonIDs = ids
-                editTarget = model.id
+                if route?.editingModel != nil { editTarget = model.id }
             }
             if guest?.id == model.id { guest = nil }
         }
