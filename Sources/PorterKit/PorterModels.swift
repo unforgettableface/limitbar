@@ -60,6 +60,151 @@ public enum RefusalReason: String, Error, Codable, Sendable, Equatable {
     case readbackFailed = "readback_failed"
     case sessionExpired = "session_expired"
     case missingCapabilityOrSource = "missing_capability_or_source"
+    /// An external authentication effect may have happened but authoritative readback has not
+    /// proven the outcome. Never a permission to resubmit; continue with readback only.
+    case ambiguousResult = "ambiguous_result"
+    /// A temporary provider, Roomies route or browser-surface failure before any external auth effect.
+    case transientUnavailable = "transient_unavailable"
+    case retryAttemptsExhausted = "retry_attempts_exhausted"
+    case callerMismatch = "caller_mismatch"
+    case destinationMismatch = "destination_mismatch"
+    case continuationInvalid = "continuation_invalid"
+}
+
+/// Furthest point an authentication call reached. `impliesExternalEffect` marks stages that may
+/// already have produced a provider-side or Roomies-side effect (submission, reconnect route, grant).
+public enum AuthStage: String, Codable, Sendable, Equatable {
+    case preflight
+    case reserved
+    case surfaceOpened = "surface_opened"
+    case deviceCodeIssued = "device_code_issued"
+    case reconnectTriggered = "reconnect_triggered"
+    case identifierSubmitted = "identifier_submitted"
+    case credentialSubmitted = "credential_submitted"
+    case passkeyContinued = "passkey_continued"
+    case codeSubmitted = "code_submitted"
+    case grantAuthorized = "grant_authorized"
+    case awaitingHuman = "awaiting_human"
+    case readback
+    case completed
+
+    var rank: Int {
+        switch self {
+        case .preflight: return 0
+        case .reserved: return 1
+        case .surfaceOpened: return 2
+        case .deviceCodeIssued, .reconnectTriggered: return 3
+        case .identifierSubmitted: return 4
+        case .credentialSubmitted, .passkeyContinued: return 5
+        case .codeSubmitted, .grantAuthorized: return 6
+        case .awaitingHuman: return 7
+        case .readback: return 8
+        case .completed: return 9
+        }
+    }
+
+    /// Stages that, once attempted, may have produced a provider-side or Roomies-side effect.
+    public var impliesExternalEffect: Bool {
+        switch self {
+        // A device code alone cannot authenticate or message the user, so it is not counted.
+        case .reconnectTriggered, .identifierSubmitted, .credentialSubmitted,
+             .passkeyContinued, .codeSubmitted, .grantAuthorized:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Why an authentication call is not (yet) authenticated. The class, not the session status,
+/// decides whether an agent may continue, must wait for a person, or must stop.
+public enum BlockerClass: String, Codable, Sendable, Equatable {
+    /// Another execution (same call, same destination/account, or a continuation lease) owns the work.
+    case inProgress = "in_progress"
+    /// Temporary provider/Roomies/browser failure with no external auth effect. Same call may retry.
+    case transientProviderOrBrowser = "transient_provider_or_browser"
+    /// An effect may have happened; outcome unknown. Readback only, never resubmission.
+    case ambiguousResult = "ambiguous_result"
+    /// The enrolled owner must be physically present (Touch ID, passkey, password autofill unlock).
+    case ownerPresence = "owner_presence"
+    /// Only the user may decide (CAPTCHA/account protection, new access grant, scope enlargement).
+    case userOnlyChallenge = "user_only_challenge"
+    /// Fail-closed policy (wrong account/origin/caller/destination, reset, duplicate submission).
+    case policyRefusal = "policy_refusal"
+    /// Porter lacks a configured capability/source (not expected to clear by retrying).
+    case capabilityUnavailable = "capability_unavailable"
+    /// A previously ambiguous call was reconciled by authoritative readback: the bound account is
+    /// NOT signed in, so the earlier step did not complete authentication. The call is closed.
+    case resolvedNotAuthenticated = "resolved_not_authenticated"
+    case cancelled
+    case expired
+}
+
+public enum RetrySafety: String, Codable, Sendable, Equatable {
+    /// No external auth effect happened; `porter_continue` (or the same idempotency key) starts
+    /// the next bounded attempt of the SAME call.
+    case safeToRetrySameCall = "safe_to_retry_same_call"
+    /// Paused for a person; `porter_continue` watches the prepared surface and finishes automatically.
+    case continueAfterHumanAction = "continue_after_human_action"
+    /// An effect may exist; `porter_continue` only re-reads authoritative state and never resubmits.
+    case readbackOnly = "readback_only"
+    /// Another execution owns the call; poll `porter_status` and do not start work.
+    case observeOnly = "observe_only"
+    /// This call ended with a possible unresolved effect; inspect/owner review before any new call.
+    case verifyBeforeNewCall = "verify_before_new_call"
+    /// This call ended without a completed external effect; a NEW call is allowed.
+    case newCallAllowed = "new_call_allowed"
+    /// Policy refusal; fix binding/inputs or obtain an owner decision first.
+    case doNotRetry = "do_not_retry"
+}
+
+public enum BlockerNextAction: String, Codable, Sendable, Equatable {
+    case none
+    case porterContinue = "porter_continue"
+    case porterStatus = "porter_status"
+    case ownerActionThenContinue = "owner_action_then_continue"
+    case userDecisionRequired = "user_decision_required"
+    case inspectThenDecide = "porter_inspect_then_decide"
+    case fixBindingOrInputs = "fix_binding_or_inputs"
+    case newAuthenticateCall = "new_authenticate_call"
+}
+
+/// Redacted, machine-actionable explanation attached to every non-authenticated result and receipt.
+public struct BlockerDisposition: Codable, Sendable, Equatable {
+    public var blockerClass: BlockerClass
+    public var stage: AuthStage
+    public var retrySafety: RetrySafety
+    public var nextAction: BlockerNextAction
+    public var externalEffectPossible: Bool
+    public var detail: String
+    public var underlyingReason: RefusalReason?
+    public var retryAfterSeconds: Int?
+    public var attempt: Int?
+    public var maxAttempts: Int?
+
+    public init(
+        blockerClass: BlockerClass,
+        stage: AuthStage,
+        retrySafety: RetrySafety,
+        nextAction: BlockerNextAction,
+        externalEffectPossible: Bool,
+        detail: String,
+        underlyingReason: RefusalReason? = nil,
+        retryAfterSeconds: Int? = nil,
+        attempt: Int? = nil,
+        maxAttempts: Int? = nil
+    ) {
+        self.blockerClass = blockerClass
+        self.stage = stage
+        self.retrySafety = retrySafety
+        self.nextAction = nextAction
+        self.externalEffectPossible = externalEffectPossible
+        self.detail = detail
+        self.underlyingReason = underlyingReason
+        self.retryAfterSeconds = retryAfterSeconds
+        self.attempt = attempt
+        self.maxAttempts = maxAttempts
+    }
 }
 
 public struct SurfaceElement: Codable, Sendable, Equatable {
@@ -238,6 +383,15 @@ public struct ScopedAuthResult: Codable, Sendable, Equatable {
     public var readback: ReadbackProof?
     public var receiptID: String
     public var refusalReason: RefusalReason?
+    /// Present on every non-authenticated outcome: class, stage, retry safety and next action.
+    public var blocker: BlockerDisposition?
+    /// Caller-, session-, canonical-origin- and account-bound continuation (`prt_cnt_<id>.<sig>`),
+    /// returned ONLY to the bound caller. Never persisted in receipts, pending state or logs.
+    public var continuationToken: String?
+    public var continuationExpiresAt: String?
+    /// Stable identity of the logical call across bounded transient attempts (first session ID).
+    public var callID: String?
+    public var attempt: Int?
 
     public init(
         sessionID: String,
@@ -252,8 +406,18 @@ public struct ScopedAuthResult: Codable, Sendable, Equatable {
         preparedHumanStep: String? = nil,
         readback: ReadbackProof? = nil,
         receiptID: String,
-        refusalReason: RefusalReason? = nil
+        refusalReason: RefusalReason? = nil,
+        blocker: BlockerDisposition? = nil,
+        continuationToken: String? = nil,
+        continuationExpiresAt: String? = nil,
+        callID: String? = nil,
+        attempt: Int? = nil
     ) {
+        self.blocker = blocker
+        self.continuationToken = continuationToken
+        self.continuationExpiresAt = continuationExpiresAt
+        self.callID = callID
+        self.attempt = attempt
         self.sessionID = sessionID
         self.status = status
         self.challengeKind = challengeKind
@@ -290,6 +454,9 @@ public struct PorterReceipt: Codable, Sendable, Equatable {
     public var cleanedUpSurfaces: [String]
     public var startedAt: String
     public var finishedAt: String
+    public var blocker: BlockerDisposition?
+    public var callID: String?
+    public var attempt: Int?
 
     public init(
         receiptID: String,
@@ -310,8 +477,14 @@ public struct PorterReceipt: Codable, Sendable, Equatable {
         preparedHumanStep: String? = nil,
         cleanedUpSurfaces: [String] = [],
         startedAt: String,
-        finishedAt: String
+        finishedAt: String,
+        blocker: BlockerDisposition? = nil,
+        callID: String? = nil,
+        attempt: Int? = nil
     ) {
+        self.blocker = blocker
+        self.callID = callID
+        self.attempt = attempt
         self.receiptID = receiptID
         self.sessionID = sessionID
         self.callerAgent = callerAgent

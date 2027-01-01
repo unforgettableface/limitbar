@@ -148,6 +148,34 @@ public struct ResumeTokenPayload: Codable, Sendable, Equatable {
     }
 }
 
+/// Durable, redacted binding behind a `prt_cnt_<id>.<sig>` continuation token. Only the token ID is
+/// stored on disk; the signature is an HMAC under the Keychain-held salt and is never persisted.
+public struct ContinuationTokenPayload: Codable, Sendable, Equatable {
+    public var tokenID: String
+    public var sessionID: String
+    public var receiptID: String
+    public var callID: String
+    public var callerAgent: String
+    /// Canonical origin (`ScopedAuthResult.destination`), never a capability alias.
+    public var destination: String
+    public var capabilityID: String
+    public var appBundleID: String?
+    public var accountAlias: String?
+    public var accountCommitment: String?
+    public var intent: AuthIntent
+    /// Sanitized original destination (no query/fragment) used to rebuild the same call.
+    public var requestDestination: String
+    public var idempotencyScopeHash: String?
+    public var attempt: Int
+    public var issuedAt: String
+    public var expiresAt: String
+}
+
+public enum ContinuationValidation: Sendable, Equatable {
+    case valid(ContinuationTokenPayload)
+    case refused(RefusalReason, ContinuationTokenPayload?)
+}
+
 /// Manages HMAC-signed scoped resume tokens (`prt_res_<id>.<sig>`) and Keychain-backed
 /// secrets/grants/receipts. Agents never receive reusable credentials.
 public actor PorterVault {
@@ -372,6 +400,123 @@ public actor PorterVault {
         if let acct = payload.accountCommitment, !acct.isEmpty {
             canonical += "|acct:\(acct)"
         }
+        let key = SymmetricKey(data: Data(hmacSalt.utf8))
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(canonical.utf8), using: key)
+        return mac.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // MARK: - Bound Continuation Tokens (agent-safe durable continuation)
+
+    public func mintContinuationToken(
+        sessionID: String,
+        receiptID: String,
+        callID: String,
+        callerAgent: String,
+        destination: String,
+        capabilityID: String,
+        appBundleID: String?,
+        accountAlias: String?,
+        accountCommitment: String?,
+        intent: AuthIntent,
+        requestDestination: String,
+        idempotencyScopeHash: String?,
+        attempt: Int,
+        expiresAt: Date,
+        now: Date = Date()
+    ) throws -> (token: String, expiresAt: String) {
+        let tokenID = "prt_cnt_\(Self.randomHex(bytes: 12))"
+        let payload = ContinuationTokenPayload(
+            tokenID: tokenID,
+            sessionID: sessionID,
+            receiptID: receiptID,
+            callID: callID,
+            callerAgent: callerAgent,
+            destination: destination,
+            capabilityID: capabilityID,
+            appBundleID: appBundleID,
+            accountAlias: accountAlias,
+            accountCommitment: accountCommitment,
+            intent: intent,
+            requestDestination: requestDestination,
+            idempotencyScopeHash: idempotencyScopeHash,
+            attempt: attempt,
+            issuedAt: PorterDateFormat.iso8601(now),
+            expiresAt: PorterDateFormat.iso8601(expiresAt)
+        )
+        var store = loadContinuations()
+        store = store.filter { (_, p) in
+            guard let exp = PorterDateFormat.parseISO8601(p.expiresAt) else { return false }
+            return exp > now
+        }
+        store[tokenID] = payload
+        try writePrivateJSON(store, to: baseDirectory.appendingPathComponent("continuations.json"))
+        return ("\(tokenID).\(signContinuationPayload(payload))", payload.expiresAt)
+    }
+
+    /// Re-derives the caller's unexpired continuation after a restart (same pattern as resume tokens):
+    /// the signature is recomputed from the Keychain salt, never read from disk.
+    public func recoverActiveContinuationToken(
+        sessionID: String,
+        callerAgent: String,
+        now: Date = Date()
+    ) -> (token: String, expiresAt: String)? {
+        let match = loadContinuations().values
+            .filter { p in
+                guard p.sessionID == sessionID, p.callerAgent == callerAgent,
+                      let exp = PorterDateFormat.parseISO8601(p.expiresAt), exp > now else { return false }
+                return true
+            }
+            .sorted { $0.expiresAt > $1.expiresAt }
+            .first
+        guard let payload = match else { return nil }
+        return ("\(payload.tokenID).\(signContinuationPayload(payload))", payload.expiresAt)
+    }
+
+    public func validateContinuationToken(
+        _ token: String,
+        callerAgent: String,
+        destination: String?,
+        now: Date = Date()
+    ) -> ContinuationValidation {
+        let parts = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ".", maxSplits: 1).map(String.init)
+        guard parts.count == 2, parts[0].hasPrefix("prt_cnt_"),
+              let payload = loadContinuations()[parts[0]],
+              constantTimeEqual(signContinuationPayload(payload), parts[1]) else {
+            return .refused(.continuationInvalid, nil)
+        }
+        guard payload.callerAgent == callerAgent else { return .refused(.callerMismatch, payload) }
+        if let rawDest = destination?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDest.isEmpty {
+            // Exact canonical origin only; capability aliases are refused like porter_verify_resume.
+            let given = ProviderCapability.normalizeOrigin(rawDest)
+            guard !given.isEmpty, given == ProviderCapability.normalizeOrigin(payload.destination) else {
+                return .refused(.destinationMismatch, payload)
+            }
+        }
+        guard let exp = PorterDateFormat.parseISO8601(payload.expiresAt), exp > now else {
+            return .refused(.sessionExpired, payload)
+        }
+        return .valid(payload)
+    }
+
+    public func revokeContinuationTokens(sessionID: String) {
+        let store = loadContinuations()
+        let kept = store.filter { $0.value.sessionID != sessionID }
+        guard kept.count != store.count else { return }
+        try? writePrivateJSON(kept, to: baseDirectory.appendingPathComponent("continuations.json"))
+    }
+
+    private func loadContinuations() -> [String: ContinuationTokenPayload] {
+        readJSON([String: ContinuationTokenPayload].self, from: baseDirectory.appendingPathComponent("continuations.json")) ?? [:]
+    }
+
+    private func signContinuationPayload(_ p: ContinuationTokenPayload) -> String {
+        let canonical = [
+            "cnt.v1", p.tokenID, p.sessionID, p.receiptID, p.callID, p.callerAgent, p.destination, p.capabilityID,
+            "app:\(p.appBundleID ?? "")", "alias:\(p.accountAlias ?? "")", "acct:\(p.accountCommitment ?? "")",
+            "intent:\(p.intent.rawValue)", "req:\(p.requestDestination)", "idem:\(p.idempotencyScopeHash ?? "")",
+            "attempt:\(p.attempt)", p.issuedAt, p.expiresAt,
+        ].joined(separator: "|")
         let key = SymmetricKey(data: Data(hmacSalt.utf8))
         let mac = HMAC<SHA256>.authenticationCode(for: Data(canonical.utf8), using: key)
         return mac.prefix(16).map { String(format: "%02x", $0) }.joined()

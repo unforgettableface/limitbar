@@ -5,7 +5,7 @@ import Foundation
 public final class PorterMCPServer: @unchecked Sendable {
     public static let protocolVersion = "2024-11-05"
     public static let serverName = "porter-auth-broker"
-    public static let serverVersion = "1.0.0"
+    public static let serverVersion = "1.1.0"
 
     private let engine: PorterEngine
 
@@ -102,6 +102,19 @@ public final class PorterMCPServer: @unchecked Sendable {
             let verified = await engine.verifyResume(token: token, callerAgent: caller, destination: dest)
             return encodeToolPayload(id: id, encodable: verified)
 
+        case "porter_continue":
+            guard let token = args["continuation_token"] as? String, !token.isEmpty else {
+                return encodeJSONRPCError(id: id, code: -32602, message: "Missing required argument: continuation_token")
+            }
+            let res = await engine.continueSession(
+                token: token,
+                callerAgent: (args["caller_agent"] as? String) ?? "mcp-agent",
+                destination: args["destination"] as? String,
+                sessionID: args["session_id"] as? String,
+                maxWaitSeconds: (args["wait_seconds"] as? NSNumber)?.intValue ?? 60
+            )
+            return encodeToolPayload(id: id, encodable: res)
+
         case "porter_cancel":
             guard let sessionID = args["session_id"] as? String, !sessionID.isEmpty else {
                 return encodeJSONRPCError(id: id, code: -32602, message: "Missing required argument: session_id")
@@ -173,7 +186,7 @@ public final class PorterMCPServer: @unchecked Sendable {
         ],
         [
             "name": "porter_authenticate",
-            "description": "Run Porter's challenge-driven authentication broker. Returns ONLY a scoped result, resume_token, prepared_human_step (if human-only), and redacted receipt_id — never credentials or codes.",
+            "description": "Run Porter's challenge-driven authentication broker. Returns ONLY a scoped result, resume_token, prepared_human_step (if human-only), redacted receipt_id, a `blocker` (class, stage, retry_safety, next_action, external_effect_possible) on every non-authenticated outcome, and a caller-bound continuation_token when the call can be continued — never credentials or codes.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -191,7 +204,7 @@ public final class PorterMCPServer: @unchecked Sendable {
         ],
         [
             "name": "porter_status",
-            "description": "Check the current redacted status and automatic resume progress of a Porter authentication session.",
+            "description": "Check the current redacted status, blocker (class, stage, retry safety, next action) and automatic resume progress of a Porter authentication session. Never returns continuation tokens.",
             "inputSchema": [
                 "type": "object",
                 "properties": ["session_id": ["type": "string"]],
@@ -209,6 +222,21 @@ public final class PorterMCPServer: @unchecked Sendable {
                     "destination": ["type": "string"],
                 ],
                 "required": ["resume_token"],
+            ],
+        ],
+        [
+            "name": "porter_continue",
+            "description": "Continue exactly the call bound into continuation_token (same caller, session, canonical origin and enrolled account). Owner-presence/user-only pauses: watches the prepared task-owned surface and finishes after the person acts (never approves grants or performs human-only steps). Ambiguous results: readback only, never resubmits. Transient pre-effect failures: runs the next bounded attempt of the SAME call. Terminal outcomes: returns the recorded receipt. Overlapping callers get an observe-only in_progress blocker.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "continuation_token": ["type": "string", "description": "prt_cnt_ token returned to this caller by porter_authenticate/porter_continue."],
+                    "caller_agent": ["type": "string", "description": "Must equal the caller_agent the token was issued to."],
+                    "destination": ["type": "string", "description": "Optional. If given, must be ScopedAuthResult.destination verbatim (canonical origin, never an alias)."],
+                    "session_id": ["type": "string", "description": "Optional consistency check against the token's session."],
+                    "wait_seconds": ["type": "integer", "description": "Maximum seconds to watch/read back before returning (1-600, default 60)."],
+                ],
+                "required": ["continuation_token"],
             ],
         ],
         [

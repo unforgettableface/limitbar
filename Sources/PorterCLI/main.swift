@@ -98,12 +98,29 @@ struct PorterCLIMain {
             )
             emitRedactedJSON(res)
 
+        case "continue":
+            guard let tok = flagValue("--token", in: args) else {
+                fputs("usage: porter continue --token <continuation_token> [--caller <agent>] [--destination <canonical_origin>] [--session <session_id>] [--wait <sec>]\n", stderr); exit(2)
+            }
+            let res = await engine.continueSession(
+                token: tok,
+                callerAgent: flagValue("--caller", in: args) ?? "cli-agent",
+                destination: flagValue("--destination", in: args),
+                sessionID: flagValue("--session", in: args),
+                maxWaitSeconds: Int(flagValue("--wait", in: args) ?? "60") ?? 60
+            )
+            emitRedactedJSON(res)
+
         case "cancel":
             guard let sid = flagValue("--session", in: args) else {
                 fputs("usage: porter cancel --session <session_id>\n", stderr); exit(2)
             }
             let res = await engine.cancel(sessionID: sid)
             emitRedactedJSON(res)
+
+        case "capabilities":
+            let caps = await engine.listCapabilities()
+            emitRedactedJSON(caps, allowScopedResumeToken: false)
 
         case "enroll-account":
             guard let alias = flagValue("--alias", in: args),
@@ -298,6 +315,8 @@ struct PorterCLIMain {
           porter status --session <session_id>
           porter verify-resume --token <resume_token> [--destination <dest>] [--caller <agent>]
           porter cancel --session <session_id>
+          porter continue --token <continuation_token> [--caller <agent>] [--destination <canonical_origin>] [--wait <sec>]
+          porter capabilities
           porter enroll-account --alias <alias> --kind <email|phone|handle>   (owner-only; reads value from stdin)
           porter owner-approve --session <session_id> [--max-scopes <csv>]    (owner-only; not exposed over MCP)
           porter resume --session <session_id> [--wait <sec>]                 (resumes paused human_required challenge)
