@@ -35,6 +35,26 @@ public struct AACatalogHistory: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Published Comparison Selection
+
+public enum PublishedComparisonSelection {
+    /// A one-off column stays independent: collisions with saved columns are unavailable.
+    public static func canReplace(_ oldID: String, with newID: String, in ids: [String], guestID: String?) -> Bool {
+        if oldID == newID { return true }
+        return guestID == oldID ? !ids.contains(newID) : guestID != newID
+    }
+
+    /// Materialize the displayed defaults only when a real change is made. Selecting a
+    /// variant already in another column swaps positions instead of losing either model.
+    public static func replacing(_ oldID: String, with newID: String, in ids: [String]) -> [String] {
+        guard oldID != newID, let index = ids.firstIndex(of: oldID) else { return ids }
+        var result = ids
+        if let other = ids.firstIndex(of: newID) { result[other] = oldID }
+        result[index] = newID
+        return result
+    }
+}
+
 // MARK: - Workload Cost, Pareto Frontier & Reasoning Diminishing Returns
 
 public struct WorkloadCostEstimate: Equatable, Sendable {

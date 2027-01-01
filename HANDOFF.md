@@ -2,7 +2,26 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State · Roomies V35 model-first Models tab refinement (Dec 31, 2026)
+## State · V35 pre-release source review (January 1, 2027)
+
+- PR #13 remains unmerged on `devin/roomies-v35-ui-refinement`, based on `main` `85e04c6a58c5898c1fb298c744d7e601a0d52e68`. This source-only follow-up extends reviewed Devin head `edbbeeba1bf18276c58beb2e440c42a7a5c697b0`; the exact follow-up SHA is the commit containing this handoff.
+- Fixed effort switching with a default (nil saved) comparison; selecting an already-compared variant now swaps columns rather than silently dropping one. One-off collisions are unavailable and never rewrite the saved comparison. The existing rows projection already deduplicated IDs.
+- Metric labels now sit outside the horizontal model scroll view, sharing the same row heights. Saved history/reference/personalization remain accessible with an empty roster and no saved comparison.
+- Deferred history hydration stays off the first-paint path. Refresh commits await the shared decode, retaining older snapshots; demo entry invalidates pending decodes and in-flight refresh results.
+- Checks: targeted `ModelIntelligenceTests` + `PublishedBenchmarksTests` (13 passing), three real-store offline regression scenarios via `scripts/test-model-intelligence-store.sh`, and Swift parser checks for the changed Companion views. Store fixtures cover delayed decode/refresh, late completion after demo exit, and absent history. All use synthetic isolated storage, no credentials/network.
+- No simulator, signed build, device installation, live AA check or main merge in this review. UI geometry and full iOS build remain release acceptance gates. Earlier Devin build evidence below describes its original candidate, not these follow-up changes.
+
+## Decisions
+
+- Preserve model IDs, saved rosters/comparisons, default nil semantics until an explicit edit, the one-off boundary, and AA/Council evidence separation.
+- Keep asynchronous first paint; serialize only history hydration and cache writes. Demo data never replaces persisted history.
+- Signed releases belong to Dot. Use `test/roomies-V35`, not a lowercase `v*` public-release tag.
+
+## Next
+
+- Dot reviews this exact PR13 head and completes the signed V35 iPhone release gate: provider Next/Done and one-off flow, default/same-family effort switching, pinned labels/alignment, empty Saved access, and authorized live AA. Record the tested source SHA, build/version and device receipt before merge/install closeout.
+
+## Previous V35 candidate · Roomies V35 model-first Models tab refinement (Dec 31, 2026)
 
 - Internal iPhone companion V35 UI refinement on `devin/roomies-v35-ui-refinement`, based on GitHub main `85e04c6` (V34 Published Benchmarks, PR #12). Head commit `15eccdc`, PR #13 open against `main`. Worktree `/Volumes/Seagate/Developer/Roomies-V35-UI-20261231`; all build outputs on the Seagate workspace.
 - Provider selection keeps recognizable marks with a neutral monogram fallback, a prominent Next on first-time setup, and the same sheet for later edits. Choices stay persisted in `publishedProviderIDs`.
@@ -14,7 +33,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - `ModelIntelligenceUITests` on the "Roomies Model Intelligence QA" simulator (iOS 27.2): `testCapturePhoneModelIntelligenceSuite`, `testCaptureDuoPostures`, `testChartRangesAndPointDetails`, `testCapturePadAdaptiveOrientations` (skipped on iPhone), `testPreferencesPersistAcrossRelaunch`, and `testPublishedBenchmarksProviderPickerAndAdHocComparison` all pass (the last one needed three runs on this host — XCUI gesture/timing flakiness, not a functional failure; every functional step passed each run). The score-floor step was made deterministic (score-target DisclosureGroup expands when a floor is set) and both slider adjusts now retry.
 - Cognition/Devin SWE models: the current AA catalog snapshot publishes no Cognition/SWE entries, so nothing was added; revisit when AA lists them. Devin Fusion remains a separate Coding Agent Index entry.
 
-## Decisions
+### V35 candidate decisions
 
 - Broad shortlist: use AA Intelligence Index for general capability, cost per Index task for economic trade-offs, and time to first answer for interactive turns. The task mix and API rates determine published cost. Subscription headroom and local workload estimates answer different questions. [AA intelligence methodology](https://artificialanalysis.ai/methodology/intelligence-benchmarking) · [AA performance methodology](https://artificialanalysis.ai/methodology/performance-benchmarking/)
 - Orchestrator: use Agentic as a shortlist signal. Then inspect tool-use decisions, multi-step workflow completion, and the Strategy & Operations Index when relevant. Confirm routing, delegation, exception handling and escalation using the actual tools and agents. [Decision Index and When2Call](https://artificialanalysis.ai/methodology/decision-index)
@@ -23,7 +42,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 - V35 roster defaults to one variant per model family: `preferredReasoningTierByFamily` remembers the chosen tier per family and provider re-adds/auto-selection resolve through `RosterHierarchyBuilder.preferredVariant`. Explicit extra variants remain available for effort-vs-effort comparisons; nothing is removed from saved preferences.
 - V35 Saved is a first-class `ModelWorkspaceScope.saved` destination, not a set of sheets; snapshot history decode is deferred off the main-actor launch path.
 
-## Next
+### V35 candidate next step (superseded by current Next)
 
 - Dot verifies the exact PR head with an internal signed iPhone build (`test/roomies-V35` tag convention) and an authorized AA key: provider Next/Done flow, per-family reasoning defaults, side-by-side columns with in-column effort switching, the unified Saved page, and the stored-key AA sheet on the physical iPhone. All `ModelIntelligenceUITests` now pass on the QA simulator; `testPublishedBenchmarksProviderPickerAndAdHocComparison` remains XCUI-flaky on this host (three runs needed) — treat a simulator failure at a gesture/timing step as environmental and re-run before suspecting the build.
 

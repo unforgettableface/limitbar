@@ -197,35 +197,37 @@ struct PublishedBenchmarksView: View {
                 }
             }.font(.subheadline.weight(.semibold))
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 0) {
-                    // Sticky metric label rail
-                    VStack(alignment: .leading, spacing: 0) {
-                        Color.clear.frame(height: headerHeight)
-                        rowLabel(lens.scoreTitle, height: scoreRowHeight)
-                        rowLabel("Cost per task", height: metricRowHeight)
-                        ForEach(metrics) { metric in
-                            rowLabel(metric.title, height: metricRowHeight)
-                        }
+            HStack(alignment: .top, spacing: 0) {
+                // Labels stay fixed while only the model columns scroll.
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear.frame(height: headerHeight)
+                    rowLabel(lens.scoreTitle, height: scoreRowHeight)
+                    rowLabel("Cost per task", height: metricRowHeight)
+                    ForEach(metrics) { metric in
+                        rowLabel(metric.title, height: metricRowHeight)
                     }
-                    .frame(width: labelWidth, alignment: .leading)
+                }
+                .frame(width: labelWidth, alignment: .leading)
 
-                    ForEach(models) { model in
-                        VStack(alignment: .leading, spacing: 0) {
-                            columnHeader(model)
-                                .frame(height: headerHeight, alignment: .topLeading)
-                            scoreCell(model, ceiling: ceiling)
-                                .frame(height: scoreRowHeight, alignment: .leading)
-                            costCell(model)
-                                .frame(height: metricRowHeight, alignment: .leading)
-                            ForEach(metrics) { metric in
-                                metricCell(model, metric: metric, in: models)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(models) { model in
+                            VStack(alignment: .leading, spacing: 0) {
+                                columnHeader(model)
+                                    .frame(height: headerHeight, alignment: .topLeading)
+                                scoreCell(model, ceiling: ceiling)
+                                    .frame(height: scoreRowHeight, alignment: .leading)
+                                costCell(model)
                                     .frame(height: metricRowHeight, alignment: .leading)
+                                ForEach(metrics) { metric in
+                                    metricCell(model, metric: metric, in: models)
+                                        .frame(height: metricRowHeight, alignment: .leading)
+                                }
                             }
-                        }
-                        .frame(width: columnWidth, alignment: .leading)
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 0.5)
+                            .frame(width: columnWidth, alignment: .leading)
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 0.5)
+                            }
                         }
                     }
                 }
@@ -274,6 +276,9 @@ struct PublishedBenchmarksView: View {
                             Text(effortTitle(variant))
                         }
                     }
+                    .disabled(!PublishedComparisonSelection.canReplace(
+                        model.id, with: variant.id, in: comparisonIDs, guestID: guest?.id
+                    ))
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -298,14 +303,17 @@ struct PublishedBenchmarksView: View {
     }
 
     private func swapVariant(_ new: AAModel, replacing old: AAModel) {
+        guard new.id != old.id, PublishedComparisonSelection.canReplace(
+            old.id, with: new.id, in: comparisonIDs, guestID: guest?.id
+        ) else { return }
         if guest?.id == old.id {
+            // A one-off must never rewrite the saved comparison or hide another column.
             guest = new
             return
         }
-        guard var ids = modelStore.preferences.publishedComparisonIDs,
-              let index = ids.firstIndex(of: old.id) else { return }
-        ids[index] = new.id
-        modelStore.preferences.publishedComparisonIDs = ids
+        let ids = comparisonIDs
+        let updated = PublishedComparisonSelection.replacing(old.id, with: new.id, in: ids)
+        if updated != ids { modelStore.preferences.publishedComparisonIDs = updated }
     }
 
     private func scoreCell(_ model: AAModel, ceiling: Double) -> some View {

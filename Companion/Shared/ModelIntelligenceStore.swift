@@ -363,6 +363,8 @@ final class ModelIntelligenceStore: ObservableObject {
     private var suppressPersist = false
     private var lastAttempt: Date?
     private var lastCouncilSyncAttempt: Date?
+    private var historyLoad: Task<AACatalogHistory?, Never>?
+    private var historyGeneration = UUID()
 
     @Published var preferences: ModelIntelligencePreferences {
         didSet {
@@ -386,7 +388,8 @@ final class ModelIntelligenceStore: ObservableObject {
     @Published private(set) var lastCouncilSyncDate: Date?
     @Published var issue: String?
 
-    init(overrideDirectory: URL? = nil, forceDemo: Bool = false) {
+    init(overrideDirectory: URL? = nil, forceDemo: Bool = false,
+         historyLoader: (@Sendable () async -> AACatalogHistory?)? = nil) {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         let cliDir: URL? = {
@@ -420,20 +423,46 @@ final class ModelIntelligenceStore: ObservableObject {
         _configured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.aaService) != nil))
         _councilTokenConfigured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.councilService, account: "token") != nil))
 
-        let historyStorage = storage
-        Task.detached(priority: .userInitiated) {
-            let decoded = historyStorage.load("history.json", as: AACatalogHistory.self)
-            await MainActor.run { [weak self] in
-                guard let self, let decoded, !self.isDemoCatalog else { return }
-                self.history = decoded
-            }
+        historyLoad = Task.detached(priority: .userInitiated) {
+            if let historyLoader { return await historyLoader() }
+            return storage.load("history.json", as: AACatalogHistory.self)
         }
+        Task { [weak self] in await self?.finishHistoryLoading() }
 
         #if DEBUG
         if demoArg {
             activateDemoCatalog()
         }
         #endif
+    }
+
+    /// All history writers await the same decode. The generation check also rejects a
+    /// late completion after demo entry/exit, so it cannot overwrite a newer state.
+    func finishHistoryLoading() async {
+        guard let load = historyLoad else { return }
+        let generation = historyGeneration
+        let decoded = await load.value
+        guard generation == historyGeneration, historyLoad != nil, !isDemoCatalog else { return }
+        historyLoad = nil
+        if let decoded { history = decoded }
+        if let catalog, history.snapshots.last.map({ $0.fetchedAt <= catalog.fetchedAt }) ?? true {
+            history.record(catalog)
+        }
+    }
+
+    /// The refresh commit is serialized behind hydration, not behind first paint.
+    /// Internal so the storage race can be exercised with synthetic snapshots offline.
+    func cacheCatalog(_ snapshot: AACatalog) async throws {
+        let generation = historyGeneration
+        await finishHistoryLoading()
+        guard generation == historyGeneration, !isDemoCatalog else { return }
+        var nextHistory = history
+        let changed = nextHistory.record(snapshot)
+        try files.save(snapshot, "catalog.json")
+        if changed { try files.save(nextHistory, "history.json") }
+        history = nextHistory
+        catalog = snapshot
+        isOfflineCached = false
     }
 
     // MARK: Derived Intelligence
@@ -458,6 +487,9 @@ final class ModelIntelligenceStore: ObservableObject {
     func activateDemoCatalog() {
         let demo = ModelIntelligenceDemoData.build()
         suppressPersist = true
+        historyGeneration = UUID()
+        historyLoad?.cancel()
+        historyLoad = nil
         isDemoCatalog = true
         catalog = demo.current
         history = AACatalogHistory(snapshots: [demo.previous, demo.current])
@@ -541,6 +573,7 @@ final class ModelIntelligenceStore: ObservableObject {
         }
         lastAttempt = .now
         refreshing = true
+        let generation = historyGeneration
         defer { refreshing = false }
 
         let config = URLSessionConfiguration.ephemeral
@@ -580,14 +613,8 @@ final class ModelIntelligenceStore: ObservableObject {
                         fetchedAt: .now,
                         indexVersion: result.intelligence_index_version
                     )
-                    try files.save(snapshot, "catalog.json")
-                    var nextHistory = history
-                    if nextHistory.record(snapshot) {
-                        try files.save(nextHistory, "history.json")
-                        history = nextHistory
-                    }
-                    catalog = snapshot
-                    isOfflineCached = false
+                    guard generation == historyGeneration, !isDemoCatalog else { return }
+                    try await cacheCatalog(snapshot)
                     await syncCouncilIfAvailable(force: false)
                     return
                 }

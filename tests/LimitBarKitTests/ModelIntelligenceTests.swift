@@ -11,6 +11,23 @@ struct ModelIntelligenceTests {
         """.utf8))
     }
 
+    @Test func comparisonVariantSwitchKeepsDefaultsAndExistingColumns() {
+        var prefs = ModelIntelligencePreferences()
+        let defaults = ["high", "other"]
+        let switched = PublishedComparisonSelection.replacing("high", with: "low", in: prefs.publishedComparisonIDs ?? defaults)
+        #expect(switched == ["low", "other"])
+        #expect(prefs.publishedComparisonIDs == nil)
+        prefs.publishedComparisonIDs = switched
+        #expect(PublishedComparisonSelection.replacing("low", with: "other", in: switched) == ["other", "low"])
+        #expect(PublishedComparisonSelection.replacing("low", with: "low", in: switched) == switched)
+        #expect(PublishedComparisonSelection.replacing("missing", with: "new", in: switched) == switched)
+        #expect(prefs.roster.isEmpty && prefs.comparisons.isEmpty)
+        #expect(!PublishedComparisonSelection.canReplace("guest", with: "low", in: switched, guestID: "guest"))
+        #expect(!PublishedComparisonSelection.canReplace("low", with: "guest", in: switched, guestID: "guest"))
+        #expect(PublishedComparisonSelection.canReplace("guest", with: "new", in: switched, guestID: "guest"))
+        #expect(PublishedComparisonSelection.canReplace("low", with: "other", in: switched, guestID: "guest"))
+    }
+
     @Test func variantsAndMissing() throws {
         let p = try page()
         #expect(p.pagination.has_more)

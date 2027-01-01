@@ -1393,74 +1393,74 @@ struct ModelIntelligenceView: View {
                     }
                 }
             }
+        }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("History & reference")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("History & reference")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
 
-                Button { showSnapshots = true } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                        Text("Snapshot history")
-                            .font(.subheadline)
-                        Spacer()
-                        Text("\(modelStore.history.snapshots.count) snapshots")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    }
-                    .padding(12)
-                    .phoneGlassCard(cornerRadius: 14)
-                }
-                .buttonStyle(.plain)
-
+            Button { showSnapshots = true } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: "scope").foregroundStyle(.secondary)
-                    Text("Reference baseline")
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                    Text("Snapshot history")
                         .font(.subheadline)
                     Spacer()
-                    Menu {
-                        Button("None") { modelStore.preferences.baselineModelID = nil }
-                        ForEach(rosterModels) { m in
-                            Button {
-                                modelStore.setBaseline(m.id)
-                            } label: {
-                                if modelStore.preferences.baselineModelID == m.id {
-                                    Label(m.name, systemImage: "checkmark")
-                                } else {
-                                    Text(m.name)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(baselineModel?.name ?? "None")
-                                .font(.subheadline.weight(.medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityLabel("Reference baseline")
+                    Text("\(modelStore.history.snapshots.count) snapshots")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
                 .padding(12)
                 .phoneGlassCard(cornerRadius: 14)
-
-                Button { showPersonalize = true } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "slider.horizontal.3").foregroundStyle(.secondary)
-                        Text("Benchmarks & personalization")
-                            .font(.subheadline)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    }
-                    .padding(12)
-                    .phoneGlassCard(cornerRadius: 14)
-                }
-                .buttonStyle(.plain)
             }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 10) {
+                Image(systemName: "scope").foregroundStyle(.secondary)
+                Text("Reference baseline")
+                    .font(.subheadline)
+                Spacer()
+                Menu {
+                    Button("None") { modelStore.preferences.baselineModelID = nil }
+                    ForEach(rosterModels) { m in
+                        Button {
+                            modelStore.setBaseline(m.id)
+                        } label: {
+                            if modelStore.preferences.baselineModelID == m.id {
+                                Label(m.name, systemImage: "checkmark")
+                            } else {
+                                Text(m.name)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(baselineModel?.name ?? "None")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Reference baseline")
+            }
+            .padding(12)
+            .phoneGlassCard(cornerRadius: 14)
+
+            Button { showPersonalize = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(.secondary)
+                    Text("Benchmarks & personalization")
+                        .font(.subheadline)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 14)
+            }
+            .buttonStyle(.plain)
         }
     }
 
