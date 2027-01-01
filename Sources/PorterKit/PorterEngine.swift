@@ -2,6 +2,7 @@ import Foundation
 import LimitBarKit
 #if os(macOS)
 import AppKit
+import Darwin
 #endif
 
 public struct AuthenticateRequest: Codable, Sendable, Equatable {
@@ -231,12 +232,12 @@ public actor PorterEngine {
         var accountCommitment: String?
         var intent: AuthIntent
         var recordedAt: String
+        var reservationVersion: Int? = nil
     }
 
     private var activeDestinationLocks: [String: String] = [:] // dest|acct -> sessionID
     private var activeTrackedSurfaces: [String: [TrackedSurface]] = [:]
     private var cleanedSurfaceIDs: Set<String> = []
-    private var idempotencyResults: [String: ScopedAuthResult] = [:]
     private var cancelledSessions: Set<String> = []
     private var backgroundPollers: [String: Task<Void, Never>] = [:]
 
@@ -418,7 +419,8 @@ public actor PorterEngine {
                 startedAt: now
             )
         }
-        let expectedCommitment = req.accountAlias != nil ? await vault.resolveAccountCommitment(alias: req.accountAlias!) : nil
+        let alias = req.accountAlias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedCommitment = alias != nil ? await vault.resolveAccountCommitment(alias: alias!) : nil
         let idemScopeHash: String?
         if let idem = req.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines), !idem.isEmpty {
             let scopeHash = await idempotencyScopeHash(req: req, capability: capability, key: idem)
@@ -454,6 +456,13 @@ public actor PorterEngine {
             acquiredDestinationLock = await acquireCrossProcessLock(lockKey: lockKey, sessionID: sessionID)
         }
         if !acquiredDestinationLock {
+            if let scopeHash = idemScopeHash,
+               let recovered = await recoverIdempotentRequest(
+                   req: req, capability: capability, scopeHash: scopeHash,
+                   expectedCommitment: expectedCommitment
+               ) {
+                return recovered
+            }
             return await finalizeFailure(
                 sessionID: sessionID,
                 receiptID: receiptID,
@@ -468,7 +477,7 @@ public actor PorterEngine {
         activeDestinationLocks[lockKey] = sessionID
         if let scopeHash = idemScopeHash {
             let canonicalDest = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
-            saveIdempotencyRecord(IdempotencyRecord(
+            let reservation = IdempotencyRecord(
                 scopeHash: scopeHash,
                 sessionID: sessionID,
                 receiptID: receiptID,
@@ -479,8 +488,32 @@ public actor PorterEngine {
                 accountAlias: req.accountAlias,
                 accountCommitment: expectedCommitment,
                 intent: req.intent,
-                recordedAt: PorterDateFormat.iso8601(now)
-            ))
+                recordedAt: PorterDateFormat.iso8601(now),
+                reservationVersion: 1
+            )
+            // Publish before ANY provider or driver call. Another process may have reserved
+            // this scope after our first lookup; exclusive publication never overwrites it.
+            guard reserveIdempotencyRecord(reservation) else {
+                releaseLocks(forSession: sessionID)
+                if let recovered = await recoverIdempotentRequest(
+                    req: req, capability: capability, scopeHash: scopeHash,
+                    expectedCommitment: expectedCommitment
+                ) {
+                    return recovered
+                }
+                // An unreadable/corrupt record, or a failed disk write, is not permission
+                // to perform an untracked external authentication.
+                return await finalizeFailure(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    grantClassification: .routineVerification,
+                    challenges: [],
+                    reason: .missingCapabilityOrSource,
+                    startedAt: now
+                )
+            }
         }
 
         let result: ScopedAuthResult
@@ -494,7 +527,9 @@ public actor PorterEngine {
                 vendor: vendor,
                 startedAt: now
             )
-            activeDestinationLocks.removeValue(forKey: lockKey)
+            if activeDestinationLocks[lockKey] == sessionID {
+                activeDestinationLocks.removeValue(forKey: lockKey)
+            }
 
         case .deviceAuthorization(let spec):
             result = await runDeviceAuthorization(
@@ -506,7 +541,7 @@ public actor PorterEngine {
                 expectedCommitment: expectedCommitment,
                 startedAt: now
             )
-            if result.status != .humanRequired {
+            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
                 activeDestinationLocks.removeValue(forKey: lockKey)
             }
 
@@ -567,7 +602,7 @@ public actor PorterEngine {
                 startedAt: now
             )
             #endif
-            if result.status != .humanRequired {
+            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
                 activeDestinationLocks.removeValue(forKey: lockKey)
             }
 
@@ -578,9 +613,10 @@ public actor PorterEngine {
                 req: req,
                 capability: capability,
                 contract: contract,
+                expectedCommitment: expectedCommitment,
                 startedAt: now
             )
-            if result.status != .humanRequired {
+            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
                 activeDestinationLocks.removeValue(forKey: lockKey)
             }
 
@@ -593,31 +629,13 @@ public actor PorterEngine {
                 expectedCommitment: expectedCommitment,
                 startedAt: now
             )
-            if result.status != .humanRequired {
+            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
                 activeDestinationLocks.removeValue(forKey: lockKey)
             }
         }
 
-        if let scopeHash = idemScopeHash {
-            if result.status != .cancelled {
-                idempotencyResults[scopeHash] = result
-            } else {
-                idempotencyResults.removeValue(forKey: scopeHash)
-            }
-            saveIdempotencyRecord(IdempotencyRecord(
-                scopeHash: scopeHash,
-                sessionID: result.sessionID,
-                receiptID: result.receiptID,
-                callerAgent: req.callerAgent,
-                capabilityID: capability.id,
-                destination: result.destination,
-                appBundleID: result.appBundleID ?? req.appBundleID,
-                accountAlias: req.accountAlias,
-                accountCommitment: result.readback?.metadata["account_commitment"] ?? expectedCommitment,
-                intent: req.intent,
-                recordedAt: PorterDateFormat.iso8601(Date())
-            ))
-        }
+        // Keep the original reservation immutable. The bound pending state or original
+        // receipt, not a replacement reservation or transient cache, records the outcome.
         return result
     }
 
@@ -2322,6 +2340,7 @@ public actor PorterEngine {
         req: AuthenticateRequest,
         capability: ProviderCapability,
         contract: WebAuthContract,
+        expectedCommitment: String?,
         startedAt: Date
     ) async -> ScopedAuthResult {
         guard contract.isValid(),
@@ -2357,6 +2376,20 @@ public actor PorterEngine {
             )
         }
 
+        // A retarget between the reservation and account preparation must not change
+        // which account the caller requested. No browser side effect has happened yet.
+        if req.accountAlias != nil, boundAccount?.commitment != expectedCommitment {
+            return await finalizeFailure(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: .routineVerification,
+                challenges: [],
+                reason: .accountMismatch,
+                startedAt: startedAt
+            )
+        }
         var knownSecrets: [String] = []
         if let raw = boundAccount?.rawIdentifier {
             knownSecrets.append(raw)
@@ -3934,7 +3967,6 @@ public actor PorterEngine {
     public func cancel(sessionID: String) async -> ScopedAuthResult {
         cancelledSessions.insert(sessionID)
         markCrossProcessCancelled(sessionID: sessionID)
-        idempotencyResults = idempotencyResults.filter { $0.value.sessionID != sessionID }
         backgroundPollers[sessionID]?.cancel()
         backgroundPollers.removeValue(forKey: sessionID)
         await otpBroker.cancel(sessionID)
@@ -4547,7 +4579,6 @@ public actor PorterEngine {
                 knownSecrets: knownSecrets
             )
         }
-        releaseLocks(forSession: sessionID)
         let now = Date()
         let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
         let boundCommitment: String?
@@ -4586,7 +4617,28 @@ public actor PorterEngine {
             startedAt: PorterDateFormat.iso8601(startedAt),
             finishedAt: PorterDateFormat.iso8601(now)
         )
-        try? await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+        // The caller can only recover this terminal result from the original receipt.
+        // If persistence fails, leave the destination reservation unresolved and do
+        // not return a success token without its durable provenance.
+        do {
+            try await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+        } catch {
+            return ScopedAuthResult(
+                sessionID: sessionID, status: .failed, challengeKind: challengeKind,
+                grantClassification: grantClassification, appBundleID: req.appBundleID,
+                destination: destination, accountMatch: "in_progress_or_uncertain",
+                receiptID: receiptID, refusalReason: .missingCapabilityOrSource
+            )
+        }
+        releaseLocks(forSession: sessionID)
+        if isSessionCancelled(sessionID) {
+            return ScopedAuthResult(
+                sessionID: sessionID, status: .cancelled, challengeKind: .none,
+                grantClassification: grantClassification, appBundleID: req.appBundleID,
+                destination: destination, accountMatch: "cancelled",
+                receiptID: receiptID, refusalReason: .cancelled
+            )
+        }
         return ScopedAuthResult(
             sessionID: sessionID,
             status: .authenticated,
@@ -4619,7 +4671,6 @@ public actor PorterEngine {
         startedAt: Date,
         knownSecrets: [String] = []
     ) async -> ScopedAuthResult {
-        releaseLocks(forSession: sessionID)
         let now = Date()
         let status: AuthSessionStatus = reason == .cancelled ? .cancelled : .failed
         let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
@@ -4643,7 +4694,13 @@ public actor PorterEngine {
             startedAt: PorterDateFormat.iso8601(startedAt),
             finishedAt: PorterDateFormat.iso8601(now)
         )
-        try? await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+        do {
+            try await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+            releaseLocks(forSession: sessionID)
+        } catch {
+            // A failed terminal write is not proof that the external operation ended.
+            // Keep the lock for explicit cancellation or later authoritative evidence.
+        }
         return ScopedAuthResult(
             sessionID: sessionID,
             status: status,
@@ -4721,7 +4778,6 @@ public actor PorterEngine {
         }
         vault.keychain.deleteSecret(service: "local.porter.ephemeral.device", account: sessionID)
         deletePendingState(sessionID: sessionID)
-        idempotencyResults = idempotencyResults.filter { $0.value.sessionID != sessionID }
         let capability = resolveCapability(destination: state.capabilityID, appBundleID: state.appBundleID)
         let req = AuthenticateRequest(
             callerAgent: state.callerAgent,
@@ -4764,16 +4820,35 @@ public actor PorterEngine {
             .appendingPathComponent("\(scopeHash.prefix(32)).json")
     }
 
-    private func saveIdempotencyRecord(_ record: IdempotencyRecord) {
+    /// Atomically publish a complete, private reservation using a same-directory
+    /// hard link. Unlike an atomic overwrite, a link fails if the scope already exists.
+    /// A crashed writer can leave only a harmless private staging file. The final name,
+    /// once linked, always represents a reserved call and is never removed on uncertainty.
+    private func reserveIdempotencyRecord(_ record: IdempotencyRecord) -> Bool {
         let url = idempotencyFileURL(scopeHash: record.scopeHash)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let dir = url.deletingLastPathComponent()
+        let stage = dir.appendingPathComponent(".reserve-\(UUID().uuidString)")
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: stage) }
         do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let data = try JSONEncoder().encode(record)
             try PorterRedactor.assertRedacted(data)
-            try data.write(to: url, options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            // The file is private even before contents are written.
+            guard fm.createFile(atPath: stage.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return false }
+            let handle = try FileHandle(forWritingTo: stage)
+            do {
+                try handle.write(contentsOf: data)
+                try handle.synchronize()
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            try fm.linkItem(at: stage, to: url)
+            return true
         } catch {
-            return
+            return false
         }
     }
 
@@ -4782,8 +4857,22 @@ public actor PorterEngine {
         return try? JSONDecoder().decode(IdempotencyRecord.self, from: data)
     }
 
-    private func deleteIdempotencyRecord(scopeHash: String) {
-        try? FileManager.default.removeItem(at: idempotencyFileURL(scopeHash: scopeHash))
+    private func unresolvedIdempotentResult(
+        _ record: IdempotencyRecord, reason: RefusalReason = .competingRequest
+    ) -> ScopedAuthResult {
+        // This is a non-executing observation, NOT a new terminal receipt. In particular,
+        // a caller must not turn a lost receipt into permission to submit again.
+        ScopedAuthResult(
+            sessionID: record.sessionID,
+            status: .failed,
+            challengeKind: .none,
+            grantClassification: .routineVerification,
+            appBundleID: record.appBundleID,
+            destination: record.destination,
+            accountMatch: reason == .accountMismatch ? "mismatch_refused" : "in_progress_or_uncertain",
+            receiptID: record.receiptID,
+            refusalReason: reason
+        )
     }
 
     /// Recovers a prior same-call `authenticate(idempotencyKey:)` result across process restarts
@@ -4795,77 +4884,24 @@ public actor PorterEngine {
         scopeHash: String,
         expectedCommitment: String?
     ) async -> ScopedAuthResult? {
-        if let cached = idempotencyResults[scopeHash] {
-            if isSessionCancelled(cached.sessionID) {
-                idempotencyResults.removeValue(forKey: scopeHash)
-                return ScopedAuthResult(
-                    sessionID: cached.sessionID,
-                    status: .cancelled,
-                    challengeKind: .none,
-                    grantClassification: cached.grantClassification,
-                    appBundleID: cached.appBundleID,
-                    destination: cached.destination,
-                    accountMatch: "cancelled",
-                    receiptID: cached.receiptID,
-                    refusalReason: .cancelled
-                )
-            }
-            if cached.status == .humanRequired {
-                if let state = loadPendingState(sessionID: cached.sessionID) {
-                    if isPendingStateExpired(state) {
-                        idempotencyResults.removeValue(forKey: scopeHash)
-                        return await expirePendingState(state)
-                    }
-                    if let original = state.accountCommitment,
-                       state.accountAlias != nil,
-                       expectedCommitment != original {
-                        idempotencyResults.removeValue(forKey: scopeHash)
-                        return await failRetargetedPendingState(state)
-                    }
-                    return cached
-                }
-                // Pending state resolved (via resume/owner-approve/cancel); fall through to persisted state.
-                idempotencyResults.removeValue(forKey: scopeHash)
-            } else if cached.status == .authenticated {
-                if let orig = loadIdempotencyRecord(scopeHash: scopeHash)?.accountCommitment,
-                   req.accountAlias != nil,
-                   expectedCommitment != orig {
-                    idempotencyResults.removeValue(forKey: scopeHash)
-                    return ScopedAuthResult(
-                        sessionID: cached.sessionID,
-                        status: .failed,
-                        challengeKind: cached.challengeKind,
-                        grantClassification: cached.grantClassification,
-                        appBundleID: cached.appBundleID,
-                        destination: cached.destination,
-                        accountMatch: "mismatch_refused",
-                        receiptID: cached.receiptID,
-                        refusalReason: .accountMismatch
-                    )
-                }
-                if let expStr = cached.resumeExpiresAt,
-                   let exp = PorterDateFormat.parseISO8601(expStr),
-                   exp <= Date() {
-                    idempotencyResults.removeValue(forKey: scopeHash)
-                    return ScopedAuthResult(
-                        sessionID: cached.sessionID,
-                        status: .failed,
-                        challengeKind: cached.challengeKind,
-                        grantClassification: cached.grantClassification,
-                        appBundleID: cached.appBundleID,
-                        destination: cached.destination,
-                        accountMatch: "expired",
-                        receiptID: cached.receiptID,
-                        refusalReason: .sessionExpired
-                    )
-                }
-                return cached
-            } else {
-                return cached
-            }
-        }
-
         guard let record = loadIdempotencyRecord(scopeHash: scopeHash) else { return nil }
+        let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
+        let safeID = #"^[A-Za-z0-9_-]{4,64}$"#
+        guard record.scopeHash == scopeHash,
+              record.sessionID.range(of: safeID, options: .regularExpression) != nil,
+              record.receiptID.range(of: safeID, options: .regularExpression) != nil,
+              record.callerAgent == req.callerAgent,
+              record.capabilityID == capability.id,
+              record.destination == destination,
+              record.accountAlias == req.accountAlias,
+              record.intent == req.intent,
+              (record.reservationVersion != nil
+                  ? record.appBundleID == req.appBundleID
+                  : (req.appBundleID == nil || record.appBundleID == req.appBundleID)) else {
+            // Treat corrupt, conflicting or differently bound records as occupied. The
+            // exclusive reservation cannot replace this entry even if it is unreadable.
+            return nil
+        }
 
         // 1. Cancellation finality: cancelled idempotent call stays cancelled after restart.
         if isSessionCancelled(record.sessionID) {
@@ -4890,13 +4926,27 @@ public actor PorterEngine {
 
         // 2. Active paused human_required challenge persisted on disk.
         if let state = loadPendingState(sessionID: record.sessionID) {
+            guard state.sessionID == record.sessionID,
+                  state.receiptID == record.receiptID,
+                  state.callerAgent == record.callerAgent,
+                  state.capabilityID == record.capabilityID,
+                  state.destination == record.destination,
+                  state.accountAlias == record.accountAlias,
+                  state.intent == record.intent,
+                  state.status == .humanRequired,
+                  record.appBundleID == nil || state.appBundleID == record.appBundleID else {
+                return unresolvedIdempotentResult(record)
+            }
             if isPendingStateExpired(state) {
                 return await expirePendingState(state)
             }
-            if let original = state.accountCommitment,
-               state.accountAlias != nil,
-               expectedCommitment != original {
+            if state.accountAlias != nil,
+               expectedCommitment != state.accountCommitment {
                 return await failRetargetedPendingState(state)
+            }
+            if record.accountAlias != nil,
+               expectedCommitment != record.accountCommitment {
+                return unresolvedIdempotentResult(record, reason: .accountMismatch)
             }
             return ScopedAuthResult(
                 sessionID: state.sessionID,
@@ -4914,12 +4964,13 @@ public actor PorterEngine {
         }
 
         // 3. Persisted terminal receipt after restart.
-        var receipt = await vault.loadReceipt(id: record.receiptID)
-        if receipt == nil {
-            let receipts = await vault.listReceipts()
-            receipt = receipts.first(where: { $0.sessionID == record.sessionID })
-        }
-        if let receipt {
+        if let receipt = await vault.loadReceipt(id: record.receiptID),
+           receipt.receiptID == record.receiptID,
+           receipt.sessionID == record.sessionID,
+           receipt.callerAgent == record.callerAgent,
+           receipt.destination == record.destination,
+           receipt.intent == record.intent,
+           record.appBundleID == nil || receipt.appBundleID == record.appBundleID {
             if receipt.status == .cancelled {
                 return ScopedAuthResult(
                     sessionID: receipt.sessionID,
@@ -4934,9 +4985,11 @@ public actor PorterEngine {
                 )
             }
             if receipt.status == .authenticated {
-                if let original = record.accountCommitment,
-                   record.accountAlias != nil,
-                   expectedCommitment != original {
+                guard receipt.readback?.verified == true else {
+                    return unresolvedIdempotentResult(record)
+                }
+                if record.accountAlias != nil,
+                   expectedCommitment != record.accountCommitment {
                     return ScopedAuthResult(
                         sessionID: receipt.sessionID,
                         status: .failed,
@@ -4954,6 +5007,16 @@ public actor PorterEngine {
                     callerAgent: req.callerAgent,
                     destination: receipt.destination
                 ) {
+                    guard let payload = await vault.validateResumeToken(
+                        recoveredToken.token, callerAgent: req.callerAgent, destination: receipt.destination
+                    ), payload.sessionID == record.sessionID,
+                       payload.capabilityID == record.capabilityID,
+                       payload.appBundleID == receipt.appBundleID,
+                       (record.accountAlias == nil || payload.accountCommitment == record.accountCommitment),
+                       (receipt.readback?.metadata["account_commitment"] == nil ||
+                        receipt.readback?.metadata["account_commitment"] == payload.accountCommitment) else {
+                        return unresolvedIdempotentResult(record, reason: .accountMismatch)
+                    }
                     let recovered = ScopedAuthResult(
                         sessionID: receipt.sessionID,
                         status: .authenticated,
@@ -4967,7 +5030,16 @@ public actor PorterEngine {
                         readback: receipt.readback,
                         receiptID: receipt.receiptID
                     )
-                    idempotencyResults[scopeHash] = recovered
+                    // A cancellation racing token recovery still takes precedence.
+                    if isSessionCancelled(record.sessionID) {
+                        return ScopedAuthResult(
+                            sessionID: record.sessionID, status: .cancelled,
+                            challengeKind: .none, grantClassification: receipt.grantClassification,
+                            appBundleID: receipt.appBundleID, destination: receipt.destination,
+                            accountMatch: "cancelled", receiptID: record.receiptID,
+                            refusalReason: .cancelled
+                        )
+                    }
                     return recovered
                 }
                 return ScopedAuthResult(
@@ -4998,10 +5070,13 @@ public actor PorterEngine {
             }
         }
 
-        // 4. Incomplete crash record (no pending state and no terminal receipt): release stale lock and allow clean retry.
-        releaseLocks(forSession: record.sessionID)
-        deleteIdempotencyRecord(scopeHash: scopeHash)
-        return nil
+        // 4. A reservation without definitive evidence may be executing in this actor,
+        // another process, or may have crashed after an external effect. Never erase it,
+        // release its lock, or resubmit based on absence of a receipt.
+        if record.accountAlias != nil, record.accountCommitment != expectedCommitment {
+            return unresolvedIdempotentResult(record, reason: .accountMismatch)
+        }
+        return unresolvedIdempotentResult(record)
     }
 
     private func failRetargetedPendingState(_ state: PendingChallengeState) async -> ScopedAuthResult {
@@ -5048,50 +5123,85 @@ public actor PorterEngine {
             .appendingPathComponent("\(hash.prefix(32)).lock")
     }
 
-    private func acquireCrossProcessLock(lockKey: String, sessionID: String) async -> Bool {
-        let url = lockFileURL(for: lockKey)
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        // Reclaim stale locks: >10 min old, cancelled owner, expired pending owner, or already-terminated owner.
-        if let ownerRaw = try? String(contentsOf: url, encoding: .utf8) {
-            let ownerSessionID = ownerRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !ownerSessionID.isEmpty {
-                if isSessionCancelled(ownerSessionID) {
-                    try? FileManager.default.removeItem(at: url)
-                } else if let pending = loadPendingState(sessionID: ownerSessionID) {
-                    if isPendingStateExpired(pending) {
-                        _ = await expirePendingState(pending)
-                    }
-                } else if let priorReceipt = await vault.listReceipts().first(where: { $0.sessionID == ownerSessionID }),
-                          priorReceipt.status != .humanRequired && priorReceipt.status != .challengeActive && priorReceipt.status != .verifying {
-                    try? FileManager.default.removeItem(at: url)
-                }
+    private func readLockOwner(_ url: URL) -> String? {
+        (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// This permanent sidecar serializes ONLY short local file mutations. Never hold
+    /// it across an await or unlink the guard inode. This lets a stale-owner comparison
+    /// and deletion happen atomically relative to every new owner.
+    private func withDestinationFileGuard(_ url: URL, _ body: () -> Bool) -> Bool {
+        #if os(macOS)
+        let guardURL = url.appendingPathExtension("guard")
+        let fd = open(guardURL.path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return false }
+        defer { _ = flock(fd, LOCK_UN) }
+        #endif
+        return body()
+    }
+
+    private func removeOwnedLock(_ url: URL, sessionID: String) {
+        _ = withDestinationFileGuard(url) {
+            guard readLockOwner(url) == sessionID else { return false }
+            do {
+                try FileManager.default.removeItem(at: url)
+                return true
+            } catch {
+                return false
             }
         }
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let mod = attrs[.modificationDate] as? Date,
-           Date().timeIntervalSince(mod) > 600 {
-            try? FileManager.default.removeItem(at: url)
+    }
+
+    private func acquireCrossProcessLock(lockKey: String, sessionID: String) async -> Bool {
+        let url = lockFileURL(for: lockKey)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch {
+            return false
         }
-        #if os(macOS)
-        let fd = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
-        guard fd >= 0 else { return false }
-        let body = Data(sessionID.utf8)
-        _ = body.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-        close(fd)
-        return true
-        #else
-        return true
-        #endif
+        // Reclaim only after recorded cancellation, expired pending state, or a
+        // terminal receipt. Age alone cannot establish that an external effect ended.
+        if let owner = readLockOwner(url), !owner.isEmpty {
+            if isSessionCancelled(owner) {
+                removeOwnedLock(url, sessionID: owner)
+            } else if let pending = loadPendingState(sessionID: owner) {
+                if isPendingStateExpired(pending) {
+                    _ = await expirePendingState(pending)
+                }
+            } else if let priorReceipt = await vault.listReceipts().first(where: { $0.sessionID == owner }),
+                      priorReceipt.status == .authenticated || priorReceipt.status == .failed || priorReceipt.status == .cancelled {
+                removeOwnedLock(url, sessionID: owner)
+            }
+        }
+        return withDestinationFileGuard(url) {
+            #if os(macOS)
+            let fd = open(url.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard fd >= 0 else { return false }
+            let body = Data(sessionID.utf8)
+            let written = body.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            let synced = written == body.count && fsync(fd) == 0
+            close(fd)
+            if !synced {
+                // We own the guard and haven't performed a provider action.
+                try? FileManager.default.removeItem(at: url)
+                return false
+            }
+            #endif
+            return true
+        }
     }
 
     private func releaseLocks(forSession sessionID: String) {
         activeDestinationLocks = activeDestinationLocks.filter { $0.value != sessionID }
         let dir = vault.baseDirectory.appendingPathComponent("locks", isDirectory: true)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        for f in files {
-            if let s = try? String(contentsOf: f, encoding: .utf8),
-               s.trimmingCharacters(in: .whitespacesAndNewlines) == sessionID {
-                try? FileManager.default.removeItem(at: f)
+        for f in files where f.pathExtension == "lock" {
+            // The second comparison inside the guard prevents a competing reclaimer
+            // from removing a newer owner's lock.
+            if readLockOwner(f) == sessionID {
+                removeOwnedLock(f, sessionID: sessionID)
             }
         }
     }
