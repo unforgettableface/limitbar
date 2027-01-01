@@ -4882,6 +4882,14 @@ public actor PorterEngine {
             }
         }
         let status: AuthSessionStatus = reason == .cancelled ? .cancelled : .failed
+        // An idempotent call whose key was never reserved (e.g. refused before reservation) is
+        // identified by that key, not by a side continuation.
+        let unreservedKey = ctx.idempotencyScopeHash == nil
+            && !(req.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if disposition.retrySafety == .safeToRetrySameCall, unreservedKey {
+            disposition.nextAction = .newAuthenticateCall
+            disposition.detail += " This call's idempotency key was never reserved; repeat porter_authenticate with the SAME idempotency_key after retry_after_seconds."
+        }
         let receipt = PorterReceipt(
             receiptID: receiptID,
             sessionID: sessionID,
@@ -4909,7 +4917,7 @@ public actor PorterEngine {
         do {
             try await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
             releaseLocks(forSession: sessionID)
-            if status == .failed, disposition.retrySafety == .safeToRetrySameCall {
+            if status == .failed, disposition.retrySafety == .safeToRetrySameCall, !unreservedKey {
                 continuation = await mintContinuation(
                     sessionID: sessionID,
                     receiptID: receiptID,
