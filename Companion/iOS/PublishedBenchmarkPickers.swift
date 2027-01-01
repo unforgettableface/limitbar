@@ -93,6 +93,8 @@ struct PublishedModelPicker: View {
     let providers: [RosterHierarchyBuilder.ProviderNode]
     let roster: Set<String>
     let editing: AAModel?
+    let selectedIDs: Set<String>
+    let guestID: String?
     var onSelect: (AAModel, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -103,6 +105,8 @@ struct PublishedModelPicker: View {
     @State private var showAllFamilies = false
     @State private var compareOnce = false
     @State private var picked: AAModel?
+    @State private var locallySelected: Set<String> = []
+    @State private var localGuest: String?
 
     private var personal: [RosterHierarchyBuilder.ProviderNode] { providers.filter { roster.contains($0.id) } }
     private var others: [RosterHierarchyBuilder.ProviderNode] { providers.filter { !roster.contains($0.id) } }
@@ -128,8 +132,8 @@ struct PublishedModelPicker: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let picked {
-                    Label("\(picked.name) · \(compareOnce || !roster.contains(RosterHierarchyBuilder.creatorKey(for: picked)) ? "This session" : "In comparison")",
+                if let picked, locallySelected.contains(picked.id) {
+                    Label("\(picked.reasoningVariant.familyTitle) · \(effortLabel(picked)) · \(compareOnce || !roster.contains(RosterHierarchyBuilder.creatorKey(for: picked)) ? "This session" : "In comparison")",
                           systemImage: "checkmark.circle.fill")
                         .font(.footnote.weight(.semibold))
                         .frame(maxWidth: .infinity)
@@ -154,6 +158,8 @@ struct PublishedModelPicker: View {
                 }
             }
             .onAppear {
+                locallySelected = selectedIDs
+                localGuest = guestID
                 guard let editing else { return }
                 let provider = RosterHierarchyBuilder.creatorKey(for: editing)
                 expandedProvider = provider
@@ -207,16 +213,20 @@ struct PublishedModelPicker: View {
         let expanded = expandedFamily == family.id
         let variants = family.variants
         let selected = variants.first(where: { $0.id == picked?.id || $0.id == editing?.id && picked == nil })
-        let preferred = selected ?? variants.first(where: { $0.reasoningVariant.effortRank == 2 }) ?? variants[0]
+        let chosenCount = variants.filter { locallySelected.contains($0.id) }.count
+        let preferred = selected ?? variants.first(where: { locallySelected.contains($0.id) })
+            ?? variants.first(where: { $0.reasoningVariant.effortRank == 2 }) ?? variants[0]
         return VStack(alignment: .leading, spacing: 8) {
             Button {
                 expandedFamily = family.id
-                choose(preferred)
+                if editing != nil || variants.count == 1 { choose(preferred) }
+                else { picked = preferred }
             } label: {
                 HStack {
                     Text(family.title).fontWeight(.semibold)
                     Spacer(minLength: 8)
-                    if selected != nil {
+                    if chosenCount > 0 {
+                        if chosenCount > 1 { Text("\(chosenCount)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
                     } else {
                         Image(systemName: variants.count > 1 ? "slider.horizontal.3" : "plus.circle")
@@ -239,7 +249,10 @@ struct PublishedModelPicker: View {
                     .font(.subheadline)
                     Slider(value: Binding(
                         get: { Double(index) },
-                        set: { choose(variants[Int($0.rounded())]) }
+                        set: {
+                            let variant = variants[Int($0.rounded())]
+                            if editing != nil { choose(variant) } else { picked = variant }
+                        }
                     ), in: 0...Double(variants.count - 1), step: 1)
                     .accessibilityLabel("Reasoning effort")
                     .accessibilityValue(effortLabel(preferred))
@@ -261,6 +274,14 @@ struct PublishedModelPicker: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
+                    if editing == nil {
+                        Button(locallySelected.contains(preferred.id) ? "Already selected" : "Add \(effortLabel(preferred))", systemImage: "plus.circle") {
+                            choose(preferred)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(locallySelected.contains(preferred.id))
+                        .accessibilityIdentifier("benchmark-confirm-effort")
+                    }
                 }
                 .padding(12)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
@@ -275,9 +296,16 @@ struct PublishedModelPicker: View {
     }
 
     private func choose(_ model: AAModel) {
-        picked = model
         let outside = !roster.contains(RosterHierarchyBuilder.creatorKey(for: model))
-        onSelect(model, compareOnce || outside)
+        let once = compareOnce || outside
+        if editing != nil, let old = picked ?? editing { locallySelected.remove(old.id) }
+        if once {
+            if let localGuest { locallySelected.remove(localGuest) }
+            localGuest = model.id
+        } else if localGuest == model.id { localGuest = nil }
+        picked = model
+        locallySelected.insert(model.id)
+        onSelect(model, once)
     }
 }
 

@@ -63,6 +63,8 @@ final class ModelIntelligenceUITests: XCTestCase {
         XCTAssertEqual(anthropic.value as? String, "1")
         XCTAssertEqual(app.switches["benchmark-provider-openai"].value as? String, "1")
         app.buttons["benchmark-confirm-providers"].tap()
+        XCTAssertTrue(app.buttons["Side-by-side"].waitForExistence(timeout: 5))
+        app.buttons["Side-by-side"].tap()
         XCTAssertTrue(app.buttons["benchmark-edit-m1"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["benchmark-edit-m2"].exists)
 
@@ -78,10 +80,14 @@ final class ModelIntelligenceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["benchmark-edit-m2"].exists)
         let scoreTarget = app.buttons["Score target"]
+        for _ in 0..<4 where !scoreTarget.isHittable { app.swipeUp() }
         XCTAssertTrue(scoreTarget.waitForExistence(timeout: 5))
         scoreTarget.tap()
-        let applyTarget = app.switches["benchmark-score-target-enabled"]
-        setSwitch(applyTarget, to: true)
+        let applyTarget = app.buttons["benchmark-score-target-enabled"]
+        for _ in 0..<3 where !applyTarget.isHittable { app.swipeUp() }
+        XCTAssertTrue(applyTarget.waitForExistence(timeout: 5))
+        applyTarget.tap()
+        XCTAssertEqual(applyTarget.value as? String, "On")
         let scoreFloor = app.sliders["benchmark-score-floor"]
         XCTAssertTrue(scoreFloor.waitForExistence(timeout: 5), "Enabled score target must expose its slider")
         // Mid-range keeps every fixture score below the floor; slider adjust is best-effort.
@@ -89,9 +95,11 @@ final class ModelIntelligenceUITests: XCTestCase {
             scoreFloor.adjust(toNormalizedSliderPosition: 0.5)
         }
         XCTAssertTrue(app.staticTexts["Below target"].waitForExistence(timeout: 5))
-        setSwitch(applyTarget, to: false)
+        applyTarget.tap()
+        XCTAssertEqual(applyTarget.value as? String, "Off")
         XCTAssertTrue(app.staticTexts["Below target"].waitForNonExistence(timeout: 5))
 
+        for _ in 0..<4 where !app.buttons["benchmark-add-model"].isHittable { app.swipeDown() }
         app.buttons["benchmark-add-model"].tap()
         app.buttons["Other providers · compare once"].tap()
         app.buttons["benchmark-expand-provider-xai"].tap()
@@ -101,6 +109,7 @@ final class ModelIntelligenceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["benchmark-edit-m4"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["This session"].exists)
 
+        app.buttons["benchmark-task-role"].tap()
         app.buttons["Executor"].tap()
         XCTAssertTrue(app.staticTexts["Model Coding Index"].exists)
         app.terminate()
@@ -122,6 +131,34 @@ final class ModelIntelligenceUITests: XCTestCase {
         setSwitch(app.switches["benchmark-provider-openai"], to: true)
         closeSettings(app)
         XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 5))
+    }
+
+    func testRankedBarsMultiSelectionAndRadar() throws {
+        let dir = try makeChartFixture()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let app = XCUIApplication()
+        app.launchArguments = ["-RoomiesPage", "models", "-RoomiesScreenshots", "-RoomiesModelDataDir", dir]
+        app.launch()
+        let alpha = app.buttons["benchmark-select-m1"]
+        let beta = app.buttons["benchmark-select-m2"]
+        XCTAssertTrue(alpha.waitForExistence(timeout: 20))
+        XCTAssertTrue(beta.exists)
+        XCTAssertTrue(alpha.label.contains("Remove"))
+        alpha.tap()
+        XCTAssertTrue(alpha.waitForExistence(timeout: 5))
+        XCTAssertTrue(alpha.label.contains("Select"))
+        alpha.tap()
+        XCTAssertTrue(alpha.label.contains("Remove"))
+        saveShot(app, "ranked-intelligence-bars")
+        app.buttons["Radar"].tap()
+        XCTAssertTrue(app.staticTexts["Capability profile"].waitForExistence(timeout: 5))
+        for _ in 0..<3 where !app.buttons["benchmark-radar-axis"].isHittable { app.swipeUp() }
+        XCTAssertTrue(app.buttons["benchmark-radar-axis"].exists)
+        saveShot(app, "radar-selected-models")
+        for _ in 0..<3 where !app.buttons["Side-by-side"].isHittable { app.swipeDown() }
+        app.buttons["Side-by-side"].tap()
+        XCTAssertTrue(app.buttons["benchmark-edit-m1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["benchmark-edit-m2"].exists)
     }
 
     // SwiftUI can expose the full label row as a Switch; its midpoint may be
@@ -212,9 +249,9 @@ final class ModelIntelligenceUITests: XCTestCase {
 
         let catJSON = """
         {"models":[
-          {"id":"m1","name":"Alpha (High)","slug":"alpha-high","release_date":"2026-12-20","model_creator":{"id":"anthropic","name":"Anthropic"},"evaluations":{"artificial_analysis_intelligence_index":65,"artificial_analysis_coding_index":63},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":2.2}},"pricing":{"price_1m_input_tokens":4,"price_1m_output_tokens":20},"performance_v3":{"mean_output_tokens_per_second":60}},
-          {"id":"m2","name":"Beta (Low)","slug":"beta-low","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":58,"artificial_analysis_coding_index":64},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":0.42}},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":120}},
-          {"id":"m3","name":"Beta (High)","slug":"beta-high","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":64,"artificial_analysis_coding_index":70},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":0.83}},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":90}},
+          {"id":"m1","name":"Alpha (High)","slug":"alpha-high","release_date":"2026-12-20","model_creator":{"id":"anthropic","name":"Anthropic"},"evaluations":{"artificial_analysis_intelligence_index":65,"artificial_analysis_coding_index":63,"artificial_analysis_engineering_index":62,"artificial_analysis_economics_index":51,"artificial_analysis_legal_index":42},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":2.2}},"pricing":{"price_1m_input_tokens":4,"price_1m_output_tokens":20},"performance_v3":{"mean_output_tokens_per_second":60}},
+          {"id":"m2","name":"Beta (Low)","slug":"beta-low","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":58,"artificial_analysis_coding_index":64,"artificial_analysis_engineering_index":65,"artificial_analysis_economics_index":48,"artificial_analysis_legal_index":55},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":0.42}},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":120}},
+          {"id":"m3","name":"Beta (High)","slug":"beta-high","release_date":"2026-12-22","model_creator":{"id":"openai","name":"OpenAI"},"evaluations":{"artificial_analysis_intelligence_index":64,"artificial_analysis_coding_index":70,"artificial_analysis_engineering_index":69,"artificial_analysis_economics_index":52,"artificial_analysis_legal_index":60},"artificial_analysis_intelligence_index_cost":{"cost_per_task":{"total_cost":0.83}},"pricing":{"price_1m_input_tokens":1,"price_1m_output_tokens":5},"performance_v3":{"mean_output_tokens_per_second":90}},
           {"id":"m4","name":"Gamma","slug":"gamma","release_date":"2026-12-24","model_creator":{"id":"xai","name":"xAI"},"evaluations":{"artificial_analysis_intelligence_index":59},"pricing":{},"performance_v3":{"mean_output_tokens_per_second":180}},
           {"id":"m5","name":"Archived","slug":"archived","release_date":"2024-12-24","model_creator":{"id":"xai","name":"xAI"},"evaluations":{"artificial_analysis_intelligence_index":44},"pricing":{},"performance_v3":null}
         ],"fetchedAt":\(Date().timeIntervalSinceReferenceDate),"indexVersion":5.1}
