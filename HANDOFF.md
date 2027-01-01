@@ -4,7 +4,7 @@ Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending
 
 ## State · Roomies V35 model-first Models tab refinement (Dec 31, 2026)
 
-- Internal iPhone companion V35 UI refinement on `devin/roomies-v35-ui-refinement`, based on GitHub main `85e04c6` (V34 Published Benchmarks, PR #12). Worktree `/Volumes/Seagate/Developer/Roomies-V35-UI-20261231`; all build outputs on the Seagate workspace.
+- Internal iPhone companion V35 UI refinement on `devin/roomies-v35-ui-refinement`, based on GitHub main `85e04c6` (V34 Published Benchmarks, PR #12). Head commit `15eccdc`, PR #13 open against `main`. Worktree `/Volumes/Seagate/Developer/Roomies-V35-UI-20261231`; all build outputs on the Seagate workspace.
 - Provider selection keeps recognizable marks with a neutral monogram fallback, a prominent Next on first-time setup, and the same sheet for later edits. Choices stay persisted in `publishedProviderIDs`.
 - The roster is provider → family → reasoning level with one rostered variant per family by default. `preferredReasoningTierByFamily` stores each family's chosen tier; `RosterHierarchyBuilder.preferredVariant` resolves it (highest enabled tier otherwise) and `selectFamilyVariant` swaps rostered siblings when the family is already on the roster. Extra variants can still be toggled for side-by-side effort comparisons.
 - Published Benchmarks comparison is now Apple-style side-by-side columns: sticky metric label rail, per-model column headers with direct edit/selectors, an in-column reasoning-effort menu, Intelligence Index + AA task cost leading, and the remaining metrics plus interactive charts behind "Benchmarks & evidence". Lens picker (Overall/Orchestrator/Executor) and score target are preserved.
