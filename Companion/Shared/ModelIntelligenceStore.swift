@@ -408,16 +408,26 @@ final class ModelIntelligenceStore: ObservableObject {
         // Initialize @Published properties directly without firing didSet disk writes at launch.
         let loadedPrefs = storage.load("preferences.json", as: ModelIntelligencePreferences.self) ?? .init()
         let loadedCatalog = storage.load("catalog.json", as: AACatalog.self)
-        let loadedHistory = storage.load("history.json", as: AACatalogHistory.self) ?? AACatalogHistory(snapshots: loadedCatalog.map { [$0] } ?? [])
         let loadedCouncil = storage.load("council.json", as: CouncilBenchmarkReport.self)
 
         _preferences = Published(initialValue: loadedPrefs)
         _catalog = Published(initialValue: loadedCatalog)
-        _history = Published(initialValue: loadedHistory)
+        // History holds up to 20 full catalog snapshots; decoding it synchronously at launch
+        // stalls first paint, so it loads off the main actor right after init.
+        _history = Published(initialValue: AACatalogHistory(snapshots: loadedCatalog.map { [$0] } ?? []))
         _council = Published(initialValue: loadedCouncil)
         _hasCouncilBookmark = Published(initialValue: storage.exists("council-bookmark.dat"))
         _configured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.aaService) != nil))
         _councilTokenConfigured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.councilService, account: "token") != nil))
+
+        let historyStorage = storage
+        Task.detached(priority: .userInitiated) {
+            let decoded = historyStorage.load("history.json", as: AACatalogHistory.self)
+            await MainActor.run { [weak self] in
+                guard let self, let decoded, !self.isDemoCatalog else { return }
+                self.history = decoded
+            }
+        }
 
         #if DEBUG
         if demoArg {
@@ -836,6 +846,7 @@ final class ModelIntelligenceStore: ObservableObject {
             catalog: catalog,
             activeReadings: activeReadings,
             disabledTiers: preferences.disabledReasoningTiers,
+            preferredTiers: preferences.preferredReasoningTierByFamily,
             primaryMetricID: primaryID
         )
         preferences.roster = auto.roster
@@ -851,6 +862,7 @@ final class ModelIntelligenceStore: ObservableObject {
             catalog: catalog,
             activeReadings: activeReadings,
             disabledTiers: preferences.disabledReasoningTiers,
+            preferredTiers: preferences.preferredReasoningTierByFamily,
             primaryMetricID: primaryID
         )
         preferences.roster = auto.roster
@@ -873,6 +885,14 @@ final class ModelIntelligenceStore: ObservableObject {
     func toggleVariantModel(_ model: AAModel) {
         var copy = preferences
         RosterHierarchyBuilder.toggleVariant(model, preferences: &copy)
+        preferences = copy
+    }
+
+    /// Sets a model family's preferred reasoning tier; when the family is rostered, the
+    /// rostered sibling variants are swapped for exactly this variant.
+    func setFamilyReasoningVariant(_ variant: AAModel, family: RosterHierarchyBuilder.FamilyNode) {
+        var copy = preferences
+        RosterHierarchyBuilder.selectFamilyVariant(variant, family: family, preferences: &copy)
         preferences = copy
     }
 

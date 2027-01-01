@@ -313,9 +313,10 @@ struct ModelIntelligenceTests {
         ]
         let catalog = AACatalog(models: models, fetchedAt: now, indexVersion: 5.1)
 
-        // 1. Auto-selection picks Claude, ChatGPT, Gemini (excluding DeepSeek, Fable, Ultra, and XHigh)
+        // 1. Auto-selection picks one preferred variant per family for Claude, ChatGPT, Gemini
+        //    (excluding DeepSeek, Fable, Ultra, and the disabled XHigh tier)
         let auto = RosterHierarchyBuilder.autoSelectedRoster(catalog: catalog, activeReadings: active)
-        #expect(auto.roster == ["opus-med", "opus-high", "sol-med", "gem-pro"])
+        #expect(auto.roster == ["opus-high", "sol-med", "gem-pro"])
         #expect(auto.baselineID == "opus-high")
 
         var prefs = ModelIntelligencePreferences()
@@ -355,5 +356,6 @@ struct ModelIntelligenceTests {
         #expect(decoded.rosterInitializedFromProviders == true)
         #expect(decoded.disabledReasoningTiers == prefs.disabledReasoningTiers)
         #expect(decoded.rememberedProviderModels == prefs.rememberedProviderModels)
+        #expect(decoded.preferredReasoningTierByFamily == prefs.preferredReasoningTierByFamily)
     }
 }

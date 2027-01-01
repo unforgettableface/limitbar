@@ -135,6 +135,9 @@ struct PublishedBenchmarksView: View {
                 .phoneGlassCard(cornerRadius: 18)
             } else {
                 lensPicker
+                Text(roleExplanation)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 comparisonCard(models)
                 if PublishedBenchmarks.tradeoff(models, lens: lens) != nil {
                     tradeoffCard(models)
@@ -170,7 +173,16 @@ struct PublishedBenchmarksView: View {
         }
     }
 
+    // MARK: - Apple-style side-by-side columns
+
+    private let columnWidth: CGFloat = 176
+    private let labelWidth: CGFloat = 104
+    private let headerHeight: CGFloat = 108
+    private let scoreRowHeight: CGFloat = 44
+    private let metricRowHeight: CGFloat = 30
+
     private func comparisonCard(_ models: [AAModel]) -> some View {
+        let metrics = evidenceMetrics(models)
         let ceiling = max(100, models.compactMap { PublishedBenchmarks.score($0, for: lens) }.max() ?? 100)
         return VStack(alignment: .leading, spacing: 11) {
             ViewThatFits(in: .horizontal) {
@@ -185,51 +197,171 @@ struct PublishedBenchmarksView: View {
                 }
             }.font(.subheadline.weight(.semibold))
 
-            ForEach(models) { model in
-                let score = PublishedBenchmarks.score(model, for: lens)
-                let color = ModelBrandStyle.color(for: model)
-                let belowMinimum = if let minimumScore, let score { score < minimumScore } else { false }
-                VStack(alignment: .leading, spacing: 7) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            modelIdentity(model, color: color)
-                            Spacer(minLength: 4)
-                            modelCost(model)
-                        }
-                        VStack(alignment: .leading, spacing: 6) {
-                            modelIdentity(model, color: color)
-                            modelCost(model)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 0) {
+                    // Sticky metric label rail
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(height: headerHeight)
+                        rowLabel(lens.scoreTitle, height: scoreRowHeight)
+                        rowLabel("Cost per task", height: metricRowHeight)
+                        ForEach(metrics) { metric in
+                            rowLabel(metric.title, height: metricRowHeight)
                         }
                     }
-                    HStack(spacing: 8) {
-                        Text(score.map { "\(ModelBrandStyle.formatValue($0)) pts" } ?? "Unavailable")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .frame(minWidth: 60, alignment: .leading)
-                            .accessibilityLabel(score.map { "\(lens.scoreTitle), \(ModelBrandStyle.formatValue($0)) points" }
-                                                ?? "\(lens.scoreTitle) unavailable")
-                        if let score {
-                            GeometryReader { proxy in
-                                Capsule()
-                                    .fill(.quaternary)
-                                    .overlay(alignment: .leading) {
-                                        Capsule()
-                                            .fill(color)
-                                            .frame(width: proxy.size.width * max(0, min(1, score / ceiling)))
-                                    }
+                    .frame(width: labelWidth, alignment: .leading)
+
+                    ForEach(models) { model in
+                        VStack(alignment: .leading, spacing: 0) {
+                            columnHeader(model)
+                                .frame(height: headerHeight, alignment: .topLeading)
+                            scoreCell(model, ceiling: ceiling)
+                                .frame(height: scoreRowHeight, alignment: .leading)
+                            costCell(model)
+                                .frame(height: metricRowHeight, alignment: .leading)
+                            ForEach(metrics) { metric in
+                                metricCell(model, metric: metric, in: models)
+                                    .frame(height: metricRowHeight, alignment: .leading)
                             }
-                            .frame(height: 6)
-                            .accessibilityHidden(true)
                         }
-                        if belowMinimum {
-                            Text("Below target").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                        .frame(width: columnWidth, alignment: .leading)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(Color.primary.opacity(0.08)).frame(width: 0.5)
                         }
                     }
                 }
-                if model.id != models.last?.id { Divider() }
             }
+            .accessibilityElement(children: .contain)
+
+            Text("— means unavailable, never zero. Tap a model to change it or its reasoning effort.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding(16)
         .phoneGlassCard(cornerRadius: 22)
+    }
+
+    private func rowLabel(_ title: String, height: CGFloat) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .frame(height: height, alignment: .leading)
+    }
+
+    private func columnHeader(_ model: AAModel) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            modelIdentity(model, color: ModelBrandStyle.color(for: model))
+            effortMenu(model)
+        }
+    }
+
+    /// Quick reasoning-effort switch straight from the comparison column.
+    @ViewBuilder
+    private func effortMenu(_ model: AAModel) -> some View {
+        let variants = catalog.models
+            .filter { $0.reasoningVariant.familyKey == model.reasoningVariant.familyKey }
+            .sorted { ($0.reasoningVariant.effortRank ?? -1) < ($1.reasoningVariant.effortRank ?? -1) }
+        if variants.count > 1 {
+            Menu {
+                ForEach(variants) { variant in
+                    Button {
+                        swapVariant(variant, replacing: model)
+                    } label: {
+                        if variant.id == model.id {
+                            Label(effortTitle(variant), systemImage: "checkmark")
+                        } else {
+                            Text(effortTitle(variant))
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(model.reasoningVariant.variantLabel ?? "Default")
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .bold))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+            }
+            .accessibilityLabel("Reasoning effort for \(model.name)")
+            .accessibilityIdentifier("benchmark-effort-\(model.id)")
+        }
+    }
+
+    private func effortTitle(_ model: AAModel) -> String {
+        let label = model.reasoningVariant.variantLabel ?? "Default"
+        return label.lowercased() == "xhigh" ? "Extra high" : label
+    }
+
+    private func swapVariant(_ new: AAModel, replacing old: AAModel) {
+        if guest?.id == old.id {
+            guest = new
+            return
+        }
+        guard var ids = modelStore.preferences.publishedComparisonIDs,
+              let index = ids.firstIndex(of: old.id) else { return }
+        ids[index] = new.id
+        modelStore.preferences.publishedComparisonIDs = ids
+    }
+
+    private func scoreCell(_ model: AAModel, ceiling: Double) -> some View {
+        let score = PublishedBenchmarks.score(model, for: lens)
+        let color = ModelBrandStyle.color(for: model)
+        let belowMinimum = if let minimumScore, let score { score < minimumScore } else { false }
+        return HStack(spacing: 8) {
+            Text(score.map { "\(ModelBrandStyle.formatValue($0))" } ?? "—")
+                .font(.title3.monospacedDigit().weight(.bold))
+                .foregroundStyle(score == nil ? Color.secondary : Color.primary)
+                .accessibilityLabel(score.map { "\(lens.scoreTitle), \(ModelBrandStyle.formatValue($0)) points" }
+                                    ?? "\(lens.scoreTitle) unavailable")
+            if let score {
+                GeometryReader { proxy in
+                    Capsule()
+                        .fill(.quaternary)
+                        .overlay(alignment: .leading) {
+                            Capsule()
+                                .fill(color)
+                                .frame(width: proxy.size.width * max(0, min(1, score / ceiling)))
+                        }
+                }
+                .frame(width: 44, height: 6)
+                .accessibilityHidden(true)
+            }
+            if belowMinimum {
+                Text("Below target")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func costCell(_ model: AAModel) -> some View {
+        Text(model.publishedCostPerTask.map(costLabel) ?? "—")
+            .font(.subheadline.monospacedDigit().weight(.semibold))
+            .foregroundStyle(model.publishedCostPerTask == nil ? .secondary : .primary)
+            .accessibilityLabel(model.publishedCostPerTask.map { "\(costLabel($0)) per AA task" }
+                ?? "Cost per AA task unavailable")
+    }
+
+    private func metricCell(_ model: AAModel, metric: BenchmarkDescriptor, in models: [AAModel]) -> some View {
+        let value = model.value(for: metric.id)
+        let isBest = isColumnBest(value: value, metric: metric, in: models)
+        return Text(ModelBrandStyle.formatValue(value, descriptor: metric))
+            .font(.caption.monospacedDigit().weight(isBest ? .semibold : .regular))
+            .foregroundStyle(value == nil ? Color.secondary : Color.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private func isColumnBest(value: Double?, metric: BenchmarkDescriptor, in models: [AAModel]) -> Bool {
+        guard let value else { return false }
+        let vals = models.compactMap { $0.value(for: metric.id) }
+        guard vals.count > 1, let extreme = metric.lowerIsBetter ? vals.min() : vals.max() else { return false }
+        return abs(value - extreme) < 0.0001
     }
 
     private func modelIdentity(_ model: AAModel, color: Color) -> some View {
@@ -280,14 +412,6 @@ struct PublishedBenchmarksView: View {
         }
     }
 
-    private func modelCost(_ model: AAModel) -> some View {
-        Text(model.publishedCostPerTask.map(costLabel) ?? "Unavailable")
-            .font(.subheadline.weight(.semibold).monospacedDigit())
-            .foregroundStyle(model.publishedCostPerTask == nil ? .secondary : .primary)
-            .accessibilityLabel(model.publishedCostPerTask.map { "\(costLabel($0)) per AA task" }
-                ?? "Cost per AA task unavailable")
-    }
-
     private func tradeoffCard(_ models: [AAModel]) -> some View {
         let scoreCeiling = ceil(models.compactMap { model in
             model.publishedCostPerTask == nil ? nil : PublishedBenchmarks.score(model, for: lens)
@@ -309,7 +433,7 @@ struct PublishedBenchmarksView: View {
                 DisclosureGroup(isExpanded: $showTarget) {
                     Toggle("Apply score target", isOn: Binding(
                         get: { minimumScore != nil },
-                        set: { minimumScore = $0 ? max(0, scoreCeiling - 5) : nil }
+                        set: { minimumScore = $0 ? scoreCeiling : nil }
                     ))
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("benchmark-score-target-enabled")

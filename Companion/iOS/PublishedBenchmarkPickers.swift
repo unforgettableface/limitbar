@@ -36,14 +36,16 @@ struct BenchmarkProviderSettings: View {
                         Toggle(id, isOn: included(id))
                     }
                 } header: {
-                    Text("Which providers do you use?")
+                    Text(modelStore.preferences.publishedProviderIDs == nil
+                         ? "Which providers do you use?"
+                         : "Benchmark providers")
                 } footer: {
                     Text("Choose the providers you want in your regular comparisons. You can edit this list here anytime.")
                 }
 
                 if modelStore.preferences.publishedProviderIDs == nil {
                     Section {
-                        Button("Use these providers") {
+                        Button("Next") {
                             var preferences = modelStore.preferences
                             preferences.publishedProviderIDs = selected
                             if let catalog = modelStore.catalog, preferences.publishedComparisonIDs == nil {
@@ -56,6 +58,7 @@ struct BenchmarkProviderSettings: View {
                             onConfirm()
                         }
                         .disabled(selected.isEmpty)
+                        .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("benchmark-confirm-providers")
                     }
                 }
@@ -278,15 +281,32 @@ struct PublishedModelPicker: View {
     }
 }
 
+/// Neutral fallback mark for AA providers without a Roomies brand logo: a monogram chip.
+struct ProviderInitialMark: View {
+    let name: String
+    var size: CGFloat = 22
+
+    private var letter: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1).uppercased()
+    }
+
+    var body: some View {
+        Text(letter.isEmpty ? "?" : letter)
+            .font(.system(size: size * 0.48, weight: .bold))
+            .foregroundStyle(.secondary)
+            .frame(width: size, height: size)
+            .background(Circle().fill(Color.secondary.opacity(0.14)))
+            .accessibilityHidden(true)
+    }
+}
+
 @MainActor
 private func providerLabel(_ provider: RosterHierarchyBuilder.ProviderNode) -> some View {
     HStack(spacing: 10) {
         if let id = provider.roomiesProviderID {
             RoomVendorMark(id: id, size: 22).accessibilityHidden(true)
         } else {
-            Image(systemName: "circle.hexagongrid.fill")
-                .foregroundStyle(.secondary).frame(width: 22)
-                .accessibilityHidden(true)
+            ProviderInitialMark(name: provider.displayName, size: 22)
         }
         Text(provider.displayName == provider.creatorName ? provider.creatorName : "\(provider.creatorName) · \(provider.displayName)")
     }

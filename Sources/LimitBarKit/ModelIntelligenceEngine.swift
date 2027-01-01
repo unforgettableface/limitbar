@@ -810,9 +810,55 @@ public enum RosterHierarchyBuilder {
         return words.contains { nicheFamilyTokens.contains($0) }
     }
 
+    /// Variants of `family` that are not disabled by the user's reasoning-tier preferences.
+    /// Falls back to every variant when the whole family sits in disabled tiers.
+    public static func enabledVariants(in family: FamilyNode, preferences: ModelIntelligencePreferences) -> [AAModel] {
+        let enabled = family.variants.filter { !preferences.disabledReasoningTiers.contains($0.reasoningVariant.canonicalTier) }
+        return enabled.isEmpty ? family.variants : enabled
+    }
+
+    /// The single variant a family contributes by default: the user's saved preferred tier
+    /// when present, otherwise the highest enabled reasoning tier (best measured quality).
+    public static func preferredVariant(in family: FamilyNode, preferences: ModelIntelligencePreferences) -> AAModel {
+        let enabled = enabledVariants(in: family, preferences: preferences)
+        if let tier = preferences.preferredReasoningTierByFamily[family.id],
+           let hit = enabled.first(where: { $0.reasoningVariant.canonicalTier == tier }) {
+            return hit
+        }
+        return enabled.max { a, b in
+            let ra = a.reasoningVariant.effortRank ?? -1
+            let rb = b.reasoningVariant.effortRank ?? -1
+            if ra != rb { return ra < rb }
+            return (a.value(for: IntelligenceMetric.intelligence.rawValue) ?? -1)
+                < (b.value(for: IntelligenceMetric.intelligence.rawValue) ?? -1)
+        } ?? family.variants[0]
+    }
+
+    /// Saves `variant` as the family's preferred reasoning tier and, when the family is already
+    /// on the roster, swaps the rostered sibling variants for exactly this variant. Extra variants
+    /// can still be added afterwards for side-by-side effort comparisons.
+    public static func selectFamilyVariant(
+        _ variant: AAModel,
+        family: FamilyNode,
+        preferences: inout ModelIntelligencePreferences
+    ) {
+        preferences.preferredReasoningTierByFamily[family.id] = variant.reasoningVariant.canonicalTier
+        let familyIDs = family.allModelIDs
+        guard !preferences.roster.isDisjoint(with: familyIDs) else { return }
+        preferences.roster.subtract(familyIDs)
+        preferences.roster.insert(variant.id)
+        if let b = preferences.baselineModelID, familyIDs.contains(b), b != variant.id {
+            preferences.baselineModelID = variant.id
+        }
+        if preferences.baselineModelID == nil {
+            preferences.baselineModelID = preferences.roster.sorted().first
+        }
+    }
+
     public static func recommendedModelIDs(
         for provider: ProviderNode,
         disabledTiers: Set<CanonicalReasoningTier>,
+        preferredTiers: [String: CanonicalReasoningTier] = [:],
         maxFamilies: Int = 3
     ) -> Set<String> {
         let ranked = provider.families.sorted { a, b in
@@ -824,13 +870,11 @@ public enum RosterHierarchyBuilder {
         let mainstream = ranked.filter { !isNicheFamily($0) }
         let chosenFamilies = Array((mainstream.isEmpty ? ranked : mainstream).prefix(maxFamilies))
         var ids = Set<String>()
+        var prefs = ModelIntelligencePreferences()
+        prefs.disabledReasoningTiers = disabledTiers
+        prefs.preferredReasoningTierByFamily = preferredTiers
         for family in chosenFamilies {
-            let allowed = family.variants.filter { !disabledTiers.contains($0.reasoningVariant.canonicalTier) }
-            if allowed.isEmpty {
-                if let fallback = family.variants.first { ids.insert(fallback.id) }
-            } else {
-                for v in allowed { ids.insert(v.id) }
-            }
+            ids.insert(preferredVariant(in: family, preferences: prefs).id)
         }
         return ids
     }
@@ -839,14 +883,16 @@ public enum RosterHierarchyBuilder {
         catalog: AACatalog,
         activeReadings: [ProviderReading],
         disabledTiers: Set<CanonicalReasoningTier> = [.xhigh, .max],
+        preferredTiers: [String: CanonicalReasoningTier] = [:],
         primaryMetricID: String = IntelligenceMetric.intelligence.rawValue
     ) -> (roster: Set<String>, baselineID: String?) {
         var tempPrefs = ModelIntelligencePreferences()
         tempPrefs.disabledReasoningTiers = disabledTiers
+        tempPrefs.preferredReasoningTierByFamily = preferredTiers
         let tree = buildTree(catalog: catalog, activeReadings: activeReadings, preferences: tempPrefs, primaryMetricID: primaryMetricID)
         var picked = Set<String>()
         for node in tree where node.isUsedInRoomies {
-            picked.formUnion(recommendedModelIDs(for: node, disabledTiers: disabledTiers))
+            picked.formUnion(recommendedModelIDs(for: node, disabledTiers: disabledTiers, preferredTiers: preferredTiers))
         }
         let ranked = catalog.sorted(catalog.models.filter { picked.contains($0.id) }, benchmarkID: primaryMetricID)
         return (picked, ranked.first?.id)
@@ -873,7 +919,11 @@ public enum RosterHierarchyBuilder {
                 }
                 toAdd = filtered.isEmpty ? remembered : filtered
             } else {
-                toAdd = recommendedModelIDs(for: provider, disabledTiers: preferences.disabledReasoningTiers)
+                toAdd = recommendedModelIDs(
+                    for: provider,
+                    disabledTiers: preferences.disabledReasoningTiers,
+                    preferredTiers: preferences.preferredReasoningTierByFamily
+                )
             }
             preferences.roster.formUnion(toAdd)
             if preferences.baselineModelID == nil {
@@ -890,9 +940,7 @@ public enum RosterHierarchyBuilder {
                 preferences.baselineModelID = preferences.roster.sorted().first
             }
         } else {
-            let allowed = Set(family.variants.filter { !preferences.disabledReasoningTiers.contains($0.reasoningVariant.canonicalTier) }.map(\.id))
-            let toAdd = allowed.isEmpty ? familyIDs : allowed
-            preferences.roster.formUnion(toAdd)
+            preferences.roster.insert(preferredVariant(in: family, preferences: preferences).id)
             if preferences.baselineModelID == nil {
                 preferences.baselineModelID = preferences.roster.sorted().first
             }
