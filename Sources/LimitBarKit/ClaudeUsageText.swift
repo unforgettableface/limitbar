@@ -27,7 +27,7 @@ public enum ClaudeUsageText {
         return Line(used: used, resetsAt: reset)
     }
 
-    /// "Oct 21 at 9:10pm" / "Oct 24 at 11pm" in the given zone; the year is the next occurrence.
+    /// Explicit-year dates retain their year; older yearless dates resolve to the next occurrence.
     public static func parseReset(_ s: String, tz: String, now: Date = Date()) -> Date? {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -36,6 +36,17 @@ public enum ClaudeUsageText {
         cal.timeZone = f.timeZone
         let year = cal.component(.year, from: now)
         let clean = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: " at ", with: " ").uppercased()
+        // Recent Claude CLI replies include an explicit year at the calendar boundary
+        // (e.g. "Jan 1, 2027 at 6pm"). Do not roll an explicitly dated reset into
+        // another year; nextReset already filters expired timestamps.
+        if clean.range(of: #"^[A-Z]{3}\s+\d{1,2},?\s+\d{4}\s+"#, options: .regularExpression) != nil {
+            for fmt in ["MMM d, yyyy h:mma", "MMM d, yyyy ha", "MMM d, yyyy H:mm",
+                        "MMM d yyyy h:mma", "MMM d yyyy ha", "MMM d yyyy H:mm"] {
+                f.dateFormat = fmt
+                if let d = f.date(from: clean) { return d }
+            }
+            return nil
+        }
         for fmt in ["MMM d h:mma yyyy", "MMM d ha yyyy", "MMM d H:mm yyyy"] {
             f.dateFormat = fmt
             for y in [year, year + 1] {
