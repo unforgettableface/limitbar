@@ -8,6 +8,7 @@ public enum ChallengeKind: String, Codable, Sendable, CaseIterable {
     case oauthDeviceAuthorization = "oauth_device_authorization"
     case oauthConsentGrant = "oauth_consent_grant"
     case passkeyUserPresence = "passkey_user_presence"
+    case mfaOwnerPresence = "mfa_owner_presence"
     case captchaOrAccountProtection = "captcha_or_account_protection"
     case otherInteractive = "other_interactive"
     case none
@@ -47,6 +48,9 @@ public enum RefusalReason: String, Error, Codable, Sendable, Equatable {
     case cancelled
     case duplicateSubmission = "duplicate_submission"
     case accountMismatch = "account_mismatch"
+    case accountBindingRequired = "account_binding_required"
+    case identifierReadbackMismatch = "identifier_readback_mismatch"
+    case ownerPresenceRequired = "owner_presence_required"
     case scopeEnlargementRefused = "scope_enlargement_refused"
     case newAccessGrantRequiresHuman = "new_access_grant_requires_human"
     case passkeyRequiresHuman = "passkey_requires_human"
@@ -54,6 +58,7 @@ public enum RefusalReason: String, Error, Codable, Sendable, Equatable {
     case passwordResetForbidden = "password_reset_forbidden"
     case untrustedOrigin = "untrusted_origin"
     case readbackFailed = "readback_failed"
+    case sessionExpired = "session_expired"
     case missingCapabilityOrSource = "missing_capability_or_source"
 }
 

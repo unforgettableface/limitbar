@@ -120,8 +120,32 @@ public struct ResumeTokenPayload: Codable, Sendable, Equatable {
     public var callerAgent: String
     public var destination: String
     public var appBundleID: String?
+    public var capabilityID: String?
+    public var accountCommitment: String?
     public var issuedAt: String
     public var expiresAt: String
+
+    public init(
+        tokenID: String,
+        sessionID: String,
+        callerAgent: String,
+        destination: String,
+        appBundleID: String? = nil,
+        capabilityID: String? = nil,
+        accountCommitment: String? = nil,
+        issuedAt: String,
+        expiresAt: String
+    ) {
+        self.tokenID = tokenID
+        self.sessionID = sessionID
+        self.callerAgent = callerAgent
+        self.destination = destination
+        self.appBundleID = appBundleID
+        self.capabilityID = capabilityID
+        self.accountCommitment = accountCommitment
+        self.issuedAt = issuedAt
+        self.expiresAt = expiresAt
+    }
 }
 
 /// Manages HMAC-signed scoped resume tokens (`prt_res_<id>.<sig>`) and Keychain-backed
@@ -158,12 +182,14 @@ public actor PorterVault {
 
     public func enrollAccount(alias: String, kind: String, rawIdentifier: String) throws -> EnrolledAccountMetadata {
         let cleanAlias = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanRaw = rawIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonical = WebIdentifierReadbackVerifier.canonicalizeIdentifier(cleanRaw, kind: cleanKind)
         try keychain.setSecret(cleanRaw, service: "local.porter.account", account: cleanAlias)
         let meta = EnrolledAccountMetadata(
             alias: cleanAlias,
-            kind: kind,
-            commitment: PorterRedactor.commitment(namespace: "acct", salt: hmacSalt, secret: cleanRaw.lowercased()),
+            kind: cleanKind,
+            commitment: PorterRedactor.commitment(namespace: "acct", salt: hmacSalt, secret: canonical),
             mask: PorterRedactor.maskAccount(cleanRaw),
             enrolledAt: PorterDateFormat.iso8601(Date())
         )
@@ -178,6 +204,24 @@ public actor PorterVault {
         readJSON([EnrolledAccountMetadata].self, from: baseDirectory.appendingPathComponent("accounts.json")) ?? []
     }
 
+    public func resolveEnrolledAccountMetadata(alias: String) -> EnrolledAccountMetadata? {
+        let clean = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return loadEnrolledAccounts().first(where: { $0.alias == clean })
+    }
+
+    public static func inferIdentifierKind(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("@"), !trimmed.contains(where: \.isWhitespace) {
+            return "email"
+        }
+        let digits = trimmed.filter(\.isNumber)
+        if digits.count >= 7, trimmed.allSatisfy({ $0.isNumber || "+-() .".contains($0) }) {
+            return "phone"
+        }
+        return "handle"
+    }
+
     public func resolveAccountSecret(alias: String) -> String? {
         keychain.getSecret(service: "local.porter.account", account: alias)
     }
@@ -187,7 +231,9 @@ public actor PorterVault {
             return meta.commitment
         }
         if let raw = resolveAccountSecret(alias: alias) {
-            return PorterRedactor.commitment(namespace: "acct", salt: hmacSalt, secret: raw.lowercased())
+            let inferred = Self.inferIdentifierKind(raw)
+            let canonical = WebIdentifierReadbackVerifier.canonicalizeIdentifier(raw, kind: inferred)
+            return PorterRedactor.commitment(namespace: "acct", salt: hmacSalt, secret: canonical)
         }
         return nil
     }
@@ -227,6 +273,8 @@ public actor PorterVault {
         callerAgent: String,
         destination: String,
         appBundleID: String? = nil,
+        capabilityID: String? = nil,
+        accountCommitment: String? = nil,
         ttl: TimeInterval = 3600,
         now: Date = Date()
     ) throws -> (token: String, expiresAt: String) {
@@ -238,6 +286,8 @@ public actor PorterVault {
             callerAgent: callerAgent,
             destination: destination,
             appBundleID: appBundleID,
+            capabilityID: capabilityID,
+            accountCommitment: accountCommitment,
             issuedAt: PorterDateFormat.iso8601(now),
             expiresAt: expiresAt
         )
@@ -253,6 +303,32 @@ public actor PorterVault {
         return ("\(tokenID).\(sig)", expiresAt)
     }
 
+    /// Deterministically recovers an active, unexpired, caller-bound resume token after process restart
+    /// without ever persisting signed tokens on disk.
+    public func recoverActiveResumeToken(
+        sessionID: String,
+        callerAgent: String,
+        destination: String,
+        now: Date = Date()
+    ) -> (token: String, expiresAt: String)? {
+        let store = loadResumeTokens()
+        let normDest = ProviderCapability.normalizeOrigin(destination)
+        let destKey = normDest.isEmpty ? destination.lowercased() : normDest
+        let matching = store.values
+            .filter { payload in
+                guard payload.sessionID == sessionID, payload.callerAgent == callerAgent else { return false }
+                let normSaved = ProviderCapability.normalizeOrigin(payload.destination)
+                let savedKey = normSaved.isEmpty ? payload.destination.lowercased() : normSaved
+                guard savedKey == destKey else { return false }
+                guard let exp = PorterDateFormat.parseISO8601(payload.expiresAt), exp > now else { return false }
+                return true
+            }
+            .sorted { $0.expiresAt > $1.expiresAt }
+        guard let payload = matching.first else { return nil }
+        let sig = signResumePayload(payload)
+        return ("\(payload.tokenID).\(sig)", payload.expiresAt)
+    }
+
     public func validateResumeToken(
         _ token: String,
         callerAgent: String,
@@ -264,12 +340,12 @@ public actor PorterVault {
         let tokenID = parts[0], sig = parts[1]
         let store = loadResumeTokens()
         guard let payload = store[tokenID] else { return nil }
-        guard signResumePayload(payload) == sig else { return nil }
+        guard constantTimeEqual(signResumePayload(payload), sig) else { return nil }
         guard payload.callerAgent == callerAgent else { return nil }
-        if let dest = destination, !dest.isEmpty {
-            let normGiven = ProviderCapability.normalizeOrigin(dest)
+        if let rawDest = destination?.trimmingCharacters(in: .whitespacesAndNewlines), !rawDest.isEmpty {
+            let normGiven = ProviderCapability.normalizeOrigin(rawDest)
             let normSaved = ProviderCapability.normalizeOrigin(payload.destination)
-            let match = (normGiven.isEmpty ? dest.lowercased() : normGiven) == (normSaved.isEmpty ? payload.destination.lowercased() : normSaved)
+            let match = (normGiven.isEmpty ? rawDest.lowercased() : normGiven) == (normSaved.isEmpty ? payload.destination.lowercased() : normSaved)
             guard match else { return nil }
         }
         guard let exp = PorterDateFormat.parseISO8601(payload.expiresAt), exp > now else { return nil }
@@ -280,8 +356,22 @@ public actor PorterVault {
         readJSON([String: ResumeTokenPayload].self, from: baseDirectory.appendingPathComponent("resume-tokens.json")) ?? [:]
     }
 
+    private func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let ab = Array(a.utf8), bb = Array(b.utf8)
+        guard ab.count == bb.count else { return false }
+        var diff: UInt8 = 0
+        for i in 0..<ab.count { diff |= ab[i] ^ bb[i] }
+        return diff == 0
+    }
+
     private func signResumePayload(_ payload: ResumeTokenPayload) -> String {
-        let canonical = "\(payload.tokenID)|\(payload.sessionID)|\(payload.callerAgent)|\(payload.destination)|\(payload.expiresAt)"
+        var canonical = "\(payload.tokenID)|\(payload.sessionID)|\(payload.callerAgent)|\(payload.destination)|\(payload.expiresAt)"
+        if let cap = payload.capabilityID, !cap.isEmpty {
+            canonical += "|cap:\(cap)"
+        }
+        if let acct = payload.accountCommitment, !acct.isEmpty {
+            canonical += "|acct:\(acct)"
+        }
         let key = SymmetricKey(data: Data(hmacSalt.utf8))
         let mac = HMAC<SHA256>.authenticationCode(for: Data(canonical.utf8), using: key)
         return mac.prefix(16).map { String(format: "%02x", $0) }.joined()
