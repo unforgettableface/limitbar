@@ -49,17 +49,17 @@ import Testing
         #expect(sorted.map(\.id) == [.claude, .muse, .codex])
     }
     @Test func explicitYearsPreserveBothResetWindowsAndWeeklyOrder() throws {
-        // Redacted real CLI shape at the Dec 31 Eastern / Jan 1 UTC boundary.
+        // Synthetic CLI-shaped fixture at the Dec 31 Eastern / Jan 1 UTC boundary.
         let now = utc("2027-01-01T03:24:41Z")
         let text = """
-        Current session: 20% used · 1h 16m of 5h · resets Jan 1, 2027 at 2:10am (America/New_York)
-        Current week (all models): 75% used · day 7 of 7 · resets Jan 1, 2027 at 6pm (America/New_York)
+        Current session: 31% used · 1h 16m of 5h · resets Jan 1, 2027 at 2:10am (America/New_York)
+        Current week (all models): 64% used · day 7 of 7 · resets Jan 1, 2027 at 6pm (America/New_York)
         """
         let five = try #require(ClaudeUsageText.line("Current session", in: text, now: now))
         let week = try #require(ClaudeUsageText.line("Current week (all models)", in: text, now: now))
-        #expect(five.used == 20)
+        #expect(five.used == 31)
         #expect(five.resetsAt == utc("2027-01-01T07:10:00Z"))
-        #expect(week.used == 75)
+        #expect(week.used == 64)
         #expect(week.resetsAt == utc("2027-01-01T23:00:00Z"))
         func q(_ id: ProviderID, _ reset: Date?) -> ProviderQuota {
             ProviderQuota(id: id, name: id.rawValue, kind: .cli, status: .ok,
