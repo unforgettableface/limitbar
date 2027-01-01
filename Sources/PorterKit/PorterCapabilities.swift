@@ -30,6 +30,7 @@ public enum PreferredAuthMechanism: Codable, Sendable, Equatable {
     case roomiesReconnect(PorterWebVendor)
     case deviceAuthorization(DeviceAuthSpec)
     case webSurface(loginURL: String)
+    case genericWeb(WebAuthContract)
     case nativeAccessibility
 }
 
@@ -44,6 +45,7 @@ public enum ReadbackSpec: Codable, Sendable, Equatable {
 public struct ProviderCapability: Codable, Sendable, Equatable {
     public var id: String
     public var displayName: String
+    public var aliases: [String]
     public var allowedOrigins: [String]
     public var authenticatedOrigins: [String]?
     public var preferredMechanism: PreferredAuthMechanism
@@ -57,6 +59,7 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
     public init(
         id: String,
         displayName: String,
+        aliases: [String] = [],
         allowedOrigins: [String],
         authenticatedOrigins: [String]? = nil,
         preferredMechanism: PreferredAuthMechanism,
@@ -69,6 +72,7 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
     ) {
         self.id = id
         self.displayName = displayName
+        self.aliases = aliases
         self.allowedOrigins = allowedOrigins
         self.authenticatedOrigins = authenticatedOrigins
         self.preferredMechanism = preferredMechanism
@@ -80,9 +84,28 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
         self.preferCleanBrowserWindow = preferCleanBrowserWindow
     }
 
+    public var webContract: WebAuthContract? {
+        if case .genericWeb(let contract) = preferredMechanism {
+            return contract
+        }
+        return nil
+    }
+
+    public var canonicalOrigin: String? {
+        if let contract = webContract {
+            return contract.canonicalOrigin
+        }
+        guard let first = allowedOrigins.first else { return nil }
+        let norm = Self.normalizeOrigin(first)
+        return norm.isEmpty ? nil : norm
+    }
+
     public func isOriginAllowed(_ origin: String) -> Bool {
         let norm = Self.normalizeOrigin(origin)
         guard !norm.isEmpty else { return false }
+        if let contract = webContract {
+            return contract.isOriginAllowed(norm)
+        }
         if allowedOrigins.contains(where: { Self.normalizeOrigin($0) == norm }) {
             return true
         }
@@ -90,6 +113,16 @@ public struct ProviderCapability: Codable, Sendable, Equatable {
             return norm.hasPrefix("https://") || (allowLocalHTTP && Self.isLocalHTTP(norm))
         }
         return false
+    }
+
+    public func isAuthenticatedOrigin(_ origin: String) -> Bool {
+        let norm = Self.normalizeOrigin(origin)
+        guard !norm.isEmpty else { return false }
+        if let contract = webContract {
+            return contract.isAuthenticatedOrigin(norm)
+        }
+        let allowedAuth = authenticatedOrigins ?? Array(allowedOrigins.prefix(1))
+        return allowedAuth.contains { Self.normalizeOrigin($0) == norm }
     }
 
     public static func normalizeOrigin(_ raw: String) -> String {
@@ -278,9 +311,24 @@ public enum ProviderCapabilityRegistry {
             ),
             preferSystemBrowserAutofill: true
         ),
-    ]
+    ] + WebAuthAdapterRegistry.builtIn.map(\.capability)
 
-    public static func resolve(destination: String, appBundleID: String? = nil) -> ProviderCapability {
+    public static func allBuiltIn(customWebAdapters: [any WebAuthAdapter] = []) -> [ProviderCapability] {
+        var result = builtIn
+        for adapter in customWebAdapters {
+            let cap = adapter.capability
+            result.removeAll { $0.id.lowercased() == cap.id.lowercased() }
+            result.append(cap)
+        }
+        return result
+    }
+
+    public static func resolve(
+        destination: String,
+        appBundleID: String? = nil,
+        customWebAdapters: [any WebAuthAdapter] = []
+    ) -> ProviderCapability {
+        let pool = allBuiltIn(customWebAdapters: customWebAdapters)
         let trimmed = destination.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         let normalizedOrigin = ProviderCapability.normalizeOrigin(trimmed)
@@ -289,49 +337,60 @@ public enum ProviderCapabilityRegistry {
             let suffix = lower
                 .replacingOccurrences(of: "roomies.", with: "")
                 .replacingOccurrences(of: "roomies:", with: "")
-            if let cap = builtIn.first(where: { $0.id == "roomies.\(suffix)" }) {
+            if let cap = pool.first(where: { $0.id == "roomies.\(suffix)" }) {
                 return cap
             }
             if !normalizedOrigin.isEmpty,
-               let cap = builtIn.first(where: { $0.id.hasPrefix("roomies.") && $0.isOriginAllowed(normalizedOrigin) }) {
+               let cap = pool.first(where: { $0.id.hasPrefix("roomies.") && $0.isOriginAllowed(normalizedOrigin) }) {
                 return cap
             }
         }
 
-        if let byID = builtIn.first(where: { $0.id == lower }) {
+        if let byID = pool.first(where: { $0.id.lowercased() == lower }) {
             return byID
         }
+        if let byAlias = pool.first(where: { !$0.id.hasPrefix("roomies.") && $0.aliases.contains(where: { $0.lowercased() == lower }) }) {
+            return byAlias
+        }
         if !normalizedOrigin.isEmpty {
-            // Prefer exact primary-origin match before secondary allowed origins (e.g. accounts.google.com).
-            if let byPrimary = builtIn.first(where: {
+            // Prefer exact primary-origin match before secondary allowed origins (e.g. accounts.google.com, clerk.openrouter.ai).
+            if let byPrimary = pool.first(where: {
                 !$0.id.hasPrefix("roomies.")
-                    && ($0.allowedOrigins.first.map(ProviderCapability.normalizeOrigin) == normalizedOrigin)
+                    && ($0.canonicalOrigin == normalizedOrigin)
             }) {
                 return byPrimary
             }
-            if let byOrigin = builtIn.first(where: { !$0.id.hasPrefix("roomies.") && $0.isOriginAllowed(normalizedOrigin) }) {
+            if let byOrigin = pool.first(where: { !$0.id.hasPrefix("roomies.") && $0.isOriginAllowed(normalizedOrigin) }) {
                 return byOrigin
             }
         }
 
-        // Generic challenge-driven fallback for valid HTTPS (or explicit local HTTP) origins only.
+        // Strict generic web capability fallback for valid HTTPS (or explicit local HTTP) origins only.
         if !normalizedOrigin.isEmpty {
             let isTrustedScheme = normalizedOrigin.hasPrefix("https://") || ProviderCapability.isLocalHTTP(normalizedOrigin)
             if isTrustedScheme, let comp = URLComponents(string: trimmed), let cleanURL = comp.url?.absoluteString {
                 let host = comp.host?.lowercased() ?? "unknown"
                 let brand = host.split(separator: ".").dropLast().last.map(String.init) ?? host
+                let isLocal = ProviderCapability.isLocalHTTP(normalizedOrigin)
+                let contract = WebAuthContract.strictGeneric(
+                    canonicalOrigin: normalizedOrigin,
+                    loginURL: cleanURL,
+                    allowLocalHTTP: isLocal
+                )
                 return ProviderCapability(
                     id: "generic.\(host)",
                     displayName: host,
-                    allowedOrigins: [normalizedOrigin],
-                    preferredMechanism: .webSurface(loginURL: cleanURL),
+                    allowedOrigins: contract.allowedOrigins,
+                    authenticatedOrigins: contract.authenticatedOrigins,
+                    preferredMechanism: .genericWeb(contract),
                     otpSenderDomains: [host],
                     otpBrandKeywords: [brand],
                     readbackSpec: .surfaceMarkers(
-                        authenticatedAny: ["dashboard", "settings", "sign out", "log out", "account"],
-                        signedOutAny: ["sign in", "log in", "enter code", "verification code"]
+                        authenticatedAny: ["dashboard", "settings", "sign out", "log out", "account", "billing", "api keys"],
+                        signedOutAny: ["sign in", "log in", "sign up", "enter code", "verification code"]
                     ),
-                    allowLocalHTTP: ProviderCapability.isLocalHTTP(normalizedOrigin)
+                    allowLocalHTTP: isLocal,
+                    preferSystemBrowserAutofill: true
                 )
             }
             // Non-HTTPS non-local origin (e.g. http://evil.example) -> fail closed with empty allowedOrigins.

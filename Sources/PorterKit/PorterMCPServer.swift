@@ -164,7 +164,7 @@ public final class PorterMCPServer: @unchecked Sendable {
             "inputSchema": [
                 "type": "object",
                 "properties": [
-                    "destination": ["type": "string", "description": "Target origin or capability ID (e.g. https://muse.ai, https://publicpaper.org, roomies.muse)."],
+                    "destination": ["type": "string", "description": "Target canonical origin or capability ID (e.g. https://openrouter.ai, web.openrouter, https://muse.ai, https://publicpaper.org, roomies.muse)."],
                     "app_bundle_id": ["type": "string", "description": "Optional macOS bundle identifier (e.g. io.github.dancik.limitbar)."],
                     "account_alias": ["type": "string", "description": "Optional Keychain-enrolled account alias."],
                 ],
@@ -222,7 +222,7 @@ public final class PorterMCPServer: @unchecked Sendable {
         ],
         [
             "name": "porter_list_capabilities",
-            "description": "List Porter's minimal declarative provider capabilities and generic fallback rules.",
+            "description": "List Porter's declarative provider capabilities, including explicit generic web origin/account contracts (e.g. web.openrouter) separate from Roomies.",
             "inputSchema": ["type": "object", "properties": [:]],
         ],
     ]

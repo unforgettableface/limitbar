@@ -26,11 +26,74 @@ public protocol SurfaceDriverProtocol: Sendable {
     func openBrowserTab(url: String, incognito: Bool) async throws -> TrackedSurface
     func closeTrackedSurface(_ surface: TrackedSurface) async
     func observeTrackedSurface(_ surface: TrackedSurface) async -> SurfaceObservation
+    /// Reads the live value of a non-password identifier field strictly in memory for deterministic
+    /// pre-submission verification. Never reads secure/password fields or browser address bars.
+    func readIdentifierFieldValue(
+        observation: SurfaceObservation,
+        roleHint: String,
+        fieldFingerprint: String?
+    ) async -> String?
 }
 
 public extension SurfaceDriverProtocol {
     func openBrowserTab(url: String) async throws -> TrackedSurface {
         try await openBrowserTab(url: url, incognito: false)
+    }
+
+    func readIdentifierFieldValue(
+        observation: SurfaceObservation,
+        roleHint: String,
+        fieldFingerprint: String?
+    ) async -> String? {
+        let isBrowser = observation.appName.localizedCaseInsensitiveContains("Chrome")
+            || observation.appName.localizedCaseInsensitiveContains("Safari")
+            || observation.appBundleID.localizedCaseInsensitiveContains("Chrome")
+            || observation.appBundleID.localizedCaseInsensitiveContains("Safari")
+        let hasWebFlag = isBrowser && observation.elements.contains(where: \.inWebContent)
+        let scoped = hasWebFlag ? observation.elements.filter(\.inWebContent) : observation.elements
+        let nonPasswordFields = scoped.filter { el in
+            let isText = el.role == "AXTextField" || el.role == "AXTextArea"
+            let isPassword = el.role == "AXSecureTextField"
+                || el.inputType?.lowercased() == "password"
+                || el.autocomplete?.lowercased().contains("password") == true
+            let lbl = el.label.lowercased()
+            let isOmnibox = lbl.contains("address and search") || lbl.contains("search or type")
+            return isText && !isPassword && !isOmnibox && el.enabled
+        }
+
+        if let fp = fieldFingerprint, !fp.isEmpty {
+            if let pid = observation.pid, let wid = observation.windowID,
+               let exact = nonPasswordFields.first(where: { "\(pid):\(wid):\($0.role):\($0.label)" == fp }) {
+                return exact.value
+            }
+            if let suffixMatch = nonPasswordFields.first(where: { !$0.label.isEmpty && fp.hasSuffix(":\($0.role):\($0.label)") }) {
+                return suffixMatch.value
+            }
+        }
+
+        let hint = roleHint.lowercased()
+        let chosen: SurfaceElement?
+        if hint == "email" || hint == "identifier" {
+            chosen = nonPasswordFields.first(where: { el in
+                let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
+                return ["email", "identifier", "username", "login"].contains(where: { text.contains($0) })
+            }) ?? (nonPasswordFields.count == 1 ? nonPasswordFields[0] : nil)
+        } else if hint == "phone" {
+            chosen = nonPasswordFields.first(where: { el in
+                let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
+                return ["phone", "mobile", "tel"].contains(where: { text.contains($0) })
+            }) ?? (nonPasswordFields.count == 1 ? nonPasswordFields[0] : nil)
+        } else if hint == "handle" || hint == "username" {
+            chosen = nonPasswordFields.first(where: { el in
+                let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
+                return ["username", "handle", "identifier", "email", "login"].contains(where: { text.contains($0) })
+            }) ?? (nonPasswordFields.count == 1 ? nonPasswordFields[0] : nil)
+        } else {
+            chosen = nonPasswordFields.first(where: {
+                ($0.label + " " + ($0.placeholder ?? "")).lowercased().contains(hint)
+            }) ?? (nonPasswordFields.count == 1 ? nonPasswordFields[0] : nil)
+        }
+        return chosen?.value
     }
 }
 
@@ -761,17 +824,23 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
                 let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
                 return ["code", "otp", "token", "pin", "passcode", "digit", "verify", "character"].contains(where: { text.contains($0) })
             }) ?? (nonPass.count == 1 ? nonPass[0] : nil)
-        } else if hint == "email" {
+        } else if hint == "email" || hint == "identifier" {
             let nonPass = nonOmnibox.filter { $0.role != "AXSecureTextField" }
             chosen = nonPass.first(where: { el in
                 let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
-                return ["email", "username", "login"].contains(where: { text.contains($0) })
+                return ["email", "identifier", "username", "login"].contains(where: { text.contains($0) })
             }) ?? (nonPass.count == 1 ? nonPass[0] : nil)
         } else if hint == "phone" {
             let nonPass = nonOmnibox.filter { $0.role != "AXSecureTextField" }
             chosen = nonPass.first(where: { el in
                 let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
                 return ["phone", "mobile", "tel"].contains(where: { text.contains($0) })
+            }) ?? (nonPass.count == 1 ? nonPass[0] : nil)
+        } else if hint == "handle" || hint == "username" {
+            let nonPass = nonOmnibox.filter { $0.role != "AXSecureTextField" }
+            chosen = nonPass.first(where: { el in
+                let text = (el.label + " " + (el.placeholder ?? "")).lowercased()
+                return ["username", "handle", "identifier", "email", "login"].contains(where: { text.contains($0) })
             }) ?? (nonPass.count == 1 ? nonPass[0] : nil)
         } else {
             chosen = nonOmnibox.first(where: {
@@ -783,11 +852,29 @@ public final class CuaAccessibilityAdapter: SurfaceDriverProtocol, @unchecked Se
             throw RefusalReason.missingCapabilityOrSource
         }
         if isBrowser {
-            let resp = callCua("type_text", args: [
-                "target": targetObj, "element_token": token, "text": value, "delivery_mode": "foreground"
-            ])
-            guard isCuaActionAccepted(resp) else {
-                throw RefusalReason.readbackFailed
+            let existingTrimmed = (target.value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let desiredTrimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let alreadyMatches = hint != "code"
+                && !existingTrimmed.isEmpty
+                && existingTrimmed.caseInsensitiveCompare(desiredTrimmed) == .orderedSame
+            if !alreadyMatches {
+                if hint != "code" && !existingTrimmed.isEmpty {
+                    _ = callCua("click", args: [
+                        "target": targetObj, "element_token": token, "delivery_mode": "foreground"
+                    ])
+                    _ = callCua("hotkey", args: [
+                        "target": targetObj, "keys": ["command", "a"], "delivery_mode": "foreground"
+                    ])
+                    _ = callCua("press_key", args: [
+                        "target": targetObj, "key": "backspace", "delivery_mode": "foreground"
+                    ])
+                }
+                let resp = callCua("type_text", args: [
+                    "target": targetObj, "element_token": token, "text": value, "delivery_mode": "foreground"
+                ])
+                guard isCuaActionAccepted(resp) else {
+                    throw RefusalReason.readbackFailed
+                }
             }
             if roleHint.lowercased() != "code" {
                 // Dismiss any floating OS/iCloud Passwords AutoFill popup that may cover the submit button below.

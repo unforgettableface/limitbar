@@ -155,12 +155,29 @@ public enum ChallengeClassifier {
             )
         }
 
-        // 5. Passkey / WebAuthn / Touch ID / Phone prompt user presence -> human required, preserve platform boundary.
-        // Require CoreAuthUI or an active user-presence prompt (not a passive secondary "Continue with Passkey" link
-        // alongside an email/password/OTP form or a multi-method "Choose how you want to sign in" selector).
+        // 4C. Owner-presence MFA (Authenticator app / TOTP / backup code / hardware token).
+        // Must stop cleanly for the owner and never be misclassified as Email/SMS OTP or bypassed.
         let isMethodSelector = matchesAny(corpus, [
             "choose how you want to sign in", "choose an account", "more ways to verify", "select a way to sign in"
         ])
+        if !isMethodSelector && matchesAny(corpus, [
+            "authenticator app", "authentication app", "from your authenticator",
+            "google authenticator", "totp", "two-factor authentication app",
+            "multi-factor authentication app", "enter a backup code", "use a backup code",
+            "backup code", "recovery code", "hardware token", "yubikey"
+        ]) {
+            return ClassificationDecision(
+                authState: .humanRequired,
+                challengeKind: .mfaOwnerPresence,
+                grantClassification: .routineVerification,
+                refusalReason: .ownerPresenceRequired,
+                preparedHumanStep: "Complete the authenticator app, backup code, or MFA challenge for \(capability.displayName) in \(observation.appName) (\(PorterRedactor.redact(observation.windowTitle))); Porter will resume automatically."
+            )
+        }
+
+        // 5. Passkey / WebAuthn / Touch ID / Phone prompt user presence -> human required, preserve platform boundary.
+        // Require CoreAuthUI or an active user-presence prompt (not a passive secondary "Continue with Passkey" link
+        // alongside an email/password/OTP form or a multi-method "Choose how you want to sign in" selector).
         let hasActiveTextOrOTPField = observation.elements.contains {
             ($0.role == "AXTextField" || $0.role == "AXSecureTextField")
                 && !$0.label.lowercased().contains("address and search")
@@ -342,7 +359,7 @@ public enum ChallengeClassifier {
         }
         let hasEmailSignInField = observation.elements.contains { el in
             (el.role == "AXTextField" || el.inputType?.lowercased() == "email" || el.inputType?.lowercased() == "text")
-                && matchesAny(el.label.lowercased() + " " + (el.placeholder ?? "").lowercased(), ["email", "username", "phone"])
+                && matchesAny(el.label.lowercased() + " " + (el.placeholder ?? "").lowercased(), ["email", "username", "phone", "identifier"])
         } && matchesAny(corpus, ["sign in", "log in", "continue with email", "continue"])
 
         if hasPasswordField || hasEmailSignInField {
@@ -354,14 +371,16 @@ public enum ChallengeClassifier {
         }
 
         // 9. Authenticated existing session readback.
-        // Guard multi-origin capabilities so secondary identity origins (e.g. accounts.google.com, oauth.ring.com)
-        // never satisfy the destination's authenticated surface markers.
+        // Guard multi-origin and generic-web capabilities so secondary identity origins (e.g. accounts.google.com,
+        // oauth.ring.com, accounts.openrouter.ai, clerk.openrouter.ai) or missing origins never satisfy authenticated readback.
         let originSatisfiesPrimary: Bool = {
+            if let contract = capability.webContract {
+                guard let rawOrigin = observation.urlOrigin, !rawOrigin.isEmpty else { return false }
+                return contract.isAuthenticatedOrigin(rawOrigin)
+            }
             guard capability.allowedOrigins.count > 1,
                   let rawOrigin = observation.urlOrigin, !rawOrigin.isEmpty else { return true }
-            let normObserved = ProviderCapability.normalizeOrigin(rawOrigin)
-            let allowedAuth = capability.authenticatedOrigins ?? capability.allowedOrigins.prefix(1).map { $0 }
-            return allowedAuth.contains { ProviderCapability.normalizeOrigin($0) == normObserved }
+            return capability.isAuthenticatedOrigin(rawOrigin)
         }()
         if originSatisfiesPrimary, case .surfaceMarkers(let authMarkers, let signedOutMarkers) = capability.readbackSpec {
             let signedOutHit = matchesAny(corpus, signedOutMarkers)
