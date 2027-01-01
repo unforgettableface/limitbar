@@ -479,30 +479,62 @@ extension PorterEngine {
         let started = Date()
         let wait = min(max(maxWaitSeconds, 1), 600)
         let payload: ContinuationTokenPayload
+        let expected = expectedSessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matchesExpected(_ p: ContinuationTokenPayload) -> Bool {
+            guard let expected, !expected.isEmpty else { return true }
+            return expected == p.sessionID
+        }
         switch await vault.validateContinuationToken(token, callerAgent: callerAgent, destination: destination) {
         case .valid(let p):
+            guard matchesExpected(p) else {
+                return await refuseContinuation(reason: .continuationInvalid, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
+            }
             payload = p
         case .refused(let reason, let p):
-            // TTL: an expired bound continuation still finalizes (and cleans up) its own session.
-            if reason == .sessionExpired, let p, p.callerAgent == callerAgent,
-               let state = loadPendingState(sessionID: p.sessionID), state.receiptID == p.receiptID {
-                return await expirePendingState(state)
+            // Only a correctly signed token with matching caller and origin can reach the expiry path.
+            guard reason == .sessionExpired, let p, p.callerAgent == callerAgent else {
+                return await refuseContinuation(reason: reason, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
             }
-            // An expired token for a call that already ended still returns that call's own receipt.
-            if reason == .sessionExpired, let p, p.callerAgent == callerAgent,
-               let receipt = await vault.loadReceipt(id: p.receiptID),
-               receipt.sessionID == p.sessionID, receipt.callerAgent == p.callerAgent {
-                let binding = CallBinding(payload: p)
+            // A caller-supplied session constraint applies BEFORE any cleanup or terminal readback.
+            guard matchesExpected(p) else {
+                return await refuseContinuation(reason: .continuationInvalid, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
+            }
+            func matchesPending(_ state: PendingChallengeState) -> Bool {
+                state.receiptID == p.receiptID && state.callerAgent == p.callerAgent
+                    && state.capabilityID == p.capabilityID && state.destination == p.destination
+                    && state.accountAlias == p.accountAlias
+                    && (p.accountAlias == nil || state.accountCommitment == p.accountCommitment)
+            }
+            let binding = CallBinding(payload: p)
+            if let state = loadPendingState(sessionID: p.sessionID) {
+                guard matchesPending(state) else {
+                    return await refuseContinuation(reason: .continuationInvalid, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
+                }
+                // The token's TTL is not proof that the retained session itself has expired.
+                guard isPendingStateExpired(state) else {
+                    return await refuseContinuation(reason: .sessionExpired, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
+                }
+                guard let lease = acquireContinuationLease(sessionID: p.sessionID, ttl: TimeInterval(wait) + Self.continuationLeaseGrace) else {
+                    return await inProgressObservation(binding)
+                }
+                defer { releaseContinuationLease(sessionID: p.sessionID, owner: lease) }
+                // Re-read after obtaining the same lease used by valid continuations.
+                guard let current = loadPendingState(sessionID: p.sessionID), matchesPending(current),
+                      isPendingStateExpired(current) else {
+                    return await refuseContinuation(reason: .sessionExpired, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
+                }
+                return await expirePendingState(current)
+            }
+            // An expired token for a finished call may read only its own matching receipt.
+            if let receipt = await vault.loadReceipt(id: p.receiptID),
+               receipt.sessionID == p.sessionID, receipt.callerAgent == p.callerAgent,
+               receipt.destination == p.destination {
                 if receipt.status == .authenticated {
                     return await recoveredAuthenticated(receipt, binding: binding)
                 }
                 return terminalResult(receipt, binding: binding)
             }
-            return await refuseContinuation(reason: reason, payload: p, callerAgent: callerAgent, destination: destination, token: token, started: started)
-        }
-        if let expected = expectedSessionID?.trimmingCharacters(in: .whitespacesAndNewlines), !expected.isEmpty,
-           expected != payload.sessionID {
-            return await refuseContinuation(reason: .continuationInvalid, payload: payload, callerAgent: callerAgent, destination: destination, token: token, started: started)
+            return await refuseContinuation(reason: reason, payload: nil, callerAgent: callerAgent, destination: destination, token: token, started: started)
         }
         let capability = resolveCapability(destination: payload.capabilityID, appBundleID: payload.appBundleID)
         guard capability.id == payload.capabilityID,
