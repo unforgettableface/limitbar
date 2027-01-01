@@ -565,7 +565,7 @@ public enum ModelChartMode: String, Codable, CaseIterable, Sendable, Identifiabl
 }
 
 public enum ModelWorkspaceScope: String, Codable, CaseIterable, Sendable, Identifiable {
-    case overview, compare, releases, value, discover
+    case overview, compare, releases, value, discover, saved
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -574,6 +574,7 @@ public enum ModelWorkspaceScope: String, Codable, CaseIterable, Sendable, Identi
         case .releases: "Releases"
         case .value: "Value"
         case .discover: "Catalog"
+        case .saved: "Saved"
         }
     }
     public var symbol: String {
@@ -583,6 +584,7 @@ public enum ModelWorkspaceScope: String, Codable, CaseIterable, Sendable, Identi
         case .releases: "sparkles"
         case .value: "dollarsign.circle"
         case .discover: "magnifyingglass"
+        case .saved: "bookmark"
         }
     }
 }
@@ -666,6 +668,9 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
     public var publishedProviderIDs: Set<String>? = nil
     public var publishedComparisonIDs: [String]? = nil
     public var publishedLens: PublishedBenchmarkLens = .overall
+    /// Per-model-family preferred reasoning tier. One row per family by default;
+    /// explicit extra variants can still be added for side-by-side effort comparisons.
+    public var preferredReasoningTierByFamily: [String: CanonicalReasoningTier] = [:]
 
     public init() {}
 
@@ -675,7 +680,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         case defaultSortMetricID, defaultChartMode, defaultScope, chartViewports
         case workloads, selectedWorkloadID, providerLinks, acknowledgedDigestIDs, councilEndpointURL
         case rosterInitializedFromProviders, disabledReasoningTiers, rememberedProviderModels
-        case publishedProviderIDs, publishedComparisonIDs, publishedLens
+        case publishedProviderIDs, publishedComparisonIDs, publishedLens, preferredReasoningTierByFamily
     }
 
     public init(from decoder: Decoder) throws {
@@ -707,6 +712,7 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         publishedProviderIDs = try c.decodeIfPresent(Set<String>.self, forKey: .publishedProviderIDs)
         publishedComparisonIDs = try c.decodeIfPresent([String].self, forKey: .publishedComparisonIDs)
         publishedLens = (try? c.decode(PublishedBenchmarkLens.self, forKey: .publishedLens)) ?? .overall
+        preferredReasoningTierByFamily = try c.decodeIfPresent([String: CanonicalReasoningTier].self, forKey: .preferredReasoningTierByFamily) ?? [:]
     }
 
     public var activeWorkload: RepresentativeWorkload {

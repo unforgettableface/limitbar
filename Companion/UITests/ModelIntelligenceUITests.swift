@@ -69,7 +69,10 @@ final class ModelIntelligenceUITests: XCTestCase {
         app.buttons["benchmark-edit-m2"].tap()
         let effort = app.sliders["benchmark-effort-slider"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
-        effort.adjust(toNormalizedSliderPosition: 1)
+        // Slider adjust is best-effort; retry until the top effort sticks.
+        for _ in 0..<3 where effort.value as? String != "High" {
+            effort.adjust(toNormalizedSliderPosition: 1)
+        }
         XCTAssertEqual(effort.value as? String, "High")
         app.buttons["benchmark-close-picker"].tap()
         XCTAssertTrue(app.buttons["benchmark-edit-m3"].waitForExistence(timeout: 5))
@@ -81,7 +84,10 @@ final class ModelIntelligenceUITests: XCTestCase {
         setSwitch(applyTarget, to: true)
         let scoreFloor = app.sliders["benchmark-score-floor"]
         XCTAssertTrue(scoreFloor.waitForExistence(timeout: 5), "Enabled score target must expose its slider")
-        scoreFloor.adjust(toNormalizedSliderPosition: 1)
+        // Mid-range keeps every fixture score below the floor; slider adjust is best-effort.
+        for _ in 0..<3 where !app.staticTexts["Below target"].exists {
+            scoreFloor.adjust(toNormalizedSliderPosition: 0.5)
+        }
         XCTAssertTrue(app.staticTexts["Below target"].waitForExistence(timeout: 5))
         setSwitch(applyTarget, to: false)
         XCTAssertTrue(app.staticTexts["Below target"].waitForNonExistence(timeout: 5))
@@ -125,7 +131,8 @@ final class ModelIntelligenceUITests: XCTestCase {
         let expected = enabled ? "1" : "0"
         XCTAssertTrue(control.waitForExistence(timeout: 5), file: file, line: line)
         guard control.exists else { return }
-        if control.value as? String != expected {
+        // The thumb coordinate tap is best-effort; retry until the value flips.
+        for _ in 0..<3 where control.value as? String != expected {
             control.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         }
         let changed = NSPredicate(format: "value == %@", expected)

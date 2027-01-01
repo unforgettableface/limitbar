@@ -363,6 +363,8 @@ final class ModelIntelligenceStore: ObservableObject {
     private var suppressPersist = false
     private var lastAttempt: Date?
     private var lastCouncilSyncAttempt: Date?
+    private var historyLoad: Task<AACatalogHistory?, Never>?
+    private var historyGeneration = UUID()
 
     @Published var preferences: ModelIntelligencePreferences {
         didSet {
@@ -386,7 +388,8 @@ final class ModelIntelligenceStore: ObservableObject {
     @Published private(set) var lastCouncilSyncDate: Date?
     @Published var issue: String?
 
-    init(overrideDirectory: URL? = nil, forceDemo: Bool = false) {
+    init(overrideDirectory: URL? = nil, forceDemo: Bool = false,
+         historyLoader: (@Sendable () async -> AACatalogHistory?)? = nil) {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         let cliDir: URL? = {
@@ -408,22 +411,58 @@ final class ModelIntelligenceStore: ObservableObject {
         // Initialize @Published properties directly without firing didSet disk writes at launch.
         let loadedPrefs = storage.load("preferences.json", as: ModelIntelligencePreferences.self) ?? .init()
         let loadedCatalog = storage.load("catalog.json", as: AACatalog.self)
-        let loadedHistory = storage.load("history.json", as: AACatalogHistory.self) ?? AACatalogHistory(snapshots: loadedCatalog.map { [$0] } ?? [])
         let loadedCouncil = storage.load("council.json", as: CouncilBenchmarkReport.self)
 
         _preferences = Published(initialValue: loadedPrefs)
         _catalog = Published(initialValue: loadedCatalog)
-        _history = Published(initialValue: loadedHistory)
+        // History holds up to 20 full catalog snapshots; decoding it synchronously at launch
+        // stalls first paint, so it loads off the main actor right after init.
+        _history = Published(initialValue: AACatalogHistory(snapshots: loadedCatalog.map { [$0] } ?? []))
         _council = Published(initialValue: loadedCouncil)
         _hasCouncilBookmark = Published(initialValue: storage.exists("council-bookmark.dat"))
         _configured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.aaService) != nil))
         _councilTokenConfigured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.councilService, account: "token") != nil))
+
+        historyLoad = Task.detached(priority: .userInitiated) {
+            if let historyLoader { return await historyLoader() }
+            return storage.load("history.json", as: AACatalogHistory.self)
+        }
+        Task { [weak self] in await self?.finishHistoryLoading() }
 
         #if DEBUG
         if demoArg {
             activateDemoCatalog()
         }
         #endif
+    }
+
+    /// All history writers await the same decode. The generation check also rejects a
+    /// late completion after demo entry/exit, so it cannot overwrite a newer state.
+    func finishHistoryLoading() async {
+        guard let load = historyLoad else { return }
+        let generation = historyGeneration
+        let decoded = await load.value
+        guard generation == historyGeneration, historyLoad != nil, !isDemoCatalog else { return }
+        historyLoad = nil
+        if let decoded { history = decoded }
+        if let catalog, history.snapshots.last.map({ $0.fetchedAt <= catalog.fetchedAt }) ?? true {
+            history.record(catalog)
+        }
+    }
+
+    /// The refresh commit is serialized behind hydration, not behind first paint.
+    /// Internal so the storage race can be exercised with synthetic snapshots offline.
+    func cacheCatalog(_ snapshot: AACatalog) async throws {
+        let generation = historyGeneration
+        await finishHistoryLoading()
+        guard generation == historyGeneration, !isDemoCatalog else { return }
+        var nextHistory = history
+        let changed = nextHistory.record(snapshot)
+        try files.save(snapshot, "catalog.json")
+        if changed { try files.save(nextHistory, "history.json") }
+        history = nextHistory
+        catalog = snapshot
+        isOfflineCached = false
     }
 
     // MARK: Derived Intelligence
@@ -448,6 +487,9 @@ final class ModelIntelligenceStore: ObservableObject {
     func activateDemoCatalog() {
         let demo = ModelIntelligenceDemoData.build()
         suppressPersist = true
+        historyGeneration = UUID()
+        historyLoad?.cancel()
+        historyLoad = nil
         isDemoCatalog = true
         catalog = demo.current
         history = AACatalogHistory(snapshots: [demo.previous, demo.current])
@@ -531,6 +573,7 @@ final class ModelIntelligenceStore: ObservableObject {
         }
         lastAttempt = .now
         refreshing = true
+        let generation = historyGeneration
         defer { refreshing = false }
 
         let config = URLSessionConfiguration.ephemeral
@@ -570,14 +613,8 @@ final class ModelIntelligenceStore: ObservableObject {
                         fetchedAt: .now,
                         indexVersion: result.intelligence_index_version
                     )
-                    try files.save(snapshot, "catalog.json")
-                    var nextHistory = history
-                    if nextHistory.record(snapshot) {
-                        try files.save(nextHistory, "history.json")
-                        history = nextHistory
-                    }
-                    catalog = snapshot
-                    isOfflineCached = false
+                    guard generation == historyGeneration, !isDemoCatalog else { return }
+                    try await cacheCatalog(snapshot)
                     await syncCouncilIfAvailable(force: false)
                     return
                 }
@@ -836,6 +873,7 @@ final class ModelIntelligenceStore: ObservableObject {
             catalog: catalog,
             activeReadings: activeReadings,
             disabledTiers: preferences.disabledReasoningTiers,
+            preferredTiers: preferences.preferredReasoningTierByFamily,
             primaryMetricID: primaryID
         )
         preferences.roster = auto.roster
@@ -851,6 +889,7 @@ final class ModelIntelligenceStore: ObservableObject {
             catalog: catalog,
             activeReadings: activeReadings,
             disabledTiers: preferences.disabledReasoningTiers,
+            preferredTiers: preferences.preferredReasoningTierByFamily,
             primaryMetricID: primaryID
         )
         preferences.roster = auto.roster
@@ -873,6 +912,14 @@ final class ModelIntelligenceStore: ObservableObject {
     func toggleVariantModel(_ model: AAModel) {
         var copy = preferences
         RosterHierarchyBuilder.toggleVariant(model, preferences: &copy)
+        preferences = copy
+    }
+
+    /// Sets a model family's preferred reasoning tier; when the family is rostered, the
+    /// rostered sibling variants are swapped for exactly this variant.
+    func setFamilyReasoningVariant(_ variant: AAModel, family: RosterHierarchyBuilder.FamilyNode) {
+        var copy = preferences
+        RosterHierarchyBuilder.selectFamilyVariant(variant, family: family, preferences: &copy)
         preferences = copy
     }
 

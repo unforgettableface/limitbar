@@ -11,6 +11,23 @@ struct ModelIntelligenceTests {
         """.utf8))
     }
 
+    @Test func comparisonVariantSwitchKeepsDefaultsAndExistingColumns() {
+        var prefs = ModelIntelligencePreferences()
+        let defaults = ["high", "other"]
+        let switched = PublishedComparisonSelection.replacing("high", with: "low", in: prefs.publishedComparisonIDs ?? defaults)
+        #expect(switched == ["low", "other"])
+        #expect(prefs.publishedComparisonIDs == nil)
+        prefs.publishedComparisonIDs = switched
+        #expect(PublishedComparisonSelection.replacing("low", with: "other", in: switched) == ["other", "low"])
+        #expect(PublishedComparisonSelection.replacing("low", with: "low", in: switched) == switched)
+        #expect(PublishedComparisonSelection.replacing("missing", with: "new", in: switched) == switched)
+        #expect(prefs.roster.isEmpty && prefs.comparisons.isEmpty)
+        #expect(!PublishedComparisonSelection.canReplace("guest", with: "low", in: switched, guestID: "guest"))
+        #expect(!PublishedComparisonSelection.canReplace("low", with: "guest", in: switched, guestID: "guest"))
+        #expect(PublishedComparisonSelection.canReplace("guest", with: "new", in: switched, guestID: "guest"))
+        #expect(PublishedComparisonSelection.canReplace("low", with: "other", in: switched, guestID: "guest"))
+    }
+
     @Test func variantsAndMissing() throws {
         let p = try page()
         #expect(p.pagination.has_more)
@@ -313,9 +330,10 @@ struct ModelIntelligenceTests {
         ]
         let catalog = AACatalog(models: models, fetchedAt: now, indexVersion: 5.1)
 
-        // 1. Auto-selection picks Claude, ChatGPT, Gemini (excluding DeepSeek, Fable, Ultra, and XHigh)
+        // 1. Auto-selection picks one preferred variant per family for Claude, ChatGPT, Gemini
+        //    (excluding DeepSeek, Fable, Ultra, and the disabled XHigh tier)
         let auto = RosterHierarchyBuilder.autoSelectedRoster(catalog: catalog, activeReadings: active)
-        #expect(auto.roster == ["opus-med", "opus-high", "sol-med", "gem-pro"])
+        #expect(auto.roster == ["opus-high", "sol-med", "gem-pro"])
         #expect(auto.baselineID == "opus-high")
 
         var prefs = ModelIntelligencePreferences()
@@ -355,5 +373,6 @@ struct ModelIntelligenceTests {
         #expect(decoded.rosterInitializedFromProviders == true)
         #expect(decoded.disabledReasoningTiers == prefs.disabledReasoningTiers)
         #expect(decoded.rememberedProviderModels == prefs.rememberedProviderModels)
+        #expect(decoded.preferredReasoningTierByFamily == prefs.preferredReasoningTierByFamily)
     }
 }

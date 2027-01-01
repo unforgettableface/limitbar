@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var showPaywall = false
     #if DEBUG || ROOMIES_INTERNAL_TEST
     @State private var customizeBenchmarks = false
+    @State private var showAAKey = false
     #endif
     @State private var showManage = false
     @State private var restoring = false
@@ -46,12 +47,14 @@ struct SettingsView: View {
 
                 #if DEBUG || ROOMIES_INTERNAL_TEST
                 if UIDevice.current.userInterfaceIdiom == .phone {
-                    Section("Published Benchmarks") {
+                    Section("Artificial Analysis") {
                         NavigationLink("Benchmark providers") {
                             BenchmarkProviderSettings(modelStore: .shared)
                         }
                         .accessibilityIdentifier("settings-benchmark-providers")
                         Button("Customize Benchmarks") { customizeBenchmarks = true }
+                        Button("API key") { showAAKey = true }
+                            .accessibilityIdentifier("settings-aa-api-key")
                     }
                 }
                 #endif
@@ -125,6 +128,7 @@ struct SettingsView: View {
         .sheet(isPresented: $showPaywall) { PaywallView() }
         #if DEBUG || ROOMIES_INTERNAL_TEST
         .sheet(isPresented: $customizeBenchmarks) { PersonalizeBenchmarksSheet(modelStore: .shared) }
+        .sheet(isPresented: $showAAKey) { AAAPIKeySheet(modelStore: .shared) }
         #endif
     }
 

@@ -350,6 +350,78 @@ struct ModelDetailInspectorView: View {
     }
 }
 
+// MARK: - Artificial Analysis API Key (stored-key state aware)
+
+struct AAAPIKeySheet: View {
+    @ObservedObject var modelStore: ModelIntelligenceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var keyEntry = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if modelStore.configured {
+                    Section {
+                        Label("API key stored on this device", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        if let remaining = modelStore.quotaRemaining {
+                            LabeledContent("Free calls left today", value: "\(remaining)")
+                        }
+                        if let catalog = modelStore.catalog {
+                            LabeledContent("Catalog", value: "AA v\(catalog.indexVersion.formatted()) · \(catalog.fetchedAt.formatted(date: .abbreviated, time: .shortened))")
+                        }
+                    } header: {
+                        Text("Artificial Analysis")
+                    } footer: {
+                        Text("Your free key lives only in this device's Keychain (WhenUnlockedThisDeviceOnly). It is never backed up or synced.")
+                    }
+                } else {
+                    Section {
+                        Link("Create free key", destination: URL(string: "https://artificialanalysis.ai/data-api")!)
+                    } header: {
+                        Text("Connect Artificial Analysis")
+                    } footer: {
+                        Text("Free tier: up to 100 requests per 24h window. Get a key at artificialanalysis.ai, then paste it below.")
+                    }
+                }
+
+                Section {
+                    SecureField(modelStore.configured ? "Replace API key" : "Paste API key", text: $keyEntry)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                    Button("Save key") {
+                        modelStore.assignKey(keyEntry)
+                        keyEntry = ""
+                        if modelStore.configured { dismiss() }
+                    }
+                    .disabled(keyEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if modelStore.configured {
+                        Button("Remove key", role: .destructive) {
+                            modelStore.assignKey("")
+                            dismiss()
+                        }
+                    }
+                } header: {
+                    Text(modelStore.configured ? "Replace or remove" : "Private device key")
+                }
+
+                Section {
+                    Text("Internal personal use only. Catalog & preferences stay local and excluded from backup. API prices are never conflated with subscription fees.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Artificial Analysis")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { keyEntry = ""; dismiss() }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Personalize & Benchmarks Sheet
 
 struct PersonalizeBenchmarksSheet: View {
@@ -853,9 +925,7 @@ struct ProviderModelHierarchyView: View {
                         if let pid = provider.roomiesProviderID {
                             RoomVendorMark(id: pid, size: 20)
                         } else {
-                            Circle()
-                                .fill(Color.secondary.opacity(0.35))
-                                .frame(width: 14, height: 14)
+                            ProviderInitialMark(name: provider.displayName, size: 20)
                         }
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 6) {
@@ -965,6 +1035,37 @@ struct ProviderModelHierarchyView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("family-toggle-\(family.id)")
+
+                if family.hasMultipleVariantsOrTier {
+                    let preferred = RosterHierarchyBuilder.preferredVariant(in: family, preferences: modelStore.preferences)
+                    Menu {
+                        ForEach(family.variants) { variant in
+                            Button {
+                                modelStore.setFamilyReasoningVariant(variant, family: family)
+                            } label: {
+                                if variant.id == preferred.id {
+                                    Label(variant.reasoningVariant.variantLabel ?? "Standard", systemImage: "checkmark")
+                                } else {
+                                    Text(variant.reasoningVariant.variantLabel ?? "Standard")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(preferred.reasoningVariant.variantLabel ?? "Std")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                    }
+                    .accessibilityLabel("Reasoning level for \(family.title)")
+                    .accessibilityIdentifier("family-effort-\(family.id)")
+                }
 
                 if family.hasMultipleVariantsOrTier {
                     Button {

@@ -26,7 +26,6 @@ struct ModelIntelligenceView: View {
     @State private var inspectedModel: AAModel? = nil
 
     @State private var showKey = false
-    @State private var keyEntry = ""
     @State private var showPersonalize = false
     @State private var showProvidersAndTiers = false
     @State private var showCouncilSync = false
@@ -34,10 +33,8 @@ struct ModelIntelligenceView: View {
     @State private var showSnapshots = false
     @State private var showSaveComparison = false
     @State private var saveCompName = ""
-    @State private var showSavedComparisons = false
     @State private var showSaveRoster = false
     @State private var saveRosterName = ""
-    @State private var showSavedRosters = false
     @State private var showBelowFrontier = false
     @State private var quickPickedIDs: Set<String> = []
     @State private var quickBaselineID: String? = nil
@@ -147,7 +144,7 @@ struct ModelIntelligenceView: View {
             )
             .environmentObject(roomies)
         }
-        .sheet(isPresented: $showKey) { apiKeySheet }
+        .sheet(isPresented: $showKey) { AAAPIKeySheet(modelStore: modelStore) }
         .sheet(isPresented: $showBenchmarkProviders) {
             NavigationStack {
                 BenchmarkProviderSettings(modelStore: modelStore, onConfirm: { showBenchmarkProviders = false })
@@ -177,8 +174,6 @@ struct ModelIntelligenceView: View {
         .sheet(isPresented: $showCouncilSync) { CouncilSyncSheet(modelStore: modelStore) }
         .sheet(isPresented: $showWorkloads) { WorkloadEditorSheet(modelStore: modelStore) }
         .sheet(isPresented: $showSnapshots) { SnapshotHistorySheet(modelStore: modelStore) }
-        .sheet(isPresented: $showSavedRosters) { savedRostersSheet }
-        .sheet(isPresented: $showSavedComparisons) { savedComparisonsSheet }
         .sheet(item: $linkModel) { model in councilLinkSheet(model) }
         .alert("Save comparison", isPresented: $showSaveComparison) {
             TextField("Name", text: $saveCompName)
@@ -264,6 +259,7 @@ struct ModelIntelligenceView: View {
                         case .releases: releasesSection(inlineInspector: inlineInspector)
                         case .value: valueSection(inlineInspector: inlineInspector)
                         case .discover: discoverSection(inlineInspector: inlineInspector)
+                        case .saved: savedSection(inlineInspector: inlineInspector)
                         }
                         Color.clear.frame(height: 54)
                     }
@@ -278,7 +274,9 @@ struct ModelIntelligenceView: View {
     }
 
     private var scopeTitle: String {
-        guard usesPublishedDashboard, modelStore.catalog != nil, scope == .overview else { return "Model Intelligence" }
+        guard modelStore.catalog != nil else { return "Model Intelligence" }
+        if scope == .saved { return "Saved" }
+        guard usesPublishedDashboard, scope == .overview else { return "Model Intelligence" }
         return showPublishedRoster ? "Roster & quota" : "Published Benchmarks"
     }
 
@@ -358,9 +356,9 @@ struct ModelIntelligenceView: View {
                 Button("API key", systemImage: "key") { showKey = true }
                 Button("Council evidence & sync", systemImage: "person.badge.shield.checkmark") { showCouncilSync = true }
                 Button("Workloads", systemImage: "dial.medium") { showWorkloads = true }
-                Button("Saved rosters", systemImage: "person.2") { showSavedRosters = true }
-                Button("Saved comparisons", systemImage: "bookmark") { showSavedComparisons = true }
-                Button("Snapshot history", systemImage: "clock.arrow.circlepath") { showSnapshots = true }
+                if !(modelStore.catalog != nil && scope == .overview) {
+                    Button("Saved", systemImage: "bookmark") { scope = .saved }
+                }
                 #if DEBUG
                 Divider()
                 if modelStore.isDemoCatalog {
@@ -647,8 +645,20 @@ struct ModelIntelligenceView: View {
         HStack(spacing: 10) {
             Button("Add Roster") { selection.formUnion(modelStore.preferences.roster) }
                 .buttonStyle(.bordered)
-            Button("Saved") { showSavedComparisons = true }
-                .buttonStyle(.bordered)
+            Menu {
+                if modelStore.preferences.comparisons.isEmpty {
+                    Text("No saved comparisons yet")
+                }
+                ForEach(modelStore.preferences.comparisons) { saved in
+                    Button(saved.name) {
+                        selection = saved.modelIDs
+                        sortMetricID = saved.metric.rawValue
+                    }
+                }
+            } label: {
+                Text("Saved")
+            }
+            .buttonStyle(.bordered)
             Spacer()
             Button("Save") { saveCompName = ""; showSaveComparison = true }
                 .disabled(selection.isEmpty)
@@ -1291,93 +1301,166 @@ struct ModelIntelligenceView: View {
         .padding(.bottom, 6)
     }
 
-    private var apiKeySheet: some View {
-        NavigationStack {
-            Form {
-                Section("Private device key") {
-                    SecureField(modelStore.configured ? "Replace API key" : "Paste API key", text: $keyEntry)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                    Button("Save key") {
-                        modelStore.assignKey(keyEntry)
-                        keyEntry = ""
-                        showKey = false
-                    }
-                    .disabled(keyEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if modelStore.configured {
-                        Button("Remove key", role: .destructive) {
-                            modelStore.assignKey("")
-                            showKey = false
+    // MARK: - 6. Saved (Unified rosters, comparisons, history & reference)
+
+    @ViewBuilder
+    private func savedSection(inlineInspector: Bool) -> some View {
+        let comparisons = modelStore.preferences.comparisons
+        let rosters = modelStore.preferences.savedRosters ?? []
+        let hasAnything = !comparisons.isEmpty || !rosters.isEmpty
+            || !modelStore.preferences.roster.isEmpty || modelStore.preferences.baselineModelID != nil
+
+        if !hasAnything {
+            VStack(spacing: 10) {
+                Image(systemName: "bookmark").font(.title).foregroundStyle(.secondary)
+                Text("Nothing saved yet")
+                    .font(.subheadline.weight(.semibold))
+                Text("Save a comparison from Compare, a roster from Overview, or pick a reference baseline to keep it here.")
+                    .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity)
+            .phoneGlassCard(cornerRadius: 18)
+        } else {
+            if !comparisons.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Saved comparisons")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    ForEach(comparisons) { saved in
+                        HStack(spacing: 10) {
+                            Image(systemName: "rectangle.split.2x1")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(saved.name).font(.subheadline.weight(.semibold))
+                                Text("\(saved.modelIDs.count) models · \(saved.metric.title)")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Apply") {
+                                selection = saved.modelIDs
+                                sortMetricID = saved.metric.rawValue
+                                scope = .compare
+                            }
+                            .font(.caption.weight(.semibold))
+                            Button {
+                                modelStore.preferences.comparisons.removeAll { $0.id == saved.id }
+                            } label: {
+                                Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
+                        .padding(12)
+                        .phoneGlassCard(cornerRadius: 14)
                     }
                 }
-                Section {
-                    Link("Create free key", destination: URL(string: "https://artificialanalysis.ai/data-api")!)
+            }
+
+            if !rosters.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Saved rosters")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    ForEach(rosters) { saved in
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.2")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(saved.name).font(.subheadline.weight(.semibold))
+                                Text("\(saved.modelIDs.count) variants")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Apply") {
+                                modelStore.preferences.roster = saved.modelIDs
+                                if let b = saved.baselineModelID { modelStore.preferences.baselineModelID = b }
+                                scope = .overview
+                            }
+                            .font(.caption.weight(.semibold))
+                            Button {
+                                var items = modelStore.preferences.savedRosters ?? []
+                                items.removeAll { $0.id == saved.id }
+                                modelStore.preferences.savedRosters = items
+                            } label: {
+                                Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(12)
+                        .phoneGlassCard(cornerRadius: 14)
+                    }
                 }
-                Section {
-                    Text("Internal personal use only. Stored exclusively in this device's Keychain (WhenUnlockedThisDeviceOnly). Catalog & preferences stay local and excluded from backup. Free tier: up to 100 requests per 24h window. API prices are never conflated with subscription fees.")
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text("History & reference")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+
+            Button { showSnapshots = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                    Text("Snapshot history")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("\(modelStore.history.snapshots.count) snapshots")
                         .font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 14)
             }
-            .navigationTitle("Artificial Analysis")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { keyEntry = ""; showKey = false }
-                }
-            }
-        }
-    }
+            .buttonStyle(.plain)
 
-    private var savedRostersSheet: some View {
-        NavigationStack {
-            List {
-                ForEach(modelStore.preferences.savedRosters ?? []) { saved in
-                    Button {
-                        modelStore.preferences.roster = saved.modelIDs
-                        if let b = saved.baselineModelID { modelStore.preferences.baselineModelID = b }
-                        scope = .overview
-                        showSavedRosters = false
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(saved.name)
-                            Text("\(saved.modelIDs.count) variants").font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Image(systemName: "scope").foregroundStyle(.secondary)
+                Text("Reference baseline")
+                    .font(.subheadline)
+                Spacer()
+                Menu {
+                    Button("None") { modelStore.preferences.baselineModelID = nil }
+                    ForEach(rosterModels) { m in
+                        Button {
+                            modelStore.setBaseline(m.id)
+                        } label: {
+                            if modelStore.preferences.baselineModelID == m.id {
+                                Label(m.name, systemImage: "checkmark")
+                            } else {
+                                Text(m.name)
+                            }
                         }
                     }
-                }
-                .onDelete { offsets in
-                    var items = modelStore.preferences.savedRosters ?? []
-                    items.remove(atOffsets: offsets)
-                    modelStore.preferences.savedRosters = items
-                }
-            }
-            .navigationTitle("Saved Rosters")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSavedRosters = false } } }
-        }
-    }
-
-    private var savedComparisonsSheet: some View {
-        NavigationStack {
-            List {
-                ForEach(modelStore.preferences.comparisons) { saved in
-                    Button {
-                        selection = saved.modelIDs
-                        sortMetricID = saved.metric.rawValue
-                        scope = .compare
-                        showSavedComparisons = false
-                    } label: {
-                        VStack(alignment: .leading) {
-                            Text(saved.name)
-                            Text("\(saved.modelIDs.count) variants · \(saved.metric.title)")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(baselineModel?.name ?? "None")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .onDelete { modelStore.preferences.comparisons.remove(atOffsets: $0) }
+                .accessibilityLabel("Reference baseline")
             }
-            .navigationTitle("Saved Comparisons")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSavedComparisons = false } } }
+            .padding(12)
+            .phoneGlassCard(cornerRadius: 14)
+
+            Button { showPersonalize = true } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(.secondary)
+                    Text("Benchmarks & personalization")
+                        .font(.subheadline)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+                .padding(12)
+                .phoneGlassCard(cornerRadius: 14)
+            }
+            .buttonStyle(.plain)
         }
     }
 
