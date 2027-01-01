@@ -516,6 +516,16 @@ public extension WebAuthAdapter {
             salt: salt,
             expectedCommitment: expectedAccountCommitment
         )
+        if detected.ambiguous {
+            return WebAuthenticatedReadback(
+                verified: false,
+                origin: normOrigin,
+                routePath: routePath,
+                accountVerified: false,
+                refusalReason: .accountMismatch,
+                summary: "Signed-in account evidence is ambiguous or incomplete"
+            )
+        }
         if let expected = expectedAccountCommitment,
            let observedCommit = detected.commitment,
            !expected.isEmpty, !observedCommit.isEmpty,
@@ -646,71 +656,61 @@ public extension WebAuthAdapter {
         )
     }
 
-    /// Extracts an authenticated account commitment & mask strictly from non-input surface elements
-    /// or enriched observation metadata — never from unsubmitted text input values.
+    /// Reads one explicitly identified signed-in account from its own rendered web element.
+    /// Aggregate page text and legacy inferred metadata have no account-region provenance, so neither
+    /// can prove authentication. The expected account never selects among conflicting candidates.
     func extractNonInputAccountReadback(
         from observation: SurfaceObservation,
         salt: String,
-        expectedCommitment: String? = nil
-    ) -> (commitment: String?, mask: String?) {
-        if let commit = observation.detectedAccountCommitment, !commit.isEmpty {
-            return (commit, observation.detectedAccountMask)
-        }
-        if let raw = observation.detectedAccountRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-            let inferred = PorterVault.inferIdentifierKind(raw)
-            let canonical = WebIdentifierReadbackVerifier.canonicalizeIdentifier(raw, kind: inferred)
-            let commit = PorterRedactor.commitment(namespace: "acct", salt: salt, secret: canonical)
-            return (commit, observation.detectedAccountMask ?? PorterRedactor.maskAccount(raw))
-        }
-        // Scan strictly non-input UI text so typed login inputs can never spoof authenticated account readback.
-        let nonInputText = observation.elements
-            .filter { $0.role != "AXTextField" && $0.role != "AXSecureTextField" && $0.role != "AXTextArea" }
-            .map { [$0.label, $0.value ?? ""].joined(separator: " ") }
-            .joined(separator: " ")
-        let candidateSource = nonInputText + " " + observation.pageText
-        let candidates = extractVisibleAccountsFromAuthenticatedSurface(candidateSource)
-        if let expected = expectedCommitment, !expected.isEmpty {
-            for raw in candidates {
-                let commit = PorterRedactor.commitment(namespace: "acct", salt: salt, secret: raw.lowercased())
-                if commit == expected {
-                    return (commit, PorterRedactor.maskAccount(raw))
-                }
-            }
-        }
-        if let first = candidates.first {
-            let commit = PorterRedactor.commitment(namespace: "acct", salt: salt, secret: first.lowercased())
-            return (commit, PorterRedactor.maskAccount(first))
-        }
-        return (nil, observation.detectedAccountMask)
-    }
-
-    private func extractVisibleAccountsFromAuthenticatedSurface(_ text: String) -> [String] {
-        var found: [String] = []
-        var seen = Set<String>()
+        expectedCommitment _: String? = nil
+    ) -> (commitment: String?, mask: String?, ambiguous: Bool) {
+        let textRoles: Set<String> = ["AXStaticText", "AXHeading"]
+        let controlRoles: Set<String> = ["AXButton", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXLink"]
+        var candidates = Set<String>()
         let placeholders: Set<String> = ["name@example.com", "you@example.com", "user@example.com", "email@example.com"]
-        if let regex = try? NSRegularExpression(pattern: #"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b"#) {
-            let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
-            for match in matches {
-                if let r = Range(match.range(at: 1), in: text) {
-                    let candidate = String(text[r]).lowercased()
-                    if !placeholders.contains(candidate), seen.insert(candidate).inserted {
-                        found.append(candidate)
-                    }
+        let signedInPrefix = #"(?:signed in as|logged in as|signed-in account|current signed-in account)"#
+        let menuPrefix = #"(?:account menu|user menu|profile menu)"#
+        let identifier = #"([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|@?[A-Za-z0-9][A-Za-z0-9._\-]{1,38})"#
+
+        for element in observation.elements where element.inWebContent && element.enabled {
+            let isText = textRoles.contains(element.role)
+            let isControl = controlRoles.contains(element.role)
+            guard isText || isControl else { continue }
+            // Never join siblings, page text or input-derived values to an account label.
+            let texts = Set([element.label, isText ? (element.value ?? "") : ""])
+            let prefix = isControl ? "(?:\(signedInPrefix)|\(menuPrefix))" : signedInPrefix
+            guard let marker = try? NSRegularExpression(pattern: "(?i)^\(prefix)(?:\\s|:|$)"),
+                  let complete = try? NSRegularExpression(pattern: "(?i)^\(prefix)\\s*[:–—-]?\\s+\(identifier)\\s*$") else {
+                return (nil, nil, true)
+            }
+            for rawText in texts {
+                let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                let range = NSRange(text.startIndex..., in: text)
+                guard marker.firstMatch(in: text, range: range) != nil else { continue }
+                // A bare menu button identifies navigation, not an account declaration.
+                if isControl && ["account menu", "user menu", "profile menu"].contains(text.lowercased()) {
+                    continue
                 }
+                // A recognized identity element with partial/multiple identifiers is not missing evidence.
+                // It is ambiguous evidence and must prevent prior pre-submit proof from bypassing it.
+                guard let match = complete.firstMatch(in: text, range: range),
+                      let identifierRange = Range(match.range(at: 1), in: text) else {
+                    return (nil, nil, true)
+                }
+                let raw = String(text[identifierRange])
+                let kind = raw.hasPrefix("@") ? "handle" : PorterVault.inferIdentifierKind(raw)
+                let canonical = WebIdentifierReadbackVerifier.canonicalizeIdentifier(raw, kind: kind)
+                guard contract.accountContract.accepts(kind: kind), !placeholders.contains(canonical) else {
+                    return (nil, nil, true)
+                }
+                candidates.insert(canonical)
             }
         }
-        if let regex = try? NSRegularExpression(pattern: #"(?i)\b(?:signed in as|logged in as|account:|manage account)\s+@?([A-Za-z0-9][A-Za-z0-9._-]{1,38})\b"#) {
-            let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
-            for match in matches {
-                if let r = Range(match.range(at: 1), in: text) {
-                    let candidate = String(text[r]).lowercased()
-                    if seen.insert(candidate).inserted {
-                        found.append(candidate)
-                    }
-                }
-            }
+        guard candidates.count == 1, let account = candidates.first else {
+            return (nil, nil, candidates.count > 1)
         }
-        return found
+        return (PorterRedactor.commitment(namespace: "acct", salt: salt, secret: account),
+                PorterRedactor.maskAccount(account), false)
     }
 }
 

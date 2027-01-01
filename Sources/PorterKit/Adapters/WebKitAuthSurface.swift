@@ -150,7 +150,8 @@ public final class PorterWebAuthWindow: NSObject, WKNavigationDelegate, NSWindow
                 placeholder: (e["placeholder"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 autocomplete: (e["autocomplete"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                 inputType: (e["inputType"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                enabled: (e["enabled"] as? Bool) ?? true
+                enabled: (e["enabled"] as? Bool) ?? true,
+                inWebContent: true
             )
         }
         let pageText = (raw["text"] as? String) ?? ""

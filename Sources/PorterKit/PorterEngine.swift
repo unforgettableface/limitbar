@@ -447,7 +447,13 @@ public actor PorterEngine {
         }
 
         // Refuse competing concurrent authentication on the same (destination, account) across tasks & processes.
-        if activeDestinationLocks[lockKey] != nil || !(await acquireCrossProcessLock(lockKey: lockKey, sessionID: sessionID)) {
+        let acquiredDestinationLock: Bool
+        if activeDestinationLocks[lockKey] != nil {
+            acquiredDestinationLock = false
+        } else {
+            acquiredDestinationLock = await acquireCrossProcessLock(lockKey: lockKey, sessionID: sessionID)
+        }
+        if !acquiredDestinationLock {
             return await finalizeFailure(
                 sessionID: sessionID,
                 receiptID: receiptID,
@@ -2528,7 +2534,7 @@ public actor PorterEngine {
                 )
             }
 
-            let obs: SurfaceObservation
+            var obs: SurfaceObservation
             if let preObs = pendingInitialObs {
                 obs = preObs
                 pendingInitialObs = nil
@@ -2558,16 +2564,17 @@ public actor PorterEngine {
             }
 
             // 2. Hard account binding gate (never switch accounts silently).
-            let observedAccountCommit = obs.detectedAccountCommitment
-                ?? adapter.extractNonInputAccountReadback(
-                    from: obs,
-                    salt: salt,
-                    expectedCommitment: boundAccount?.commitment
-                ).commitment
-            if let expected = boundAccount?.commitment,
-               let detected = observedAccountCommit,
-               !expected.isEmpty, !detected.isEmpty,
-               detected != expected {
+            let observedAccount = adapter.extractNonInputAccountReadback(from: obs, salt: salt)
+            // Generic surfaces must not inherit broad page-email inference from the legacy adapters.
+            // Use the same authoritative proof for both classification and final readback.
+            obs.detectedAccountCommitment = observedAccount.commitment
+            obs.detectedAccountMask = observedAccount.mask
+            obs.detectedAccountRaw = nil
+            let accountMismatch = (boundAccount?.commitment).map { expected in
+                guard let detected = observedAccount.commitment else { return false }
+                return !expected.isEmpty && !detected.isEmpty && detected != expected
+            } ?? false
+            if observedAccount.ambiguous || accountMismatch {
                 await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
                 return await finalizeFailure(
                     sessionID: sessionID,
@@ -4251,7 +4258,7 @@ public actor PorterEngine {
                 if isPendingStateExpired(state) {
                     return await expirePendingState(state)
                 }
-                let obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
+                var obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
                 guard let rawOrigin = obs.urlOrigin, !rawOrigin.isEmpty, contract.isOriginAllowed(rawOrigin) else {
                     activeTrackedSurfaces.removeValue(forKey: sessionID)
                     await cleanupSurfaces([tab])
@@ -4268,16 +4275,15 @@ public actor PorterEngine {
                         startedAt: started
                     )
                 }
-                let detectedCommit = obs.detectedAccountCommitment
-                    ?? adapter.extractNonInputAccountReadback(
-                        from: obs,
-                        salt: salt,
-                        expectedCommitment: expectedCommitment
-                    ).commitment
-                if let expected = expectedCommitment,
-                   let detected = detectedCommit,
-                   !expected.isEmpty, !detected.isEmpty,
-                   detected != expected {
+                let observedAccount = adapter.extractNonInputAccountReadback(from: obs, salt: salt)
+                obs.detectedAccountCommitment = observedAccount.commitment
+                obs.detectedAccountMask = observedAccount.mask
+                obs.detectedAccountRaw = nil
+                let accountMismatch = expectedCommitment.map { expected in
+                    guard let detected = observedAccount.commitment else { return false }
+                    return !expected.isEmpty && !detected.isEmpty && detected != expected
+                } ?? false
+                if observedAccount.ambiguous || accountMismatch {
                     activeTrackedSurfaces.removeValue(forKey: sessionID)
                     await cleanupSurfaces([tab])
                     deletePendingState(sessionID: sessionID)
@@ -4908,8 +4914,11 @@ public actor PorterEngine {
         }
 
         // 3. Persisted terminal receipt after restart.
-        let receipt = await vault.loadReceipt(id: record.receiptID)
-            ?? (await vault.listReceipts().first(where: { $0.sessionID == record.sessionID }))
+        var receipt = await vault.loadReceipt(id: record.receiptID)
+        if receipt == nil {
+            let receipts = await vault.listReceipts()
+            receipt = receipts.first(where: { $0.sessionID == record.sessionID })
+        }
         if let receipt {
             if receipt.status == .cancelled {
                 return ScopedAuthResult(
