@@ -1,6 +1,6 @@
-#if DEBUG || ROOMIES_INTERNAL_TEST
 import LimitBarKit
 import SwiftUI
+#if DEBUG || ROOMIES_INTERNAL_TEST
 
 // MARK: - Shared Model Detail & Baseline Inspector (Modal Sheet on iPhone, Pinned Pane on iPad/Duo Book)
 
@@ -518,8 +518,9 @@ struct PersonalizeBenchmarksSheet: View {
     }
 }
 
-// MARK: - Council Sync & Import Sheet
+// MARK: - Council Sync & Import Sheet (Gated until Council ships)
 
+#if ROOMIES_ENABLE_COUNCIL_UI
 struct CouncilSyncSheet: View {
     @ObservedObject var modelStore: ModelIntelligenceStore
     @Environment(\.dismiss) private var dismiss
@@ -614,6 +615,8 @@ struct CouncilSyncSheet: View {
         }
     }
 }
+#endif
+#endif
 
 // MARK: - Representative Workload Editor Sheet
 
@@ -696,6 +699,7 @@ struct WorkloadEditorSheet: View {
     }
 }
 
+#if DEBUG || ROOMIES_INTERNAL_TEST
 // MARK: - Snapshot History Sheet
 
 struct SnapshotHistorySheet: View {

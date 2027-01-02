@@ -1,4 +1,3 @@
-#if DEBUG || ROOMIES_INTERNAL_TEST
 import Foundation
 import LimitBarKit
 import Security
@@ -376,6 +375,13 @@ final class ModelIntelligenceStore: ObservableObject {
     @Published private(set) var catalog: AACatalog?
     @Published private(set) var history: AACatalogHistory
     @Published private(set) var council: CouncilBenchmarkReport?
+    /// Provider-neutral multi-source benchmark snapshot (LiveBench 2.0, Arena, Epoch AI internal, OpenRouter metadata).
+    /// Always scrubbed through `governancePolicy` so public/customer modes never surface Artificial Analysis or unverified third-party rows.
+    @Published private(set) var multiSourceSnapshot: MultiSourceBenchmarkSnapshot
+    @Published private(set) var multiSourceHistory: MultiSourceSnapshotHistory
+    @Published private(set) var refreshingSources: Set<BenchmarkSourceID> = []
+    @Published private(set) var sourceIssues: [BenchmarkSourceID: String] = [:]
+    @Published private(set) var lastMultiSourceRefreshAttempt: Date?
     @Published private(set) var isDemoCatalog = false
     @Published private(set) var configured = false
     @Published private(set) var councilTokenConfigured = false
@@ -387,6 +393,14 @@ final class ModelIntelligenceStore: ObservableObject {
     @Published private(set) var quotaReset: Date?
     @Published private(set) var lastCouncilSyncDate: Date?
     @Published var issue: String?
+
+    /// Customer-facing public governance policy: strictly excludes Artificial Analysis scores/derived indexes
+    /// and unverified third-party rows until explicit written permission is obtained.
+    var governancePolicy: BenchmarkGovernancePolicy {
+        .publicDefault
+    }
+
+    private var multiSourceHistoryLoad: Task<MultiSourceSnapshotHistory?, Never>?
 
     init(overrideDirectory: URL? = nil, forceDemo: Bool = false,
          historyLoader: (@Sendable () async -> AACatalogHistory?)? = nil) {
@@ -412,6 +426,13 @@ final class ModelIntelligenceStore: ObservableObject {
         let loadedPrefs = storage.load("preferences.json", as: ModelIntelligencePreferences.self) ?? .init()
         let loadedCatalog = storage.load("catalog.json", as: AACatalog.self)
         let loadedCouncil = storage.load("council.json", as: CouncilBenchmarkReport.self)
+        let loadedMulti = storage.load("multisource_snapshot.json", as: MultiSourceBenchmarkSnapshot.self)
+            .map { BenchmarkRegistryEngine.scrub($0, policy: .publicDefault) }
+            ?? PermittedBenchmarkFixtures.buildPublicSnapshot()
+        let initialMultiHistory = MultiSourceSnapshotHistory(
+            snapshots: [loadedMulti],
+            releaseHistory: loadedMulti.sourceReleases.mapValues { [$0] }
+        )
 
         _preferences = Published(initialValue: loadedPrefs)
         _catalog = Published(initialValue: loadedCatalog)
@@ -419,6 +440,8 @@ final class ModelIntelligenceStore: ObservableObject {
         // stalls first paint, so it loads off the main actor right after init.
         _history = Published(initialValue: AACatalogHistory(snapshots: loadedCatalog.map { [$0] } ?? []))
         _council = Published(initialValue: loadedCouncil)
+        _multiSourceSnapshot = Published(initialValue: loadedMulti)
+        _multiSourceHistory = Published(initialValue: initialMultiHistory)
         _hasCouncilBookmark = Published(initialValue: storage.exists("council-bookmark.dat"))
         _configured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.aaService) != nil))
         _councilTokenConfigured = Published(initialValue: storage.isIsolated ? false : (ModelKeychain.read(service: ModelKeychain.councilService, account: "token") != nil))
@@ -427,7 +450,13 @@ final class ModelIntelligenceStore: ObservableObject {
             if let historyLoader { return await historyLoader() }
             return storage.load("history.json", as: AACatalogHistory.self)
         }
-        Task { [weak self] in await self?.finishHistoryLoading() }
+        multiSourceHistoryLoad = Task.detached(priority: .userInitiated) {
+            storage.load("multisource_history.json", as: MultiSourceSnapshotHistory.self)
+        }
+        Task { [weak self] in
+            await self?.finishHistoryLoading()
+            await self?.finishMultiSourceHistoryLoading()
+        }
 
         #if DEBUG
         if demoArg {
@@ -463,6 +492,237 @@ final class ModelIntelligenceStore: ObservableObject {
         history = nextHistory
         catalog = snapshot
         isOfflineCached = false
+    }
+
+    // MARK: - Independent Multi-Source Benchmark Registry & Incremental Refresh
+
+    func finishMultiSourceHistoryLoading() async {
+        guard let load = multiSourceHistoryLoad else { return }
+        let generation = historyGeneration
+        let decoded = await load.value
+        guard generation == historyGeneration, multiSourceHistoryLoad != nil else { return }
+        multiSourceHistoryLoad = nil
+        if let decoded {
+            var clean = decoded
+            clean.snapshots = decoded.snapshots.map { BenchmarkRegistryEngine.scrub($0, policy: governancePolicy) }
+            multiSourceHistory = clean
+        }
+        multiSourceHistory.record(multiSourceSnapshot)
+    }
+
+    func cacheMultiSourceSnapshot(_ snapshot: MultiSourceBenchmarkSnapshot) async throws {
+        let generation = historyGeneration
+        await finishMultiSourceHistoryLoading()
+        guard generation == historyGeneration else { return }
+        let scrubbed = BenchmarkRegistryEngine.scrub(snapshot, policy: governancePolicy)
+        var nextHistory = multiSourceHistory
+        let changed = nextHistory.record(scrubbed)
+        try files.save(scrubbed, "multisource_snapshot.json")
+        if changed { try files.save(nextHistory, "multisource_history.json") }
+        multiSourceHistory = nextHistory
+        multiSourceSnapshot = scrubbed
+    }
+
+    var enabledBenchmarkSources: [BenchmarkSourceID] {
+        let allowed = BenchmarkSourceID.defaultPublicSources
+        guard let stored = preferences.enabledBenchmarkSourceIDs else { return allowed }
+        return allowed.filter { stored.contains($0.rawValue) }
+    }
+
+    func isSourceEnabled(_ sourceID: BenchmarkSourceID) -> Bool {
+        guard sourceID != .artificialAnalysis else { return false }
+        guard let stored = preferences.enabledBenchmarkSourceIDs else {
+            return BenchmarkSourceID.defaultPublicSources.contains(sourceID)
+        }
+        return stored.contains(sourceID.rawValue)
+    }
+
+    func setSourceEnabled(_ sourceID: BenchmarkSourceID, enabled: Bool) {
+        guard sourceID != .artificialAnalysis else { return }
+        var current = preferences.enabledBenchmarkSourceIDs ?? Set(BenchmarkSourceID.defaultPublicSources.map(\.rawValue))
+        if enabled {
+            current.insert(sourceID.rawValue)
+        } else {
+            // Keep at least one benchmark source enabled
+            let remainingBenchmarks = current.filter { $0 != sourceID.rawValue && $0 != BenchmarkSourceID.openRouter.rawValue }
+            if sourceID == .openRouter || !remainingBenchmarks.isEmpty {
+                current.remove(sourceID.rawValue)
+            }
+        }
+        preferences.enabledBenchmarkSourceIDs = current
+    }
+
+    func defaultAdapters(for sources: [BenchmarkSourceID]? = nil) -> [any BenchmarkSourceAdapter] {
+        let target = sources ?? enabledBenchmarkSources
+        return target.compactMap { id -> (any BenchmarkSourceAdapter)? in
+            switch id {
+            case .liveBench: return LiveBenchAdapter()
+            case .arena: return ArenaDatasetAdapter()
+            case .epochAI: return EpochAIAdapter(includeExternalRowsWithProvenance: false)
+            case .openRouter: return OpenRouterModelsAdapter()
+            default: return nil // Artificial Analysis stays isolated & off in public mode
+            }
+        }
+    }
+
+    /// Incrementally refreshes one or all enabled independent benchmark/metadata sources.
+    /// Each adapter runs independently; if one source fails or returns 304 Not Modified,
+    /// all other sources' snapshots and release history remain intact.
+    func refreshMultiSource(
+        sources: [BenchmarkSourceID]? = nil,
+        adapters overrideAdapters: [any BenchmarkSourceAdapter]? = nil
+    ) async {
+        let adapters = overrideAdapters ?? defaultAdapters(for: sources)
+        guard !adapters.isEmpty else { return }
+        let ids = Set(adapters.map(\.sourceID))
+        guard refreshingSources.isDisjoint(with: ids) else { return }
+
+        lastMultiSourceRefreshAttempt = .now
+        refreshingSources.formUnion(ids)
+        for id in ids { sourceIssues.removeValue(forKey: id) }
+        defer { refreshingSources.subtract(ids) }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 25
+        config.httpCookieStorage = nil
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        var working = multiSourceSnapshot
+        var anyUpdated = false
+
+        for adapter in adapters {
+            guard governancePolicy.permits(sourceID: adapter.sourceID, receipt: adapter.license) else {
+                sourceIssues[adapter.sourceID] = BenchmarkAdapterError.unauthorizedRestrictedSource(adapter.sourceID).localizedDescription
+                continue
+            }
+            do {
+                let prev = working.sourceReleases[adapter.sourceID]
+                let outcome = try await adapter.fetchLatest(session: session, previousRelease: prev)
+                switch outcome {
+                case .notModified:
+                    break
+                case .updated(let ingest):
+                    working = BenchmarkRegistryEngine.merging(
+                        ingest: ingest,
+                        into: working,
+                        policy: governancePolicy,
+                        generatedAt: .now,
+                        isFixtureSnapshot: false
+                    )
+                    anyUpdated = true
+                }
+            } catch {
+                sourceIssues[adapter.sourceID] = error.localizedDescription
+            }
+        }
+
+        if anyUpdated {
+            do {
+                try await cacheMultiSourceSnapshot(working)
+            } catch {
+                issue = "Could not save refreshed benchmark snapshot: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    var activeBenchmarkSourceID: BenchmarkSourceID {
+        if let raw = preferences.selectedBenchmarkSourceID {
+            let id = BenchmarkSourceID(raw)
+            if multiSourceSnapshot.benchmarkSources.contains(id) { return id }
+        }
+        return multiSourceSnapshot.benchmarkSources.first ?? .liveBench
+    }
+
+    var activeBenchmarkMetricID: String {
+        if let raw = preferences.selectedBenchmarkMetricID,
+           let def = multiSourceSnapshot.metrics[raw],
+           def.sourceID == activeBenchmarkSourceID {
+            return raw
+        }
+        return multiSourceSnapshot.metrics(for: activeBenchmarkSourceID).first?.id ?? "livebench:overall"
+    }
+
+    var activeComparisonIDs: [String] {
+        if let saved = preferences.multiSourceComparisonIDs {
+            let valid = saved.filter { multiSourceSnapshot.model(id: $0) != nil }
+            return valid
+        }
+        // Default initial selection: top 3 distinct families on the active metric so the dashboard is immediately useful
+        let ranked = MultiSourceDashboardProjection.rankedBars(
+            snapshot: multiSourceSnapshot,
+            metricID: activeBenchmarkMetricID,
+            providerFilter: preferences.publishedProviderIDs,
+            selectedIDs: []
+        )
+        var seenFamilies = Set<String>()
+        var picks: [String] = []
+        for row in ranked where seenFamilies.insert(row.model.identity.familyKey).inserted {
+            picks.append(row.model.id)
+            if picks.count == 3 { break }
+        }
+        return picks
+    }
+
+    func toggleComparisonModel(_ modelID: String) {
+        var ids = activeComparisonIDs
+        if let idx = ids.firstIndex(of: modelID) {
+            ids.remove(at: idx)
+        } else {
+            ids.append(modelID)
+        }
+        preferences.multiSourceComparisonIDs = ids
+    }
+
+    func swapComparisonVariant(_ newID: String, replacing oldID: String) {
+        let updated = PublishedComparisonSelection.replacing(oldID, with: newID, in: activeComparisonIDs)
+        preferences.multiSourceComparisonIDs = updated
+    }
+
+    func clearComparisonSelection() {
+        preferences.multiSourceComparisonIDs = []
+    }
+
+    func saveNamedMultiSourceComparison(name: String, focusedMetricIDs: [String] = []) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !activeComparisonIDs.isEmpty else { return }
+        var list = preferences.savedMultiSourceComparisons ?? []
+        list.append(SavedMultiSourceComparison(
+            name: trimmed,
+            modelIDs: activeComparisonIDs,
+            primarySourceID: activeBenchmarkSourceID,
+            primaryMetricID: activeBenchmarkMetricID,
+            focusedMetricIDs: focusedMetricIDs
+        ))
+        preferences.savedMultiSourceComparisons = list
+    }
+
+    func applySavedMultiSourceComparison(_ saved: SavedMultiSourceComparison) {
+        preferences.selectedBenchmarkSourceID = saved.primarySourceID.rawValue
+        preferences.selectedBenchmarkMetricID = saved.primaryMetricID
+        preferences.multiSourceComparisonIDs = saved.modelIDs
+    }
+
+    func saveNamedPreferredRoster(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let ids = preferences.roster.isEmpty ? activeComparisonIDs : Array(preferences.roster).sorted()
+        guard !ids.isEmpty else { return }
+        var list = preferences.savedPreferredRosters ?? []
+        list.append(SavedPreferredRoster(
+            name: trimmed,
+            modelIDs: ids,
+            baselineModelID: preferences.baselineModelID
+        ))
+        preferences.savedPreferredRosters = list
+    }
+
+    func applySavedPreferredRoster(_ saved: SavedPreferredRoster) {
+        preferences.roster = Set(saved.modelIDs)
+        preferences.multiSourceComparisonIDs = saved.modelIDs
+        if let base = saved.baselineModelID {
+            preferences.baselineModelID = base
+        }
     }
 
     // MARK: Derived Intelligence
@@ -956,4 +1216,3 @@ final class ModelIntelligenceStore: ObservableObject {
         hasCouncilBookmark = false
     }
 }
-#endif

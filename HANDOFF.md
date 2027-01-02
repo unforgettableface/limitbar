@@ -2,7 +2,36 @@
 
 Read `AGENTS.md`, then this page. Update State, Decisions and Next before ending a session. This repo is public, so keep private details out of this file.
 
-## State · V35 pre-release source review (January 1, 2027)
+## State · Independent Multi-Source Model Intelligence & V36 UX rework (January 2, 2027)
+
+- **Source-only PR branch:** `agy/roomies-multisource-intelligence-20270102` based on reconciled `main` `359b3b75fd6cf2742124afad3e1840c8b6b7b2e7` (V36 PR #14) in isolated Seagate worktree `/Volumes/Seagate/Developer/Roomies-MultiSource-20270102`.
+- **Provider-neutral multi-source benchmark registry (`Sources/LimitBarKit/Benchmarks/`):**
+  - Independent, extensible `BenchmarkSourceAdapter` architecture with zero new third-party dependencies (uses Apple `Foundation`, `CryptoKit`, and `Compression`):
+    - **LiveBench 2.0 (`LiveBenchAdapter`, CC BY 4.0):** parses `livebench.ai/data/<release>/table.csv`, `categories.json`, `cost.csv`, and `notes.json` across versioned releases (`20261014`–`20261216`). Blank cells stay `nil` (never `0`), and `livebench:overall` is omitted if any published suite is missing.
+    - **Arena Official Dataset (`ArenaDatasetAdapter`, CC BY 4.0):** parses `lmarena-ai/leaderboard-dataset` via Hugging Face Datasets Server JSON API (`text_style_control`, `webdev`, etc.), preserving Bradley-Terry rating (`bradleyTerryRating` unit — never mixed with 0–100 scales), 95% confidence bounds, variance, vote count, rank, and publish date.
+    - **Epoch AI (`EpochAIAdapter`, CC BY 4.0 internal runs):** zero-dependency ZIP + RFC 4180 CSV reader for `epoch.ai/data/benchmark_data.zip` with strict row-level `RowProvenance`. Epoch internal runs (`gpqa_diamond`, `swe_bench_verified`, `frontiermath_tiers_1_3_v2`, `otis_mock_aime_2024_2025`, `simpleqa_verified`) carry CC BY 4.0 attribution, `stderr`, and Inspect log links; external third-party rows (`*_external.csv`) are tagged `.thirdPartyExternal(..., verifiedForPublicDisplay: false)` and excluded from public snapshots.
+    - **OpenRouter Models API (`OpenRouterModelsAdapter`, API terms metadata-only):** public documented `GET /api/v1/models` with ETag incremental refresh for context window, modalities, open-weight flag, and pass-through API list pricing (metadata only, strictly separated from benchmark scores and observed Roomies spend; never redistributed as a static catalog).
+    - **Artificial Analysis (`ArtificialAnalysisIsolatedConnector`):** isolated and strictly disabled in public/customer-facing mode (`BenchmarkGovernancePolicy.publicDefault` enforces `allowPrivateArtificialAnalysis == false` and scrubs any AA observations/derived indexes) until written reuse permission is obtained.
+  - **Variant identity & anti-conflation (`ModelVariantAliasResolver`):** preserves exact effort tiers (`Low`, `Medium`, `High`, `XHigh`, `Max`) separately from `Unspecified`, separates `Persistent` into `ModelExecutionMode.persistent` (fixing Medium-only filtering so Persistent never leaks), strips provenance noise (`Default Fallback`) into detail qualifiers while retaining raw source aliases verbatim, and attaches OpenRouter family-level metadata without inferring score equivalence across variants.
+  - **Owner-reviewed V36 UX (`Companion/iOS/` & `Companion/Shared/ModelIntelligenceStore.swift`):**
+    - Collapsed provider-only → current vs older/unverified family → independent effort checkmarks + separate Persistent mode picker (`MultiSourceModelPicker`) preserving multi-family selections.
+    - One shared selection across Bars, zoomable same-unit Radar (`MultiSourceRadarCard`), section-header-above-values Side-by-side (zero pinned left rail, responsive portrait/landscape/iPad without clipping), zoomable Frontier chart (`ModelChartPlot`), Saved preferred rosters & comparisons, and faithful source-linked Model Cards (`MultiSourceModelCardSheet`).
+    - Single decision-first Personal Quota Insight separating observed Roomies quota/subscriptions from API list prices & benchmark results; intuitive grouped `ModelSettingsSheet` off the main workspace; all unshipped Council UI hidden (`#if ROOMIES_ENABLE_COUNCIL_UI` off by default) while preserving existing `preferences.json`, `councilLinks`, account sessions, billing pools, and offline caches.
+- **Receipts & acceptance tests:** exact source/dependency/license receipts in `docs/BENCHMARK_LICENSES.md` and `Acknowledgements.swift`; CC BY 4.0 fixture set in `PermittedBenchmarkFixtures.swift`; 6 focused acceptance test suites in `tests/LimitBarKitTests/MultiSourceBenchmarksTests.swift`.
+- **Static verification only (source-only handoff):** `swiftc -parse -swift-version 6` passed on all 22 changed/new Swift files, `swiftc -typecheck -swift-version 6` passed cleanly on all of `LimitBarKit` (0 errors, 0 new warnings), and leak scan returned 0 hits. **Not run (owned by Dot):** `swift test`, Xcode multiplatform builds, simulator/UI tests, signed installs, and native-device acceptance. Live app untouched; \$0 paid calls.
+
+## Decisions
+
+- Prioritize CC BY 4.0 published benchmark results (LiveBench 2.0, Arena official dataset, Epoch AI internal runs) and public OpenRouter Models API metadata; never infer equivalence, silently average unrelated scores, plot absent values as zero, or recreate proprietary composites.
+- Keep Artificial Analysis scores/derived indexes strictly excluded from public/customer-facing mode until written reuse permission is obtained, preserving `ArtificialAnalysisIsolatedConnector` for future authorized use.
+- Hide all unshipped Council UI in public Roomies while preserving existing `councilLinks`, `council.json`, `preferences.json`, multi-account sessions, shared billing pools, and Watch/companion compatibility.
+- Dot owns builds, full test execution (`swift test`, `CompanionTests`, `ModelIntelligenceUITests`), and native-device acceptance.
+
+## Next
+
+- Dot checks out `agy/roomies-multisource-intelligence-20270102`, runs `swift test` (including `MultiSourceBenchmarksTests`, `ModelIntelligenceTests`, `PublishedBenchmarksTests`, `ChartViewportTests`, `ProviderAccountTests`), `scripts/test-model-intelligence-store.sh`, Xcode multiplatform builds (`LimitBarCompanion`, `LimitBarWatch`, `LimitBarVision`, `LimitBarTV`, `LimitBarSync`), and native iPhone/iPad visual acceptance across portrait/landscape Bars, Radar, Side-by-side, picker multi-select, Medium-only vs Persistent filtering, and Model Settings.
+
+## Previous State · V35 pre-release source review (January 1, 2027)
 
 - PR #13 remains unmerged on `devin/roomies-v35-ui-refinement`, based on `main` `85e04c6a58c5898c1fb298c744d7e601a0d52e68`. This source-only follow-up extends reviewed Devin head `edbbeeba1bf18276c58beb2e440c42a7a5c697b0`; the exact follow-up SHA is the commit containing this handoff.
 - Fixed effort switching with a default (nil saved) comparison; selecting an already-compared variant now swaps columns rather than silently dropping one. One-off collisions are unavailable and never rewrite the saved comparison. The existing rows projection already deduplicated IDs.

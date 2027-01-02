@@ -539,11 +539,7 @@ struct DuoBookWorkspaceView: View {
             case .usage:
                 bookUsageRight
             case .models:
-                #if DEBUG || ROOMIES_INTERNAL_TEST
                 DuoBookModelsRightLeaf(selectedModelID: $selectedModelID)
-                #else
-                EmptyView()
-                #endif
             case .providers:
                 bookProvidersRight
             }
@@ -959,79 +955,45 @@ private struct DuoQuickAddTarget: Identifiable {
     var id: String { name }
 }
 
-#if DEBUG || ROOMIES_INTERNAL_TEST
 /// Right leaf for unfolded iPhone Duo Book when Model Intelligence is open on the left leaf:
-/// shows live interactive charts and the baseline comparison inspector across the crease-safe spine.
+/// shows the multi-source capability radar and faithful model card across the crease-safe spine.
 struct DuoBookModelsRightLeaf: View {
     @Binding var selectedModelID: String?
     @ObservedObject private var modelStore = ModelIntelligenceStore.shared
     @EnvironmentObject private var store: CompanionStore
-    @State private var chartMode: ModelChartMode = .valueFrontier
-    @State private var showCouncilSheet = false
 
-    private var catalogModels: [AAModel] { modelStore.catalog?.models ?? [] }
-    private var rosterModels: [AAModel] {
-        catalogModels.filter { modelStore.preferences.roster.contains($0.id) }
+    private var snapshot: MultiSourceBenchmarkSnapshot { modelStore.multiSourceSnapshot }
+    private var selectedModels: [UnifiedModelRecord] {
+        modelStore.activeComparisonIDs.compactMap { snapshot.model(id: $0) }
     }
-    private var baselineModel: AAModel? {
-        modelStore.preferences.effectiveBaselineID(in: modelStore.catalog).flatMap { modelStore.catalog?.model(id: $0) }
-    }
-    private var prioritized: [BenchmarkDescriptor] { modelStore.preferences.visiblePrioritizedBenchmarks }
-    private var primaryQuality: BenchmarkDescriptor {
-        prioritized.first(where: { $0.category == .quality }) ?? .canonical(.intelligence)
-    }
-    private var activeModel: AAModel? {
-        if let id = selectedModelID, let m = modelStore.catalog?.model(id: id) { return m }
-        return baselineModel ?? rosterModels.first ?? catalogModels.first
+    private var activeModel: UnifiedModelRecord? {
+        if let id = selectedModelID, let m = snapshot.model(id: id) { return m }
+        return selectedModels.first ?? snapshot.models.first
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
-                if modelStore.catalog != nil {
-                    ModelIntelligenceChartDeck(
-                        models: rosterModels.isEmpty ? Array(catalogModels.prefix(8)) : rosterModels,
-                        baselineModel: baselineModel,
-                        workload: modelStore.preferences.activeWorkload,
-                        primaryBenchmark: primaryQuality,
-                        prioritizedBenchmarks: prioritized,
-                        mode: $chartMode,
-                        viewports: $modelStore.preferences.chartViewports,
-                        selectedModelID: $selectedModelID,
-                        onInspect: { selectedModelID = $0.id }
+                if !selectedModels.isEmpty {
+                    MultiSourceRadarCard(
+                        snapshot: snapshot,
+                        models: selectedModels,
+                        sourceID: modelStore.activeBenchmarkSourceID,
+                        focusedMetricIDs: []
                     )
-                    if let active = activeModel {
-                        ModelDetailInspectorView(
-                            model: active,
-                            modelStore: modelStore,
-                            showsDismiss: false,
-                            onRequestCouncilLink: { _ in showCouncilSheet = true }
-                        )
-                    }
-                } else {
-                    VStack(spacing: 12) {
-                        Image(systemName: "chart.xyaxis.line")
-                            .font(.largeTitle)
-                            .foregroundStyle(Color.accentColor)
-                        Text("Two-Leaf Model Intelligence")
-                            .font(.headline)
-                        Text("Connect your free Artificial Analysis key on the left leaf (or preview the demo catalog) to see interactive Pareto frontiers, diminishing-returns reasoning curves, and your personal baseline inspector here.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(24)
-                    .frame(maxWidth: .infinity)
-                    .phoneGlassCard(cornerRadius: 20)
+                }
+                if let active = activeModel {
+                    MultiSourceModelCardSheet(
+                        model: active,
+                        modelStore: modelStore,
+                        showsDismiss: false
+                    )
+                    .environmentObject(store)
                 }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
         }
-        .onAppear { chartMode = modelStore.preferences.defaultChartMode }
-        .onChange(of: chartMode) { _, new in modelStore.preferences.defaultChartMode = new }
-        .sheet(isPresented: $showCouncilSheet) { CouncilSyncSheet(modelStore: modelStore) }
     }
 }
-#endif
 #endif

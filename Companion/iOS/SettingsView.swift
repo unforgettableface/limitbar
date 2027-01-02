@@ -10,10 +10,7 @@ struct SettingsView: View {
     @State private var showBanked = false
     @ObservedObject private var pro = ProStore.shared
     @State private var showPaywall = false
-    #if DEBUG || ROOMIES_INTERNAL_TEST
-    @State private var customizeBenchmarks = false
-    @State private var showAAKey = false
-    #endif
+    @State private var showModelSettings = false
     @State private var showManage = false
     @State private var restoring = false
     @State private var restoreMessage: String?
@@ -45,19 +42,18 @@ struct SettingsView: View {
                     }
                 }
 
-                #if DEBUG || ROOMIES_INTERNAL_TEST
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                    Section("Artificial Analysis") {
-                        NavigationLink("Benchmark providers") {
-                            BenchmarkProviderSettings(modelStore: .shared)
-                        }
-                        .accessibilityIdentifier("settings-benchmark-providers")
-                        Button("Customize Benchmarks") { customizeBenchmarks = true }
-                        Button("API key") { showAAKey = true }
-                            .accessibilityIdentifier("settings-aa-api-key")
+                Section("Model Intelligence") {
+                    Button {
+                        showModelSettings = true
+                    } label: {
+                        LabeledContent("Data sources & settings", value: "\(ModelIntelligenceStore.shared.enabledBenchmarkSources.count) active")
                     }
+                    .accessibilityIdentifier("settings-model-intelligence")
+                    NavigationLink("Benchmark providers") {
+                        BenchmarkProviderSettings(modelStore: .shared)
+                    }
+                    .accessibilityIdentifier("settings-benchmark-providers")
                 }
-                #endif
 
                 Section("Sync") {
                     NavigationLink {
@@ -126,10 +122,10 @@ struct SettingsView: View {
             .sheet(isPresented: $showBanked) { BankedResetsView(resets: resetsBinding, reported: store.reportedResets, now: .now) }
         }
         .sheet(isPresented: $showPaywall) { PaywallView() }
-        #if DEBUG || ROOMIES_INTERNAL_TEST
-        .sheet(isPresented: $customizeBenchmarks) { PersonalizeBenchmarksSheet(modelStore: .shared) }
-        .sheet(isPresented: $showAAKey) { AAAPIKeySheet(modelStore: .shared) }
-        #endif
+        .sheet(isPresented: $showModelSettings) {
+            ModelSettingsSheet(modelStore: .shared)
+                .environmentObject(store)
+        }
     }
 
     private var subscription: some View {

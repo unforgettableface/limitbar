@@ -1,4 +1,3 @@
-#if DEBUG || ROOMIES_INTERNAL_TEST
 import Charts
 import LimitBarKit
 import SwiftUI
@@ -283,4 +282,3 @@ private struct ChartTouchSurface: UIViewRepresentable {
         }
     }
 }
-#endif
