@@ -1715,7 +1715,7 @@ private struct VendorSection: View {
                 Text("Signed out — \(vendor.loginHint)").font(.system(size: 12)).foregroundStyle(Ink.detail)
                     .textSelection(.enabled).padding(.top, 7)
             } else if windows.isEmpty {
-                Text(busy ? "Reading…" : "—").font(.system(size: 12)).foregroundStyle(Ink.detail).padding(.top, 7)
+                Text(vendor.kind == .accountFree ? "Usage unavailable —" : (busy ? "Reading…" : "—")).font(.system(size: 12)).foregroundStyle(Ink.detail).padding(.top, 7)
             }
             ForEach(snap?.notes ?? [], id: \.self) { n in
                 Text(n).font(.system(size: 11)).foregroundStyle(Ink.faint).padding(.top, 6)
@@ -2084,9 +2084,11 @@ private struct ProvidersPage: View {
                 HStack(spacing: 14) {
                     Toggle("In menu bar", isOn: Binding(get: { ProviderSettings.inBar(v) },
                                                         set: { ProviderSettings.setInBar(v, $0); store.settingsChanged(v); tick += 1 }))
-                    Toggle("Gives resets?", isOn: Binding(get: { ProviderSettings.givesResets(v) },
-                                                          set: { ProviderSettings.setGivesResets(v, $0); store.objectWillChange.send(); tick += 1 }))
-                        .help("Shows a + button next to \(v.name) on Limits to add a banked reset")
+                    if v.kind != .accountFree {
+                        Toggle("Gives resets?", isOn: Binding(get: { ProviderSettings.givesResets(v) },
+                                                              set: { ProviderSettings.setGivesResets(v, $0); store.objectWillChange.send(); tick += 1 }))
+                            .help("Shows a + button next to \(v.name) on Limits to add a banked reset")
+                    }
                 }
                 .toggleStyle(CircularCheckboxStyle(size: 12.5))
                 .font(.system(size: 10.5))
@@ -2108,6 +2110,7 @@ private struct ProvidersPage: View {
         case .expired?: base = "Session expired"
         case .failed?: base = "Couldn't read"
         case .disabled?: base = "Off"
+        case .unavailable?: base = "Usage unavailable"
         case nil: base = v.kind == .web && !ProviderSettings.signedIn(v) ? "Not signed in" : ""
         }
         if v == .claude, ProviderSettings.duetPromoActive(), store.snaps[.duet]?.state == .expired {

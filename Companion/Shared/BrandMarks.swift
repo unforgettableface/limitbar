@@ -134,6 +134,11 @@ struct RoomVendorMark: View {
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(Color.primary)
+            case .hark:
+                Image(systemName: "waveform.bubble")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(Color.secondary)
             case .devin:
                 Image("mark-devin")
                     .renderingMode(.template)

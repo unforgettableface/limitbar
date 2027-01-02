@@ -743,8 +743,9 @@ public enum RosterHierarchyBuilder {
     /// Detects active AI lab creator keys from the user's tracked Roomies provider readings.
     public static func activeCreatorKeys(from readings: [ProviderReading]) -> Set<String> {
         let inactive: Set<ProviderStatus> = [.disabled, .missing, .signedOut]
-        let active = readings.filter { !inactive.contains($0.quota.status) }
-        let pool = active.isEmpty ? readings : active
+        let measurable = readings.filter { $0.quota.kind != .accountFree }
+        let active = measurable.filter { !inactive.contains($0.quota.status) }
+        let pool = active.isEmpty ? measurable : active
         var keys = Set<String>()
         var sawRouter = false
         for r in pool {

@@ -26,7 +26,10 @@ struct ProviderQueue {
     }
 
     func quota(for vendor: Vendor) -> ProviderQuota {
-        snapshot(for: vendor).map(CompanionExport.provider)
+        if vendor.kind == .accountFree {
+            return CompanionExport.provider(snapshot(for: vendor) ?? .accountFreeUnavailable(vendor))
+        }
+        return snapshot(for: vendor).map(CompanionExport.provider)
             ?? ProviderQuota(id: ProviderID(vendor.rawValue), name: vendor.name,
                              kind: vendor.kind == .web ? .web : .cli, status: .unknown)
     }

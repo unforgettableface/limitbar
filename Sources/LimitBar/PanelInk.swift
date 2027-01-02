@@ -33,6 +33,7 @@ enum Ink {
         case .openRouter: return pair(0x4F46E5, 0xA5B4FC)
         case .muse: return pair(0x0E67DE, 0x76B9FF)
         case .devin: return pair(0x0A7A89, 0x6AD9E6)
+        case .hark: return pair(0x5A6578, 0x99A5B8)
         }
     }
 }

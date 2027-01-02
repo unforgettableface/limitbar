@@ -596,11 +596,11 @@ struct ProviderCard: View {
                 Text(q.name)
                     .font(.headline)
                     .lineLimit(1)
-                if let addReset {
+                if q.kind != .accountFree, let addReset {
                     PhoneGlassPlusButton(providerName: q.name, action: addReset)
                 }
                 Spacer(minLength: 4)
-                if let onAlertTap {
+                if q.kind != .accountFree, let onAlertTap {
                     Button(action: onAlertTap) {
                         HStack(spacing: 4) {
                             if live {
@@ -649,6 +649,9 @@ struct ProviderCard: View {
                 Text(QuotaFormat.status(q))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                if q.kind == .accountFree, let issue = q.issue {
+                    Text(issue).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 16)

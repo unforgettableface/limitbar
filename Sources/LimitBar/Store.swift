@@ -28,7 +28,10 @@ final class Store: ObservableObject {
     }
 
     func snapshot(_ v: Vendor, account: ProviderAccountID? = nil) -> Snapshot? {
-        accountSnapshots[v.account(account)]
+        if v.kind == .accountFree {
+            return ProviderSettings.enabled(v) ? Snapshot.accountFreeUnavailable(v) : Snapshot.status(v, .disabled)
+        }
+        return accountSnapshots[v.account(account)]
     }
 
     func accountLabel(_ v: Vendor, id: ProviderAccountID) -> String {
@@ -50,7 +53,7 @@ final class Store: ObservableObject {
     }
 
     func openAccount(_ v: Vendor, id: ProviderAccountID) {
-        guard accounts.contains(id, for: v), !removing.contains(id) else { return }
+        guard v.kind != .accountFree, accounts.contains(id, for: v), !removing.contains(id) else { return }
         MainActor.assumeIsolated {
             SignInWindow.show(v, account: id, label: accountLabel(v, id: id)) { [weak self] in
                 guard let self else { return }
@@ -61,9 +64,9 @@ final class Store: ObservableObject {
     }
 
     func setPool(_ v: Vendor, id: ProviderAccountID, sharedWith other: ProviderAccountID?) {
-        guard id != other, accounts.contains(id, for: v) else { return }
+        guard v.kind != .accountFree, id != other, accounts.contains(id, for: v) else { return }
         if let other {
-            guard let otherVendor = Vendor(rawValue: other.provider.rawValue),
+            guard let otherVendor = Vendor(rawValue: other.provider.rawValue), otherVendor.kind != .accountFree,
                   let entry = accounts.accounts(for: otherVendor).first(where: { $0.id == other }) else { return }
             let pool = entry.sharedPool ?? UUID()
             accounts.setPool(pool, for: other, vendor: otherVendor)
@@ -277,6 +280,12 @@ final class Store: ObservableObject {
     func refreshOne(_ v: Vendor, account: ProviderAccountID? = nil) {
         let id = v.account(account)
         guard accounts.contains(id, for: v), !removing.contains(id), ProviderSettings.enabled(v, account: id) else { return }
+        if v.kind == .accountFree {
+            // No service is contacted; publish the explicit unavailable state.
+            objectWillChange.send()
+            publish()
+            return
+        }
         if v == .duet {
             promoExpired = false; promoNotBefore = .distantPast; promoFailures = 0; promoStatus = nil; promoLast = .distantPast
             accountSnapshots[id] = duetSnap()
@@ -289,7 +298,7 @@ final class Store: ObservableObject {
 
     func signOut(_ v: Vendor, account: ProviderAccountID? = nil, remove: Bool = false) {
         let id = v.account(account)
-        guard accounts.contains(id, for: v), removing.insert(id).inserted else { return }
+        guard v.kind != .accountFree, accounts.contains(id, for: v), removing.insert(id).inserted else { return }
         accountIssue = nil
         MainActor.assumeIsolated {
             SignInWindow.signOut(v, account: id) { [weak self] removed in
@@ -361,7 +370,7 @@ final class Store: ObservableObject {
         }
         processCompanionCommands()
         publish()          // heartbeat: re-written at most every 10 min when unchanged
-        for v in Vendor.allCases where v.kind != .shared {
+        for v in Vendor.allCases where v.kind != .shared && v.kind != .accountFree {
             for account in accounts.accounts(for: v) where shouldPoll(v, id: account.id, force: force, olderThan: olderThan) {
                 schedule(v, id: account.id, force: force)
             }
@@ -372,7 +381,7 @@ final class Store: ObservableObject {
     private func shouldPoll(_ v: Vendor, id: ProviderAccountID, force: Bool, olderThan: TimeInterval?) -> Bool {
         // Claude is read for Duet too (same plan pool), even with Claude's own row switched off.
         let wanted = ProviderSettings.enabled(v, account: id) || (v == .claude && ProviderSettings.enabled(.duet))
-        if polling.contains(id) || removing.contains(id) || !wanted { return false }
+        if v.kind == .accountFree || polling.contains(id) || removing.contains(id) || !wanted { return false }
         let last = lastPoll[id] ?? .distantPast
         let age = Date().timeIntervalSince(last)
         if v.kind == .web {
@@ -412,7 +421,7 @@ final class Store: ObservableObject {
         case .copilot: candidates = ["\(home)/.config/gh/hosts.yml"]
         case .kiro: candidates = ["\(home)/Library/Application Support/kiro-cli/data.sqlite3", "\(home)/.kiro"]
         case .amp: candidates = ["\(home)/.local/share/amp"]
-        case .grokBot, .cursor, .openRouter, .muse, .devin, .duet, .geminiApp: candidates = []
+        case .grokBot, .cursor, .openRouter, .muse, .devin, .duet, .geminiApp, .hark: candidates = []
         }
         if v == .grok, let root = candidates.last, let subs = try? fm.contentsOfDirectory(atPath: root) {
             candidates += subs.map { "\(root)/\($0)" }       // one level down: per-project session folders
@@ -421,6 +430,7 @@ final class Store: ObservableObject {
     }
 
     private func schedule(_ v: Vendor, id: ProviderAccountID, force: Bool) {
+        guard v.kind != .accountFree else { return }
         polling.insert(id)
         if v.kind == .web {
             // WebKit lives on the main thread; the fetch itself is asynchronous and bounded (30 s).
@@ -504,6 +514,8 @@ final class Store: ObservableObject {
             return Fetch.kiro()
         case .amp:
             return Fetch.amp()
+        case .hark:
+            return .accountFreeUnavailable(v)
         case .grokBot, .cursor, .openRouter, .muse, .devin, .duet, .geminiApp:
             return prev ?? .status(v, .failed)       // not reached: these are fetched in schedule / derived
         }
@@ -525,6 +537,9 @@ final class Store: ObservableObject {
     ///   dimmed, but the bar shows "—";
     /// - plan names survive a reading that lacks one.
     static func merge(old: Snapshot?, new s: Snapshot, hadSession: Bool) -> Snapshot {
+        if s.vendor.kind == .accountFree {
+            return s.state == .disabled ? .status(s.vendor, .disabled) : .accountFreeUnavailable(s.vendor)
+        }
         var s = s
         if s.state == .signedOut, s.vendor.kind == .web, hadSession || old?.state == .ok || old?.state == .expired {
             s.state = .expired
@@ -559,7 +574,8 @@ final class Store: ObservableObject {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)),
                   let cached = try? decoder.decode([String: Snapshot].self, from: data) else { continue }
             for (key, snapshot) in cached {
-                guard let account = accounts.accounts(for: snapshot.vendor).first(where: { $0.id.storageKey == key }),
+                guard snapshot.vendor.kind != .accountFree,
+                      let account = accounts.accounts(for: snapshot.vendor).first(where: { $0.id.storageKey == key }),
                       snapshot.state == .ok || (snapshot.state == .expired && Store.hasQuota(snapshot)) else { continue }
                 accountSnapshots[account.id] = snapshot
             }
@@ -597,6 +613,8 @@ final class Store: ObservableObject {
                 let snapshot: Snapshot
                 if !enabled {
                     snapshot = .status(vendor, .disabled)
+                } else if vendor.kind == .accountFree {
+                    snapshot = .accountFreeUnavailable(vendor)
                 } else if let reading = accountSnapshots[account.id] {
                     snapshot = reading
                 } else if vendor.kind == .web {
@@ -671,6 +689,8 @@ final class Store: ObservableObject {
                 ProviderSettings.setEnabled(vendor, false, account: targetAccount)
                 settingsChanged(vendor, account: targetAccount)
             case .reconnect:
+                // A catalog-only row has no authentication session to reconnect.
+                guard vendor.kind != .accountFree else { continue }
                 ProviderSettings.setEnabled(vendor, true, account: targetAccount)
                 if vendor.kind == .web {
                     MainActor.assumeIsolated {

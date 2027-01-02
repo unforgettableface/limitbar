@@ -53,6 +53,12 @@ enum CompanionExport {
     }
 
     static func provider(_ s: Snapshot) -> ProviderQuota {
+        if s.vendor.kind == .accountFree {
+            let unavailable = Snapshot.accountFreeUnavailable(s.vendor)
+            return ProviderQuota(id: ProviderID(s.vendor.rawValue), name: s.vendor.name, product: s.vendor.product,
+                                 kind: .accountFree, status: s.state == .disabled ? .disabled : .unavailable,
+                                 issue: s.state == .disabled ? nil : unavailable.error)
+        }
         // Window ids: slug of the label, made unique within the provider.
         var seen: [String: Int] = [:]
         var ids: [String] = []
@@ -70,6 +76,7 @@ enum CompanionExport {
         case .cli: kind = .cli
         case .web: kind = .web
         case .shared: kind = .shared
+        case .accountFree: kind = .accountFree
         }
         var balances: [QuotaBalance] = []
         for x in s.extras ?? [] {
@@ -185,7 +192,7 @@ enum CompanionExport {
         let weekDays = summary.keys
         guard let todayKey = weekDays.last else { return providers }
         return providers.map { provider in
-            guard let vendor = Vendor(rawValue: provider.id.rawValue),
+            guard provider.kind != .accountFree, let vendor = Vendor(rawValue: provider.id.rawValue),
                   let vu = summary.vendors[vendor], vu.reported else { return provider }
             let wTotal = vu.total(weekDays)
             let wUSD = vu.estimatedCostUSD(weekDays)
