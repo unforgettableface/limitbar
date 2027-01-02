@@ -28,13 +28,43 @@ Porter is a reusable, challenge-driven authentication broker exposed over the **
 5. **Restart, expiration, and cancellation finality:**
    - **Same-call recovery after restart:** `authenticate` with an `idempotency_key` persists a redacted `0600` scope-bound record (`idempotency/<hash>.json`, keyed by `caller_agent`, `capability_id`, canonical `destination`, `account_alias`, and `idempotency_key`). Across restarts, the same caller recovers the active `human_required` challenge or unexpired caller-bound `resume_token` without opening duplicate tabs or repeating sign-in. A complete private reservation is exclusively published **before** any provider action; failed persistence refuses the call. Pending/terminal evidence must match the reserved session and original receipt identity. An in-flight or crash-uncertain record returns a non-executing `failed / competing_request` observation with the original identifiers and `accountMatch: in_progress_or_uncertain`, never a fresh receipt or a second sign-in. Recovery requires definitive matching pending/terminal evidence or explicit cancellation; a missing/unreadable receipt or old lock timestamp is not proof that an external action did not happen. Corrupt reservations are never overwritten. The initial binding remains immutable. Destination lock removal checks its owner under a local file guard.
    - **Pending challenge expiration (`session_expired`):** Paused `PendingChallengeState` records carry an explicit `expiresAt` TTL (default 15 minutes, backward-compatible with legacy JSON). Expired sessions are rejected on `status`, `resume`, `owner-approve`, idempotent retry, and lock acquisition, cleaning up only task-owned surfaces and releasing stale locks.
-   - **Cancellation finality:** `porter_cancel` / `cancel(sessionID:)` writes cross-process `cancelled/<sessionID>.cancel`, aborts in-flight/background work, closes only task-owned surfaces (deduplicated), and permanently blocks subsequent `status`, `resume`, `owner-approve`, `verify_resume`, `finalizeAuthenticated`, and idempotent retries from resurrecting the session or issuing a resume token.
+   - **Cancellation finality:** `porter_cancel` / `cancel(sessionID:)` writes cross-process `cancelled/<sessionID>.cancel`, aborts in-flight/background work, closes only task-owned surfaces (deduplicated), and permanently blocks subsequent `status`, `resume`, `owner-approve`, `verify_resume`, `finalizeAuthenticated`, `porter_continue`, and idempotent retries from resurrecting the session or issuing a resume token. Cancelling any attempt also cancels its logical call (`callID`) and that call's latest live attempt.
+6. **Uncertain effects are never "failed and safe to retry":** every effectful step (identifier/credential submit, passkey `Continue`, code submit, grant authorize, Roomies reconnect route) records its stage **before** acting. If a call then fails without authoritative readback, Porter returns `status: "verifying"`, `refusalReason: "ambiguous_result"` and a `readback_only` blocker, keeps the destination/account lock, and retains the task-owned tab when it still exists. Only readback can close it (see section 2A).
+
+---
+
+## 2A. Blockers, Stages & Bound Durable Continuation (source candidate — Dot validation pending)
+
+Every non-authenticated `ScopedAuthResult` and every receipt carries a redacted `blocker`:
+
+| Field | Meaning |
+| --- | --- |
+| `blockerClass` | `transient_provider_or_browser` (no auth effect; temporary provider, Roomies route or browser surface failure), `ambiguous_result` (effect possible, outcome unproven), `owner_presence` (Touch ID / passkey / password autofill by the enrolled owner), `user_only_challenge` (CAPTCHA/account protection, new access grant, larger scope), `policy_refusal` (wrong account/origin/caller/destination, reset, duplicate submission), `capability_unavailable`, `in_progress` (another execution owns the call), `resolved_not_authenticated`, `cancelled`, `expired`. |
+| `stage` | Furthest point reached: `reserved`, `surface_opened`, `device_code_issued`, `reconnect_triggered`, `identifier_submitted`, `credential_submitted`, `passkey_continued`, `code_submitted`, `grant_authorized`, `completed`. |
+| `retrySafety` | `safe_to_retry_same_call`, `continue_after_human_action`, `readback_only`, `observe_only`, `verify_before_new_call`, `new_call_allowed`, `do_not_retry`. |
+| `nextAction` | `porter_continue`, `porter_status`, `owner_action_then_continue`, `user_decision_required`, `porter_inspect_then_decide`, `fix_binding_or_inputs`, `new_authenticate_call`, `none`. |
+| `externalEffectPossible`, `underlyingReason`, `retryAfterSeconds`, `attempt`/`maxAttempts`, `detail` | Honest effect flag, original refusal, back-off hint, bounded attempt counters, and a redacted human-readable explanation. |
+
+**Continuation token.** When a call can be continued (`human_required`, `verifying`, or a transient pre-effect failure), `porter_authenticate` returns `continuationToken` (`prt_cnt_<id>.<sig>`) and `continuationExpiresAt` to the calling agent only. The HMAC (Keychain-held salt) binds caller agent, session, original receipt, logical `callID`, canonical origin, capability, app bundle, enrolled alias **and** account commitment, intent, sanitized request destination, idempotency scope, attempt, and expiry. Only the token ID and binding metadata are stored (`continuations.json`, `0600`); signatures are never written to disk, receipts, pending state or logs, and `PorterRedactor` scrubs `prt_cnt_` tokens everywhere except the bound caller's MCP/CLI result. The same caller recovers the token after a restart by repeating the same `idempotency_key`.
+
+**`porter_continue(continuation_token, caller_agent, [destination], [session_id], [wait_seconds])`** (agent-safe MCP tool; CLI `porter continue --token ...`):
+
+| Session state | What continuation does | Never does |
+| --- | --- | --- |
+| `human_required` (`owner_presence` / `user_only_challenge`) | Watches the prepared task-owned surface; after the person acts it finishes OTP binding, single submission, readback and cleanup. Device flows poll the token endpoint. | Approve grants (owner-only `porter owner-approve`), solve CAPTCHAs, touch passkeys. |
+| `verifying` (`ambiguous_result`) | Readback only: Roomies `state-web.json` fresh `ok`; device-flow authenticated HTTP readback; generic-web adapter proof of canonical authenticated origin **and** bound non-input account; tracked-browser authenticated origin with matching account commitment. Uses the retained tab, or a new task-owned tab only when the original flow shared the browser profile (never for isolated/incognito surfaces). | Fill, click, submit, or claim another code. |
+| Terminal `failed` with `safe_to_retry_same_call` | Starts the next bounded attempt (max 3) of the SAME call: same caller, canonical origin, capability, alias and commitment; new session/receipt linked by `callID`, published by an exclusive `calls/<callID>/attempt-N.json` record. | Start an attempt when any external effect was possible. |
+| Terminal `authenticated` / `failed` / `cancelled` | Returns the original receipt (authenticated: caller-bound resume token recovered from the Keychain salt). | Re-execute. |
+
+Resolution of a `verifying` call: authenticated readback finalizes the same session and receipt (and mints the caller-bound `resume_token`); a different/ambiguous signed-in account ends as `policy_refusal` + `verify_before_new_call`; an authoritative signed-out/challenge surface ends as `resolved_not_authenticated` + `new_call_allowed`; no decisive evidence stays `verifying` until the 15-minute TTL, which ends as `expired` + `verify_before_new_call` (never "safe to retry").
+
+**Overlapping callers, restarts, cancellation, TTL.** One continuation per session runs at a time (`leases/<sessionID>.lease`, guarded by a file lock, expiring at `wait_seconds + 90 s`); concurrent callers, including owner `porter resume`, receive an `in_progress` / `observe_only` observation. Wrong caller, wrong canonical origin (aliases such as `ring` are refused), tampered/unknown tokens, a session mismatch, or an alias re-enrolled to another account fail closed with a redacted `0600` refusal receipt; a different caller never learns the session or origin. Expired tokens finalize their own pending session (TTL cleanup of task-owned tabs) or return the recorded terminal receipt.
 
 ---
 
 ## 2. Reusable MCP Contract (`porter mcp`)
 
-Launch the stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, server `porter-auth-broker` v`1.0.0`):
+Launch the stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, server `porter-auth-broker` v`1.1.0` in this source candidate; installed brokers built before it report `1.0.0`):
 
 ```json
 {
@@ -52,8 +82,9 @@ Launch the stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, serve
 | Tool | Required Args | Optional Args | Returns |
 | --- | --- | --- | --- |
 | `porter_inspect` | `destination` | `app_bundle_id`, `account_alias` | `ActiveSurfaceContext` (redacted active app/window, origin, `authState`, `challengeKind`, `grantClassification`, `requestedScopes`). |
-| `porter_authenticate` | `destination` | `app_bundle_id`, `account_alias`, `caller_agent`, `intent` (`recover_session` \| `authenticate`), `idempotency_key`, `wait_for_human_seconds`, `otp_timeout_seconds` | `ScopedAuthResult` (`sessionID`, `status`, `challengeKind`, `grantClassification`, `accountMatch`, `resumeToken`, `resumeExpiresAt`, `preparedHumanStep`, `readback`, `receiptID`, `refusalReason`). |
-| `porter_status` | `session_id` | — | Current redacted `ScopedAuthResult` for a pending or completed session. |
+| `porter_authenticate` | `destination` | `app_bundle_id`, `account_alias`, `caller_agent`, `intent` (`recover_session` \| `authenticate`), `idempotency_key`, `wait_for_human_seconds`, `otp_timeout_seconds` | `ScopedAuthResult` (`sessionID`, `status`, `challengeKind`, `grantClassification`, `accountMatch`, `resumeToken`, `resumeExpiresAt`, `preparedHumanStep`, `readback`, `receiptID`, `refusalReason`, `blocker`, `continuationToken`, `continuationExpiresAt`, `callID`, `attempt`). |
+| `porter_continue` | `continuation_token` | `caller_agent`, `destination` (canonical only), `session_id`, `wait_seconds` | `ScopedAuthResult` for the same bound call (section 2A). |
+| `porter_status` | `session_id` | — | Current redacted `ScopedAuthResult` (with `blocker`, `callID`, `attempt`) for a pending or completed session. Never returns continuation tokens. |
 | `porter_verify_resume` | `resume_token` | `caller_agent`, `destination` | `ResumeVerificationResult` (`valid`, `sessionID`, `destination`, `callerAgent`, live `readback`, `receiptID`, `reason`). Enforces strict canonical-origin validation (`destination` must match `ScopedAuthResult.destination`, NOT a capability alias like `roomies.muse` or `ring`). Fails closed on expired, tampered, cancelled, wrong-caller, or wrong-destination tokens and persists a redacted `0600` scoped resume receipt (linking `source_receipt_id` and preserving readiness metadata without ever writing the raw token). |
 | `porter_cancel` | `session_id` | — | Aborts pending OTP claims, deletes ephemeral Keychain entries, closes tracked surfaces, writes cancelled receipt. |
 | `porter_list_capabilities` | — | — | Minimal declarative `ProviderCapability` table. |
@@ -62,7 +93,8 @@ Launch the stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, serve
 Calling any owner-only operation over MCP returns JSON-RPC `-32601 Unknown or unauthorized MCP tool`:
 - `porter enroll-account --alias <alias> --kind <email|phone|handle>` — reads identifier from `stdin` into macOS Keychain (`local.porter.account`), persists only SHA-256 commitment + mask in `accounts.json` (`0600`).
 - `porter owner-approve --session <session_id> [--max-scopes read:user,user:email]` — verifies requested scopes are within `maxAllowedScopes`, records the grant, approves the prepared consent step, and auto-resumes polling/readback.
-- `porter resume --session <session_id> [--wait <sec>]` — watches a paused `human_required` surface (e.g. Touch ID / Password Autofill) and automatically completes subsequent OTP retrieval, single-submission, native readback, and cleanup.
+- `porter resume --session <session_id> [--wait <sec>]` — watches a paused `human_required` surface (e.g. Touch ID / Password Autofill) and automatically completes subsequent OTP retrieval, single-submission, native readback, and cleanup. Shares the per-session continuation lease with `porter_continue`; a `verifying` session is only reconciled by readback.
+- `porter capabilities` — prints the declarative capability table (restored from original candidate `5a84f576`).
 - `porter daemon-start | daemon-stop | daemon-status | daemon-brands` — manages the `local.porter.broker` read-only Messages LaunchAgent.
 
 ---
@@ -106,7 +138,9 @@ Pigeon already enforces single-submission `armed()` ledgers, `fcntl.flock` turn 
    ```
 3. **Scoped handoff & readback verification:**
    - On `status == "authenticated"`: Pigeon stores `(sessionID, destination, resumeToken, receiptID)` in turn state and verifies readiness with `porter_verify_resume` before dispatching the task. **Always pass `ScopedAuthResult.destination` verbatim (the canonical primary origin, never a capability alias)** — Porter intentionally keeps canonical-origin validation strict on `porter_verify_resume`, so passing `"roomies.muse"`, `"ring"`, or `"google.takeout"` fails closed with `valid: false`, `reason: "invalid_expired_or_wrong_scope"` and writes a redacted `0600` refusal receipt. No credentials or OTP codes ever cross into Council logs, transcripts, or Warehouse.
-   - On `status == "human_required"`: Pigeon surfaces ONLY `preparedHumanStep` (already redacted by `PorterRedactor`) through Council's single-nudge arbitration and polls `porter_status` (or invokes `porter resume --session <sessionID>`) until Porter automatically completes after owner approval.
+   - On `status == "human_required"`: Pigeon surfaces ONLY `preparedHumanStep` and `blocker.detail` (already redacted by `PorterRedactor`) through Council's single-nudge arbitration, keeps `continuationToken` in turn state, and calls `porter_continue` (same `caller_agent`) until Porter completes after the owner acts. `user_only_challenge` blockers are never automated.
+   - On `status == "verifying"` (`ambiguous_result`): Pigeon must not start a new sign-in; it calls `porter_continue` (readback only) after `blocker.retryAfterSeconds`.
+   - On `status == "failed"`: follow `blocker.retrySafety` — `safe_to_retry_same_call` → `porter_continue` (or the same `idempotency_key`); `new_call_allowed` → a new call; `verify_before_new_call` → `porter_inspect` and owner review first; `do_not_retry` → fix binding/inputs.
    - On turn abort/timeout: Pigeon calls `porter_cancel(session_id)` to immediately revoke in-flight OTP claims and close tracked surfaces.
 
 #### Pigeon Capability-to-Canonical-Origin Mapping
@@ -192,3 +226,6 @@ All receipts below are stored privately outside Git with `0600` permissions and 
 2. **Messages helper packaging:** `local.porter.broker` currently runs `scripts/porter-messages-helper.py` under the owner's FDA-authorized Homebrew Python 3.14 LaunchAgent. Packaging a Developer-ID-signed native Swift helper binary (once Apple Developer provisioning is in place) will remove the Python dependency.
 3. **Apple Mail fallback:** `EmailOTPLiveSource` executes live retrieval via the authorized `gmail` CLI on hosts where Apple Mail has no configured accounts; native Apple Mail mailbox parsing remains a future enhancement.
 4. **Cross-app `WKWebView` CLI rendering:** Standalone CLI `WKWebView` windows without an active AppKit runloop do not satisfy modern client-side anti-bot/React hydration (e.g. Vercel `botid`); Porter handles these cleanly via tracked disposable incognito Chrome windows that close automatically after readback.
+5. **Continuation layer is an unvalidated source candidate:** section 2A (blockers, `porter_continue`, readback-only reconciliation, bounded same-call attempts, leases) has not been compiled, tested or exercised live in this source session; Dot owns build, tests and live acceptance, and the installed `~/.local/bin/porter` is unchanged until the release owner decides.
+6. **Readback authority limits:** an ambiguous call whose only surface was an isolated WebKit window or incognito/clean browser window cannot be reconciled once that surface is gone; it stays `verifying` until TTL and then requires inspection (`verify_before_new_call`). Device-flow reconciliation proves a working capability credential, not a specific account. Retained task-owned tabs close on resolution, `porter_cancel`, or the first status/continue/authenticate touch after TTL; an untouched expired session keeps its tab until then.
+7. **Background device watcher:** the `wait_for_human_seconds` device-authorization watcher is not yet behind the continuation lease; concurrent continuation on the same device session relies on the existing token-poll/finalize path.

@@ -45,6 +45,8 @@ public enum PorterRedactor {
             (#"(?i)([?&](?:Signature|GoogleAccessId|X-Goog-[A-Za-z0-9-]+|rapt|rart|TL|dsh|token|sig|auth)=)[^&\s\"'<>]+"#, "$1<redacted-param>"),
             // Signed resume tokens (never emit in logs/receipts)
             (#"\bprt_res_[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b"#, "<redacted-resume-token>"),
+            // Signed continuation tokens (returned only to the bound caller; never logged)
+            (#"\bprt_cnt_[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b"#, "<redacted-continuation-token>"),
             // Provider / API / JWT token shapes
             (#"\bpp_[A-Za-z0-9_\-]{8,}\b"#, "<redacted-token>"),
             (#"\bgh[pousr]_[A-Za-z0-9]{20,}\b"#, "<redacted-token>"),
@@ -111,6 +113,7 @@ public enum PorterRedactor {
         ]
         if !allowScopedResumeToken {
             checks.append(("signed_resume_token", #"\bprt_res_[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b"#))
+            checks.append(("signed_continuation_token", #"\bprt_cnt_[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b"#))
         }
         for (name, pattern) in checks {
             if let regex = try? NSRegularExpression(pattern: pattern),

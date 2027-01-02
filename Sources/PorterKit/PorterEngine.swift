@@ -69,6 +69,12 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
     public var resumeExpiresAt: String?
     public var readback: ReadbackProof?
     public var refusalReason: RefusalReason?
+    /// Durable continuation context (all optional for legacy pending files).
+    public var stage: AuthStage?
+    public var externalEffectPossible: Bool
+    public var callID: String?
+    public var attempt: Int?
+    public var blocker: BlockerDisposition?
 
     public init(
         sessionID: String,
@@ -102,8 +108,18 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
         resumeToken: String? = nil,
         resumeExpiresAt: String? = nil,
         readback: ReadbackProof? = nil,
-        refusalReason: RefusalReason? = nil
+        refusalReason: RefusalReason? = nil,
+        stage: AuthStage? = nil,
+        externalEffectPossible: Bool = false,
+        callID: String? = nil,
+        attempt: Int? = nil,
+        blocker: BlockerDisposition? = nil
     ) {
+        self.stage = stage
+        self.externalEffectPossible = externalEffectPossible
+        self.callID = callID
+        self.attempt = attempt
+        self.blocker = blocker
         self.sessionID = sessionID
         self.receiptID = receiptID
         self.callerAgent = callerAgent
@@ -174,6 +190,12 @@ public struct PendingChallengeState: Codable, Sendable, Equatable {
         resumeExpiresAt = try c.decodeIfPresent(String.self, forKey: .resumeExpiresAt)
         readback = try c.decodeIfPresent(ReadbackProof.self, forKey: .readback)
         refusalReason = try c.decodeIfPresent(RefusalReason.self, forKey: .refusalReason)
+        stage = try c.decodeIfPresent(AuthStage.self, forKey: .stage)
+        externalEffectPossible = try c.decodeIfPresent(Bool.self, forKey: .externalEffectPossible)
+            ?? identifierSubmissionArmed
+        callID = try c.decodeIfPresent(String.self, forKey: .callID)
+        attempt = try c.decodeIfPresent(Int.self, forKey: .attempt)
+        blocker = try c.decodeIfPresent(BlockerDisposition.self, forKey: .blocker)
     }
 }
 
@@ -211,16 +233,16 @@ public struct ResumeVerificationResult: Codable, Sendable, Equatable {
 public actor PorterEngine {
     public let vault: PorterVault
     public let otpBroker: OTPBroker
-    private let surfaceDriver: SurfaceDriverProtocol?
-    private let emailSource: OTPSourceProtocol?
-    private let messagesSource: OTPSourceProtocol?
-    private let deviceClient: DeviceAuthClientProtocol?
-    private let roomiesAdapter: RoomiesAdapterProtocol?
-    private let webAdapters: [any WebAuthAdapter]
+    let surfaceDriver: SurfaceDriverProtocol?
+    let emailSource: OTPSourceProtocol?
+    let messagesSource: OTPSourceProtocol?
+    let deviceClient: DeviceAuthClientProtocol?
+    let roomiesAdapter: RoomiesAdapterProtocol?
+    let webAdapters: [any WebAuthAdapter]
 
     public static let defaultPendingTTL: TimeInterval = 900
 
-    private struct IdempotencyRecord: Codable, Sendable, Equatable {
+    struct IdempotencyRecord: Codable, Sendable, Equatable {
         var scopeHash: String
         var sessionID: String
         var receiptID: String
@@ -233,13 +255,19 @@ public actor PorterEngine {
         var intent: AuthIntent
         var recordedAt: String
         var reservationVersion: Int? = nil
+        /// Logical call identity for attempt chaining (defaults to `sessionID`).
+        var callID: String? = nil
     }
 
-    private var activeDestinationLocks: [String: String] = [:] // dest|acct -> sessionID
-    private var activeTrackedSurfaces: [String: [TrackedSurface]] = [:]
-    private var cleanedSurfaceIDs: Set<String> = []
-    private var cancelledSessions: Set<String> = []
-    private var backgroundPollers: [String: Task<Void, Never>] = [:]
+    var activeDestinationLocks: [String: String] = [:] // dest|acct -> sessionID
+    var activeTrackedSurfaces: [String: [TrackedSurface]] = [:]
+    var cleanedSurfaceIDs: Set<String> = []
+    var cancelledSessions: Set<String> = []
+    var backgroundPollers: [String: Task<Void, Never>] = [:]
+    /// Furthest stage / possible external effect per live session (see PorterContinuation.swift).
+    var sessionTraces: [String: SessionTrace] = [:]
+    /// Logical call identity (call ID, attempt, binding) per live session.
+    var callContexts: [String: CallContext] = [:]
 
     public init(
         vault: PorterVault,
@@ -261,7 +289,7 @@ public actor PorterEngine {
         self.webAdapters = webAdapters
     }
 
-    private func resolveCapability(destination: String, appBundleID: String? = nil) -> ProviderCapability {
+    func resolveCapability(destination: String, appBundleID: String? = nil) -> ProviderCapability {
         ProviderCapabilityRegistry.resolve(
             destination: destination,
             appBundleID: appBundleID,
@@ -269,11 +297,11 @@ public actor PorterEngine {
         )
     }
 
-    private func resolveWebAdapter(for capability: ProviderCapability) -> (any WebAuthAdapter)? {
+    func resolveWebAdapter(for capability: ProviderCapability) -> (any WebAuthAdapter)? {
         WebAuthAdapterRegistry.adapter(for: capability, customAdapters: webAdapters)
     }
 
-    private var isLiveSurfaceDriver: Bool {
+    var isLiveSurfaceDriver: Bool {
         #if os(macOS)
         return surfaceDriver is CuaAccessibilityAdapter
         #else
@@ -281,7 +309,7 @@ public actor PorterEngine {
         #endif
     }
 
-    private func sleepIfLive(nanoseconds: UInt64) async {
+    func sleepIfLive(nanoseconds: UInt64) async {
         if isLiveSurfaceDriver {
             try? await Task.sleep(nanoseconds: nanoseconds)
         } else {
@@ -516,6 +544,46 @@ public actor PorterEngine {
             }
         }
 
+        callContexts[sessionID] = CallContext(
+            callID: sessionID,
+            attempt: 1,
+            idempotencyScopeHash: idemScopeHash,
+            accountCommitment: expectedCommitment,
+            requestDestination: Self.sanitizedRequestDestination(
+                req.destination,
+                canonical: capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
+            )
+        )
+        sessionTraces[sessionID] = SessionTrace(stage: .reserved)
+        let result = await executeMechanism(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            expectedCommitment: expectedCommitment,
+            startedAt: now
+        )
+        // Paused (human) and ambiguous (verifying) calls keep the destination/account reserved
+        // so no competing sign-in can duplicate an external effect while the outcome is open.
+        if result.status != .humanRequired, result.status != .verifying,
+           activeDestinationLocks[lockKey] == sessionID {
+            activeDestinationLocks.removeValue(forKey: lockKey)
+        }
+        // Keep the original reservation immutable. The bound pending state or original
+        // receipt, not a replacement reservation or transient cache, records the outcome.
+        return result
+    }
+
+    /// Runs exactly one attempt of the capability's existing native mechanism (Roomies route,
+    /// device authorization, tracked browser, isolated WebKit, generic web adapter or native AX).
+    func executeMechanism(
+        sessionID: String,
+        receiptID: String,
+        req: AuthenticateRequest,
+        capability: ProviderCapability,
+        expectedCommitment: String?,
+        startedAt now: Date
+    ) async -> ScopedAuthResult {
         let result: ScopedAuthResult
         switch capability.preferredMechanism {
         case .roomiesReconnect(let vendor):
@@ -527,9 +595,6 @@ public actor PorterEngine {
                 vendor: vendor,
                 startedAt: now
             )
-            if activeDestinationLocks[lockKey] == sessionID {
-                activeDestinationLocks.removeValue(forKey: lockKey)
-            }
 
         case .deviceAuthorization(let spec):
             result = await runDeviceAuthorization(
@@ -541,9 +606,6 @@ public actor PorterEngine {
                 expectedCommitment: expectedCommitment,
                 startedAt: now
             )
-            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
-                activeDestinationLocks.removeValue(forKey: lockKey)
-            }
 
         case .webSurface(let loginURL):
             let effectiveURL: String = {
@@ -602,9 +664,6 @@ public actor PorterEngine {
                 startedAt: now
             )
             #endif
-            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
-                activeDestinationLocks.removeValue(forKey: lockKey)
-            }
 
         case .genericWeb(let contract):
             result = await runGenericWebCapabilityFlow(
@@ -616,9 +675,6 @@ public actor PorterEngine {
                 expectedCommitment: expectedCommitment,
                 startedAt: now
             )
-            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
-                activeDestinationLocks.removeValue(forKey: lockKey)
-            }
 
         case .nativeAccessibility:
             result = await runGenericChallengeLoop(
@@ -629,19 +685,13 @@ public actor PorterEngine {
                 expectedCommitment: expectedCommitment,
                 startedAt: now
             )
-            if result.status != .humanRequired, activeDestinationLocks[lockKey] == sessionID {
-                activeDestinationLocks.removeValue(forKey: lockKey)
-            }
         }
-
-        // Keep the original reservation immutable. The bound pending state or original
-        // receipt, not a replacement reservation or transient cache, records the outcome.
         return result
     }
 
     // MARK: - 2A. Roomies Session Recovery
 
-    private func runRoomiesRecovery(
+    func runRoomiesRecovery(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -687,7 +737,10 @@ public actor PorterEngine {
         }
 
         do {
+            noteTransient(sessionID, "roomies_route_unavailable")
             try await roomies.triggerReconnect(vendor: vendor)
+            // The route was delivered: Roomies may now show its own sign-in window.
+            noteStage(sessionID, .reconnectTriggered)
         } catch let reason as RefusalReason {
             return await finalizeFailure(
                 sessionID: sessionID,
@@ -746,7 +799,7 @@ public actor PorterEngine {
 
     // MARK: - 2B. Generic RFC 8628 / Device Authorization Flow (e.g. Public Paper + GitHub)
 
-    private func runDeviceAuthorization(
+    func runDeviceAuthorization(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -797,7 +850,9 @@ public actor PorterEngine {
         var knownSecrets: [String] = []
 
         do {
+            noteTransient(sessionID, "device_authorization_provider_unavailable")
             let initResp = try await client.initiate(url: spec.initiateURL)
+            noteStage(sessionID, .deviceCodeIssued)
             knownSecrets.append(initResp.deviceCode)
             knownSecrets.append(initResp.userCode)
 
@@ -813,7 +868,7 @@ public actor PorterEngine {
                 account: sessionID
             )
 
-            let tab = try await driver.openBrowserTab(url: initResp.verificationURI)
+            let tab = try await openTaskOwnedTab(driver, url: initResp.verificationURI, incognito: false, sessionID: sessionID)
             tracked.append(tab)
             activeTrackedSurfaces[sessionID] = tracked
 
@@ -873,7 +928,7 @@ public actor PorterEngine {
                     userCodeEntered = true
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     obs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
-                    try await driver.clickButton(observation: obs, labelKeywords: ["continue", "submit", "next"])
+                    noteStage(sessionID, .codeSubmitted); try await driver.clickButton(observation: obs, labelKeywords: ["continue", "submit", "next"])
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                 } else {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -913,7 +968,7 @@ public actor PorterEngine {
 
             // Existing approved grant: click Authorize and poll device token endpoint.
             if decision.challengeKind == .oauthConsentGrant && decision.grantClassification == .existingSessionRecovery {
-                try await driver.clickButton(observation: obs, labelKeywords: ["authorize", "allow", "approve"])
+                noteStage(sessionID, .grantAuthorized); try await driver.clickButton(observation: obs, labelKeywords: ["authorize", "allow", "approve"])
             }
 
             return await pollDeviceTokenAndFinalize(
@@ -966,7 +1021,7 @@ public actor PorterEngine {
         }
     }
 
-    private func pauseForHumanApproval(
+    func pauseForHumanApproval(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -1010,6 +1065,14 @@ public actor PorterEngine {
             decision.preparedHumanStep
                 ?? "Approve the prepared authorization step for \(capability.displayName) in \(obs.appName); Porter will resume automatically."
         )
+        let trace = currentTrace(sessionID, singleSubmissionArmed: identifierSubmissionArmed)
+        let ctx = callContext(for: sessionID)
+        let blocker = Self.classifyHumanPause(
+            challengeKind: decision.challengeKind,
+            refusal: decision.refusalReason,
+            stage: trace.stage,
+            effectPossible: trace.effect
+        )
         let state = PendingChallengeState(
             sessionID: sessionID,
             receiptID: receiptID,
@@ -1039,7 +1102,12 @@ public actor PorterEngine {
             startedAt: PorterDateFormat.iso8601(startedAt),
             updatedAt: PorterDateFormat.iso8601(now),
             expiresAt: PorterDateFormat.iso8601(now.addingTimeInterval(pendingTTL)),
-            refusalReason: decision.refusalReason
+            refusalReason: decision.refusalReason,
+            stage: trace.stage,
+            externalEffectPossible: trace.effect,
+            callID: ctx.callID,
+            attempt: ctx.attempt,
+            blocker: blocker
         )
         savePendingState(state)
 
@@ -1057,9 +1125,19 @@ public actor PorterEngine {
             preparedHumanStep: step,
             cleanedUpSurfaces: [],
             startedAt: PorterDateFormat.iso8601(startedAt),
-            finishedAt: PorterDateFormat.iso8601(now)
+            finishedAt: PorterDateFormat.iso8601(now),
+            blocker: blocker,
+            callID: ctx.callID,
+            attempt: ctx.attempt
         )
         try? await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
+        let continuation = await mintContinuation(
+            sessionID: sessionID,
+            receiptID: receiptID,
+            req: req,
+            capability: capability,
+            expiresAt: now.addingTimeInterval(pendingTTL)
+        )
 
         // Start automatic background resume watcher for device auth if waitForHumanSeconds > 0.
         if let spec, req.waitForHumanSeconds > 0 {
@@ -1076,11 +1154,16 @@ public actor PorterEngine {
             accountMatch: expectedAccountMatchLabel(expected: accountCommitment, detected: obs.detectedAccountCommitment),
             preparedHumanStep: step,
             receiptID: receiptID,
-            refusalReason: decision.refusalReason
+            refusalReason: decision.refusalReason,
+            blocker: blocker,
+            continuationToken: continuation?.token,
+            continuationExpiresAt: continuation?.expiresAt,
+            callID: ctx.callID,
+            attempt: ctx.attempt
         )
     }
 
-    private func startBackgroundDeviceWatcher(
+    func startBackgroundDeviceWatcher(
         sessionID: String,
         spec: DeviceAuthSpec,
         capability: ProviderCapability,
@@ -1142,7 +1225,7 @@ public actor PorterEngine {
         )
     }
 
-    private func pollDeviceTokenAndFinalize(
+    func pollDeviceTokenAndFinalize(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -1275,7 +1358,7 @@ public actor PorterEngine {
     // MARK: - 2C. Generic Challenge-Driven OTP / Surface Loop
 
     #if os(macOS)
-    private func runIsolatedWebSurfaceFlow(
+    func runIsolatedWebSurfaceFlow(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -1434,6 +1517,7 @@ public actor PorterEngine {
                     let filled = await window.fillInput(kind: kind, value: rawAccount)
                     if filled {
                         await window.pumpEvents(seconds: 0.4)
+                        noteStage(sessionID, .identifierSubmitted)
                         _ = await window.clickButton(matching: ["continue with email", "continue", "next", "send code", "log in", "sign in"])
                         emailSubmitted = true
                         await window.pumpEvents(seconds: 4.5)
@@ -1519,7 +1603,7 @@ public actor PorterEngine {
                     try await otpBroker.checkNotCancelled(sessionID)
 
                     // Arm single-submission BEFORE typing so auto-submit forms cannot race cancellation or replay checks.
-                    let armed = try await otpBroker.armSubmission(
+                    noteStage(sessionID, .codeSubmitted); let armed = try await otpBroker.armSubmission(
                         boundOTP: verifiedOTP,
                         fieldFingerprint: "webkit:\(capability.id):otp",
                         now: Date()
@@ -1592,7 +1676,7 @@ public actor PorterEngine {
 
     /// Multi-step challenge-driven browser tab loop preferring OS/browser Password Autofill
     /// while isolating work to one tracked disposable tab and automatically handling Email/SMS OTPs.
-    private func runTrackedBrowserChallengeLoop(
+    func runTrackedBrowserChallengeLoop(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -1611,7 +1695,7 @@ public actor PorterEngine {
         }
         let tab: TrackedSurface
         do {
-            tab = try await driver.openBrowserTab(url: loginURL, incognito: incognito)
+            tab = try await openTaskOwnedTab(driver, url: loginURL, incognito: incognito, sessionID: sessionID)
         } catch let reason as RefusalReason {
             return await finalizeFailure(
                 sessionID: sessionID, receiptID: receiptID, req: req, capability: capability,
@@ -1708,7 +1792,7 @@ public actor PorterEngine {
         return meta
     }
 
-    private func driveTrackedBrowserSession(
+    func driveTrackedBrowserSession(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -1909,7 +1993,7 @@ public actor PorterEngine {
                     _ = try await driver.fillField(observation: obs, roleHint: "code", value: extracted.compact)
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     let freshObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
-                    try? await driver.clickButton(observation: freshObs, labelKeywords: ["next", "verify", "continue", "submit"])
+                    noteStage(sessionID, .codeSubmitted); try? await driver.clickButton(observation: freshObs, labelKeywords: ["next", "verify", "continue", "submit"])
                     try? await Task.sleep(nanoseconds: 3_500_000_000)
                     continue
                 } catch let reason as RefusalReason {
@@ -2028,7 +2112,7 @@ public actor PorterEngine {
                     // Capture OTP baselines BEFORE clicking Continue so immediate SMS/Email 2SV (e.g. Ring) is never marked stale.
                     if let es = emailSource, preTriggerEmailBaseline == nil { preTriggerEmailBaseline = await es.captureBaseline() }
                     if let ms = messagesSource, preTriggerMsgBaseline == nil { preTriggerMsgBaseline = await ms.captureBaseline() }
-                    try? await driver.clickButton(observation: obs, labelKeywords: ["continue"])
+                    noteStage(sessionID, .passkeyContinued); try? await driver.clickButton(observation: obs, labelKeywords: ["continue"])
                     try? await Task.sleep(nanoseconds: 3_500_000_000)
                     continue
                 }
@@ -2068,7 +2152,7 @@ public actor PorterEngine {
                         if let es = emailSource { preTriggerEmailBaseline = await es.captureBaseline() }
                         if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
                         do {
-                            try await driver.clickButton(observation: obs, labelKeywords: ["sign in", "continue", "log in", "next"])
+                            noteStage(sessionID, .credentialSubmitted); try await driver.clickButton(observation: obs, labelKeywords: ["sign in", "continue", "log in", "next"])
                             passwordAutoSubmitted = true
                             try? await Task.sleep(nanoseconds: 3_500_000_000)
                             continue
@@ -2115,7 +2199,7 @@ public actor PorterEngine {
                         _ = try await driver.fillField(observation: obs, roleHint: roleHint, value: rawAccount)
                         try? await Task.sleep(nanoseconds: 500_000_000)
                         let freshObs = await driver.observeTrackedSurface(tab)
-                        try await driver.clickButton(observation: freshObs, labelKeywords: ["continue with email", "continue", "next", "sign in", "log in"])
+                        noteStage(sessionID, .identifierSubmitted); try await driver.clickButton(observation: freshObs, labelKeywords: ["continue with email", "continue", "next", "sign in", "log in"])
                         emailSubmitted = true
                         try? await Task.sleep(nanoseconds: 4_500_000_000)
                         continue
@@ -2203,7 +2287,7 @@ public actor PorterEngine {
                     try await otpBroker.checkNotCancelled(sessionID)
 
                     // Arm single-submission BEFORE typing so auto-submit OTP fields cannot race cancellation or replay checks.
-                    let armed = try await otpBroker.armSubmission(
+                    noteStage(sessionID, .codeSubmitted); let armed = try await otpBroker.armSubmission(
                         boundOTP: verifiedOTP,
                         fieldFingerprint: "browser:\(capability.id):\(tab.identifier):otp",
                         now: Date()
@@ -2254,8 +2338,11 @@ public actor PorterEngine {
         }
 
         let finalObs = await driver.observeTrackedSurface(tab)
-        activeTrackedSurfaces.removeValue(forKey: sessionID)
-        await cleanupSurfaces([tab])
+        let retainForReadback = armedCommitment != nil || (sessionTraces[sessionID]?.effect ?? false)
+        if !retainForReadback {
+            activeTrackedSurfaces.removeValue(forKey: sessionID)
+            await cleanupSurfaces([tab])
+        }
         deletePendingState(sessionID: sessionID)
         let failReadback = ReadbackProof(
             verified: false,
@@ -2276,13 +2363,14 @@ public actor PorterEngine {
             reason: .readbackFailed, otpChannel: otpChannelUsed,
             messageCommitment: armedCommitment?.msg, codeCommitment: armedCommitment?.code,
             singleSubmissionArmed: armedCommitment != nil, readback: failReadback,
-            cleanedUp: [tab.identifier], startedAt: startedAt, knownSecrets: knownSecrets
+            cleanedUp: retainForReadback ? [] : [tab.identifier], startedAt: startedAt, knownSecrets: knownSecrets,
+            retainedSurfaces: retainForReadback ? [tab] : []
         )
     }
 
     // MARK: - 2D. Generic Web Capability Flow (Explicit Origin/Account Contract + Adapters)
 
-    private struct BoundWebAccount: Sendable {
+    struct BoundWebAccount: Sendable {
         var alias: String
         var kind: String
         var rawIdentifier: String
@@ -2291,7 +2379,7 @@ public actor PorterEngine {
         var roleHint: String
     }
 
-    private func resolveBoundWebAccount(
+    func resolveBoundWebAccount(
         alias: String?,
         contract: WebAuthContract
     ) async -> Result<BoundWebAccount?, RefusalReason> {
@@ -2334,7 +2422,7 @@ public actor PorterEngine {
         ))
     }
 
-    private func runGenericWebCapabilityFlow(
+    func runGenericWebCapabilityFlow(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -2426,7 +2514,7 @@ public actor PorterEngine {
         let useIncognito = contract.isolationMode != .trackedBrowserTab
         let tab: TrackedSurface
         do {
-            tab = try await driver.openBrowserTab(url: entryURL, incognito: useIncognito)
+            tab = try await openTaskOwnedTab(driver, url: entryURL, incognito: useIncognito, sessionID: sessionID)
         } catch let reason as RefusalReason {
             return await finalizeFailure(
                 sessionID: sessionID,
@@ -2491,13 +2579,13 @@ public actor PorterEngine {
         )
     }
 
-    private func cleanupAndFinishGenericSurface(sessionID: String, tab: TrackedSurface) async {
+    func cleanupAndFinishGenericSurface(sessionID: String, tab: TrackedSurface) async {
         activeTrackedSurfaces.removeValue(forKey: sessionID)
         await cleanupSurfaces([tab])
         deletePendingState(sessionID: sessionID)
     }
 
-    private func driveGenericWebSession(
+    func driveGenericWebSession(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -2956,7 +3044,7 @@ public actor PorterEngine {
                         if let ms = messagesSource { preTriggerMsgBaseline = await ms.captureBaseline() }
                         if isSessionCancelled(sessionID) { continue }
                         do {
-                            try await driver.clickButton(observation: obs, labelKeywords: adapter.identifierSubmitButtonKeywords)
+                            noteStage(sessionID, .credentialSubmitted); try await driver.clickButton(observation: obs, labelKeywords: adapter.identifierSubmitButtonKeywords)
                             passwordAutoSubmitted = true
                             await sleepIfLive(nanoseconds: 3_500_000_000)
                             continue
@@ -3108,7 +3196,7 @@ public actor PorterEngine {
                     if isSessionCancelled(sessionID) { continue }
                     // Arm single identifier submission strictly BEFORE clicking Submit.
                     identifierSubmissionArmed = true
-                    try await driver.clickButton(observation: postFillObs, labelKeywords: adapter.identifierSubmitButtonKeywords)
+                    noteStage(sessionID, .identifierSubmitted); try await driver.clickButton(observation: postFillObs, labelKeywords: adapter.identifierSubmitButtonKeywords)
                     await sleepIfLive(nanoseconds: 4_000_000_000)
                     continue
                 } catch let reason as RefusalReason {
@@ -3283,7 +3371,7 @@ public actor PorterEngine {
                     try await otpBroker.checkNotCancelled(sessionID)
 
                     // Arm single-submission BEFORE typing OTP to guarantee anti-replay & cancellation safety.
-                    let armed = try await otpBroker.armSubmission(
+                    noteStage(sessionID, .codeSubmitted); let armed = try await otpBroker.armSubmission(
                         boundOTP: verifiedOTP,
                         fieldFingerprint: "web:\(capability.id):\(tab.identifier):otp",
                         now: Date()
@@ -3360,7 +3448,15 @@ public actor PorterEngine {
         }
 
         let finalObs = await enrichDetectedAccount(await driver.observeTrackedSurface(tab))
-        await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+        // A possibly-effective submission keeps its task-owned tab for readback-only reconciliation;
+        // finalizeFailure closes it whenever the outcome is not held as ambiguous.
+        let retainForReadback = identifierSubmissionArmed || passwordAutoSubmitted || armedOTPCommitment != nil
+            || (sessionTraces[sessionID]?.effect ?? false)
+        if retainForReadback {
+            deletePendingState(sessionID: sessionID)
+        } else {
+            await cleanupAndFinishGenericSurface(sessionID: sessionID, tab: tab)
+        }
         var failMeta: [String: String] = [
             "adapter_id": adapter.adapterID,
             "url_origin": PorterRedactor.redact(finalObs.urlOrigin ?? ""),
@@ -3394,13 +3490,14 @@ public actor PorterEngine {
             codeCommitment: armedOTPCommitment?.code,
             singleSubmissionArmed: identifierSubmissionArmed || armedOTPCommitment != nil,
             readback: failReadback,
-            cleanedUp: [tab.identifier],
+            cleanedUp: retainForReadback ? [] : [tab.identifier],
             startedAt: startedAt,
-            knownSecrets: knownSecrets
+            knownSecrets: knownSecrets,
+            retainedSurfaces: retainForReadback ? [tab] : []
         )
     }
 
-    private func resolveChannelRecipientCommitment(
+    func resolveChannelRecipientCommitment(
         channel: OTPChannel,
         salt: String,
         rawAcct: String?,
@@ -3425,7 +3522,7 @@ public actor PorterEngine {
             ?? PorterRedactor.commitment(namespace: "acct", salt: salt, secret: (rawAcct ?? "local-messages-owner").lowercased())
     }
 
-    private func runGenericChallengeLoop(
+    func runGenericChallengeLoop(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -3584,7 +3681,7 @@ public actor PorterEngine {
 
                 if isSessionCancelled(sessionID) { throw RefusalReason.cancelled }
                 try await otpBroker.checkNotCancelled(sessionID)
-                let armed = try await otpBroker.armSubmission(
+                noteStage(sessionID, .codeSubmitted); let armed = try await otpBroker.armSubmission(
                     boundOTP: verifiedOTP,
                     fieldFingerprint: "native:\(capability.id):otp",
                     now: Date()
@@ -3765,7 +3862,10 @@ public actor PorterEngine {
                 preparedHumanStep: state.preparedHumanStep,
                 readback: state.readback,
                 receiptID: state.receiptID,
-                refusalReason: state.refusalReason
+                refusalReason: state.refusalReason,
+                blocker: state.blocker ?? pendingBlocker(state),
+                callID: state.callID ?? state.sessionID,
+                attempt: state.attempt ?? 1
             )
         }
         if let receipt = await vault.listReceipts().first(where: { $0.sessionID == sessionID }) {
@@ -3780,7 +3880,10 @@ public actor PorterEngine {
                 preparedHumanStep: receipt.preparedHumanStep,
                 readback: receipt.readback,
                 receiptID: receipt.receiptID,
-                refusalReason: receipt.refusalReason
+                refusalReason: receipt.refusalReason,
+                blocker: receipt.blocker,
+                callID: receipt.callID,
+                attempt: receipt.attempt
             )
         }
         return nil
@@ -3980,7 +4083,15 @@ public actor PorterEngine {
         var appID: String?
         var surfacesToClose: [TrackedSurface] = []
         var existingCancelledReceipt: PorterReceipt?
+        var effectPossible = sessionTraces[sessionID]?.effect ?? false
+        var stage = sessionTraces[sessionID]?.stage ?? .reserved
+        var callID = callContexts[sessionID]?.callID
+        var attempt = callContexts[sessionID]?.attempt
         if let pending = loadPendingState(sessionID: sessionID) {
+            effectPossible = effectPossible || pending.externalEffectPossible || pending.identifierSubmissionArmed
+            stage = pending.stage ?? stage
+            callID = pending.callID ?? callID
+            attempt = pending.attempt ?? attempt
             destination = pending.destination
             receiptID = pending.receiptID
             caller = pending.callerAgent
@@ -3988,6 +4099,10 @@ public actor PorterEngine {
             surfacesToClose.append(contentsOf: pending.trackedSurfaces)
             deletePendingState(sessionID: sessionID)
         } else if let priorReceipt = await vault.listReceipts().first(where: { $0.sessionID == sessionID }) {
+            effectPossible = effectPossible || (priorReceipt.blocker?.externalEffectPossible ?? priorReceipt.singleSubmissionArmed)
+            stage = priorReceipt.blocker?.stage ?? stage
+            callID = priorReceipt.callID ?? callID
+            attempt = priorReceipt.attempt ?? attempt
             destination = priorReceipt.destination
             caller = priorReceipt.callerAgent
             appID = priorReceipt.appBundleID
@@ -4006,6 +4121,26 @@ public actor PorterEngine {
             cleaned = surfacesToClose.map(\.identifier)
         }
 
+        // Cancelling any attempt finalizes the whole logical call: no further transient attempts.
+        if let callID, callID != sessionID {
+            markCrossProcessCancelled(sessionID: callID)
+        }
+        // Cancelling the call root also stops its latest live attempt (same logical call).
+        if let latest = latestAttemptRecord(callID: callID ?? sessionID),
+           latest.sessionID != sessionID, !isSessionCancelled(latest.sessionID) {
+            _ = await cancel(sessionID: latest.sessionID)
+        }
+        let cancelBlocker = Self.classifyFailure(
+            reason: .cancelled,
+            effectPossible: effectPossible,
+            stage: stage,
+            transientHint: nil,
+            attempt: attempt ?? 1,
+            maxAttempts: Self.maxTransientAttempts
+        )
+        sessionTraces.removeValue(forKey: sessionID)
+        callContexts.removeValue(forKey: sessionID)
+
         if existingCancelledReceipt == nil || !cleaned.isEmpty {
             let now = PorterDateFormat.iso8601(Date())
             let receipt = PorterReceipt(
@@ -4021,7 +4156,10 @@ public actor PorterEngine {
                 refusalReason: .cancelled,
                 cleanedUpSurfaces: cleaned,
                 startedAt: now,
-                finishedAt: now
+                finishedAt: now,
+                blocker: cancelBlocker,
+                callID: callID ?? sessionID,
+                attempt: attempt ?? 1
             )
             try? await vault.saveReceipt(receipt)
         }
@@ -4035,7 +4173,10 @@ public actor PorterEngine {
             destination: destination,
             accountMatch: "cancelled",
             receiptID: receiptID,
-            refusalReason: .cancelled
+            refusalReason: .cancelled,
+            blocker: cancelBlocker,
+            callID: callID ?? sessionID,
+            attempt: attempt ?? 1
         )
     }
 
@@ -4065,6 +4206,7 @@ public actor PorterEngine {
             return await expirePendingState(state)
         }
 
+        restoreContext(state)
         let capability = resolveCapability(destination: state.capabilityID, appBundleID: state.appBundleID)
         let allowedSet = Set(maxAllowedScopes.map { $0.lowercased() }.filter { !$0.isEmpty })
         var liveObs: SurfaceObservation?
@@ -4143,7 +4285,7 @@ public actor PorterEngine {
         }
 
         if let observed = liveObs, let driver = surfaceDriver {
-            try? await driver.clickButton(observation: observed, labelKeywords: ["authorize", "allow", "approve"])
+            noteStage(sessionID, .grantAuthorized); try? await driver.clickButton(observation: observed, labelKeywords: ["authorize", "allow", "approve"])
         }
 
         // Persist ONLY the exact requested scopes that were actually approved — never enlarge with unrequested scopes.
@@ -4177,7 +4319,8 @@ public actor PorterEngine {
 
     /// Automatically resumes a paused `human_required` challenge (either device authorization or
     /// a prepared tracked browser tab waiting for Touch ID / Password Autofill before OTP/readback).
-    public func resumePendingChallenge(sessionID: String, maxWaitSeconds: Int = 120) async -> ScopedAuthResult {
+    /// Core resume driver (no single-flight lease). Use `resumePendingChallenge` or `continueSession`.
+    func resumePendingChallengeCore(sessionID: String, maxWaitSeconds: Int = 120) async -> ScopedAuthResult {
         if isSessionCancelled(sessionID) {
             return await cancel(sessionID: sessionID)
         }
@@ -4196,6 +4339,7 @@ public actor PorterEngine {
         if isPendingStateExpired(state) {
             return await expirePendingState(state)
         }
+        restoreContext(state)
         if state.devicePollURL != nil, let resumed = await resumePendingDeviceAuth(sessionID: sessionID, maxWaitSeconds: maxWaitSeconds) {
             releaseLocks(forSession: sessionID)
             return resumed
@@ -4530,7 +4674,7 @@ public actor PorterEngine {
 
     // MARK: - Helpers
 
-    private func cleanupSurfaces(_ surfaces: [TrackedSurface]) async {
+    func cleanupSurfaces(_ surfaces: [TrackedSurface]) async {
         guard let driver = surfaceDriver else { return }
         for surface in surfaces {
             guard cleanedSurfaceIDs.insert(surface.identifier).inserted else { continue }
@@ -4538,13 +4682,13 @@ public actor PorterEngine {
         }
     }
 
-    private func expectedAccountMatchLabel(expected: String?, detected: String?) -> String {
+    func expectedAccountMatchLabel(expected: String?, detected: String?) -> String {
         guard let expected else { return "verified_existing" }
         guard let detected else { return "expected_bound" }
         return expected == detected ? "matched" : "mismatch_refused"
     }
 
-    private func finalizeAuthenticated(
+    func finalizeAuthenticated(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -4598,6 +4742,7 @@ public actor PorterEngine {
             accountCommitment: boundCommitment,
             now: now
         )
+        let ctx = callContext(for: sessionID)
         let receipt = PorterReceipt(
             receiptID: receiptID,
             sessionID: sessionID,
@@ -4615,7 +4760,9 @@ public actor PorterEngine {
             readback: readback,
             cleanedUpSurfaces: cleanedUp,
             startedAt: PorterDateFormat.iso8601(startedAt),
-            finishedAt: PorterDateFormat.iso8601(now)
+            finishedAt: PorterDateFormat.iso8601(now),
+            callID: ctx.callID,
+            attempt: ctx.attempt
         )
         // The caller can only recover this terminal result from the original receipt.
         // If persistence fails, leave the destination reservation unresolved and do
@@ -4623,14 +4770,29 @@ public actor PorterEngine {
         do {
             try await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
         } catch {
+            // Authenticated readback was observed, but without durable provenance this is an
+            // uncertain outcome: never "failed and safe to retry". Same idempotency key only.
+            let stage = currentTrace(sessionID, singleSubmissionArmed: singleSubmissionArmed).stage
             return ScopedAuthResult(
                 sessionID: sessionID, status: .failed, challengeKind: challengeKind,
                 grantClassification: grantClassification, appBundleID: req.appBundleID,
                 destination: destination, accountMatch: "in_progress_or_uncertain",
-                receiptID: receiptID, refusalReason: .missingCapabilityOrSource
+                receiptID: receiptID, refusalReason: .missingCapabilityOrSource,
+                blocker: BlockerDisposition(
+                    blockerClass: .ambiguousResult,
+                    stage: stage,
+                    retrySafety: .observeOnly,
+                    nextAction: .porterStatus,
+                    externalEffectPossible: true,
+                    detail: "Authenticated readback was observed but its receipt could not be persisted. Porter keeps the destination reserved and will not authenticate again; repair Porter storage, then repeat the SAME idempotency key or porter_cancel.",
+                    underlyingReason: .missingCapabilityOrSource
+                ),
+                callID: ctx.callID, attempt: ctx.attempt
             )
         }
         releaseLocks(forSession: sessionID)
+        sessionTraces.removeValue(forKey: sessionID)
+        callContexts.removeValue(forKey: sessionID)
         if isSessionCancelled(sessionID) {
             return ScopedAuthResult(
                 sessionID: sessionID, status: .cancelled, challengeKind: .none,
@@ -4650,11 +4812,13 @@ public actor PorterEngine {
             resumeToken: minted?.token,
             resumeExpiresAt: minted?.expiresAt,
             readback: readback,
-            receiptID: receiptID
+            receiptID: receiptID,
+            callID: ctx.callID,
+            attempt: ctx.attempt
         )
     }
 
-    private func finalizeFailure(
+    func finalizeFailure(
         sessionID: String,
         receiptID: String,
         req: AuthenticateRequest,
@@ -4669,11 +4833,63 @@ public actor PorterEngine {
         readback: ReadbackProof? = nil,
         cleanedUp: [String] = [],
         startedAt: Date,
-        knownSecrets: [String] = []
+        knownSecrets: [String] = [],
+        retainedSurfaces: [TrackedSurface] = [],
+        dispositionOverride: BlockerDisposition? = nil
     ) async -> ScopedAuthResult {
         let now = Date()
-        let status: AuthSessionStatus = reason == .cancelled ? .cancelled : .failed
         let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
+        let trace = currentTrace(sessionID, singleSubmissionArmed: singleSubmissionArmed || codeCommitment != nil)
+        let ctx = callContext(for: sessionID)
+        var disposition = dispositionOverride ?? Self.classifyFailure(
+            reason: reason,
+            effectPossible: trace.effect,
+            stage: trace.stage,
+            transientHint: trace.transientHint,
+            attempt: ctx.attempt,
+            maxAttempts: Self.maxTransientAttempts
+        )
+        // A possible external effect with no authoritative outcome is NEVER recorded as a plain
+        // failure: hold it as `verifying` for readback-only continuation, keeping the lock.
+        if disposition.blockerClass == .ambiguousResult, disposition.retrySafety == .readbackOnly,
+           reason != .cancelled, !isSessionCancelled(sessionID) {
+            return await holdAmbiguousSession(
+                sessionID: sessionID,
+                receiptID: receiptID,
+                req: req,
+                capability: capability,
+                grantClassification: grantClassification,
+                challenges: challenges,
+                otpChannel: otpChannel,
+                messageCommitment: messageCommitment,
+                codeCommitment: codeCommitment,
+                singleSubmissionArmed: singleSubmissionArmed,
+                readback: readback,
+                cleanedUp: cleanedUp,
+                retainedSurfaces: retainedSurfaces,
+                startedAt: startedAt,
+                knownSecrets: knownSecrets,
+                disposition: disposition
+            )
+        }
+        // Not held for reconciliation: every task-owned surface closes now.
+        var cleaned = cleanedUp
+        if !retainedSurfaces.isEmpty {
+            activeTrackedSurfaces.removeValue(forKey: sessionID)
+            await cleanupSurfaces(retainedSurfaces)
+            for surface in retainedSurfaces where !cleaned.contains(surface.identifier) {
+                cleaned.append(surface.identifier)
+            }
+        }
+        let status: AuthSessionStatus = reason == .cancelled ? .cancelled : .failed
+        // An idempotent call whose key was never reserved (e.g. refused before reservation) is
+        // identified by that key, not by a side continuation.
+        let unreservedKey = ctx.idempotencyScopeHash == nil
+            && !(req.idempotencyKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if disposition.retrySafety == .safeToRetrySameCall, unreservedKey {
+            disposition.nextAction = .newAuthenticateCall
+            disposition.detail += " This call's idempotency key was never reserved; repeat porter_authenticate with the SAME idempotency_key after retry_after_seconds."
+        }
         let receipt = PorterReceipt(
             receiptID: receiptID,
             sessionID: sessionID,
@@ -4690,17 +4906,37 @@ public actor PorterEngine {
             codeCommitment: codeCommitment,
             singleSubmissionArmed: singleSubmissionArmed,
             readback: readback,
-            cleanedUpSurfaces: cleanedUp,
+            cleanedUpSurfaces: cleaned,
             startedAt: PorterDateFormat.iso8601(startedAt),
-            finishedAt: PorterDateFormat.iso8601(now)
+            finishedAt: PorterDateFormat.iso8601(now),
+            blocker: disposition,
+            callID: ctx.callID,
+            attempt: ctx.attempt
         )
+        var continuation: (token: String, expiresAt: String)?
         do {
             try await vault.saveReceipt(receipt, knownSecrets: knownSecrets)
             releaseLocks(forSession: sessionID)
+            if status == .failed, disposition.retrySafety == .safeToRetrySameCall, !unreservedKey {
+                continuation = await mintContinuation(
+                    sessionID: sessionID,
+                    receiptID: receiptID,
+                    req: req,
+                    capability: capability,
+                    expiresAt: now.addingTimeInterval(Self.transientContinuationTTL)
+                )
+            }
         } catch {
             // A failed terminal write is not proof that the external operation ended.
             // Keep the lock for explicit cancellation or later authoritative evidence.
+            if disposition.retrySafety == .safeToRetrySameCall || disposition.retrySafety == .newCallAllowed {
+                disposition.retrySafety = .observeOnly
+                disposition.nextAction = .porterStatus
+                disposition.detail += " The terminal receipt could not be persisted, so the destination stays reserved until porter_cancel or expiry."
+            }
         }
+        sessionTraces.removeValue(forKey: sessionID)
+        callContexts.removeValue(forKey: sessionID)
         return ScopedAuthResult(
             sessionID: sessionID,
             status: status,
@@ -4711,19 +4947,25 @@ public actor PorterEngine {
             accountMatch: reason == .accountMismatch ? "mismatch_refused" : "unverified",
             readback: readback,
             receiptID: receiptID,
-            refusalReason: reason
+            refusalReason: reason,
+            blocker: disposition,
+            continuationToken: continuation?.token,
+            continuationExpiresAt: continuation?.expiresAt,
+            callID: ctx.callID,
+            attempt: ctx.attempt
         )
     }
 
     // MARK: - Pending State Persistence (strictly redacted, 0700/0600)
 
-    private func pendingStateURL(sessionID: String) -> URL {
+    func pendingStateURL(sessionID: String) -> URL {
         vault.baseDirectory
             .appendingPathComponent("pending", isDirectory: true)
             .appendingPathComponent("\(sessionID).json")
     }
 
-    private func savePendingState(_ state: PendingChallengeState) {
+    @discardableResult
+    func savePendingState(_ state: PendingChallengeState) -> Bool {
         let url = pendingStateURL(sessionID: state.sessionID)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         do {
@@ -4732,12 +4974,13 @@ public actor PorterEngine {
             try PorterRedactor.assertRedacted(data)
             try data.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
         } catch {
-            return
+            return false
         }
     }
 
-    private func enrichDetectedAccount(_ obs: SurfaceObservation) async -> SurfaceObservation {
+    func enrichDetectedAccount(_ obs: SurfaceObservation) async -> SurfaceObservation {
         guard let raw = obs.detectedAccountRaw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return obs
         }
@@ -4755,7 +4998,7 @@ public actor PorterEngine {
         return copy
     }
 
-    private func isPendingStateExpired(_ state: PendingChallengeState, now: Date = Date()) -> Bool {
+    func isPendingStateExpired(_ state: PendingChallengeState, now: Date = Date()) -> Bool {
         if let expStr = state.expiresAt, let exp = PorterDateFormat.parseISO8601(expStr) {
             return exp <= now
         }
@@ -4765,7 +5008,8 @@ public actor PorterEngine {
         return false
     }
 
-    private func expirePendingState(_ state: PendingChallengeState) async -> ScopedAuthResult {
+    func expirePendingState(_ state: PendingChallengeState) async -> ScopedAuthResult {
+        restoreContext(state)
         let sessionID = state.sessionID
         var surfacesToClose = state.trackedSurfaces
         if let active = activeTrackedSurfaces.removeValue(forKey: sessionID) {
@@ -4801,7 +5045,7 @@ public actor PorterEngine {
         )
     }
 
-    private func idempotencyScopeHash(
+    func idempotencyScopeHash(
         req: AuthenticateRequest,
         capability: ProviderCapability,
         key: String
@@ -4814,7 +5058,7 @@ public actor PorterEngine {
             .replacingOccurrences(of: "sha256:", with: "")
     }
 
-    private func idempotencyFileURL(scopeHash: String) -> URL {
+    func idempotencyFileURL(scopeHash: String) -> URL {
         vault.baseDirectory
             .appendingPathComponent("idempotency", isDirectory: true)
             .appendingPathComponent("\(scopeHash.prefix(32)).json")
@@ -4824,7 +5068,7 @@ public actor PorterEngine {
     /// hard link. Unlike an atomic overwrite, a link fails if the scope already exists.
     /// A crashed writer can leave only a harmless private staging file. The final name,
     /// once linked, always represents a reserved call and is never removed on uncertainty.
-    private func reserveIdempotencyRecord(_ record: IdempotencyRecord) -> Bool {
+    func reserveIdempotencyRecord(_ record: IdempotencyRecord) -> Bool {
         let url = idempotencyFileURL(scopeHash: record.scopeHash)
         let dir = url.deletingLastPathComponent()
         let stage = dir.appendingPathComponent(".reserve-\(UUID().uuidString)")
@@ -4852,12 +5096,12 @@ public actor PorterEngine {
         }
     }
 
-    private func loadIdempotencyRecord(scopeHash: String) -> IdempotencyRecord? {
+    func loadIdempotencyRecord(scopeHash: String) -> IdempotencyRecord? {
         guard let data = try? Data(contentsOf: idempotencyFileURL(scopeHash: scopeHash)) else { return nil }
         return try? JSONDecoder().decode(IdempotencyRecord.self, from: data)
     }
 
-    private func unresolvedIdempotentResult(
+    func unresolvedIdempotentResult(
         _ record: IdempotencyRecord, reason: RefusalReason = .competingRequest
     ) -> ScopedAuthResult {
         // This is a non-executing observation, NOT a new terminal receipt. In particular,
@@ -4871,36 +5115,85 @@ public actor PorterEngine {
             destination: record.destination,
             accountMatch: reason == .accountMismatch ? "mismatch_refused" : "in_progress_or_uncertain",
             receiptID: record.receiptID,
-            refusalReason: reason
+            refusalReason: reason,
+            blocker: reason == .accountMismatch
+                ? BlockerDisposition(
+                    blockerClass: .policyRefusal,
+                    stage: .reserved,
+                    retrySafety: .doNotRetry,
+                    nextAction: .fixBindingOrInputs,
+                    externalEffectPossible: true,
+                    detail: "The enrolled account behind this alias changed after the call was reserved; Porter will not retarget the call to a different account.",
+                    underlyingReason: .accountMismatch
+                )
+                : BlockerDisposition(
+                    blockerClass: .ambiguousResult,
+                    stage: .reserved,
+                    retrySafety: .observeOnly,
+                    nextAction: .porterStatus,
+                    externalEffectPossible: true,
+                    detail: "This exact call is reserved without a terminal receipt: it is executing elsewhere or stopped after a possible external effect. Porter will not execute it again; poll porter_status, use porter_continue, or porter_cancel the session.",
+                    underlyingReason: reason,
+                    retryAfterSeconds: 5
+                ),
+            callID: record.callID ?? record.sessionID
         )
     }
 
     /// Recovers a prior same-call `authenticate(idempotencyKey:)` result across process restarts
     /// without triggering duplicate sign-ins, leaking raw resume tokens to disk, or bypassing
     /// cancellation finality, expiration, or immutable enrolled-account binding.
-    private func recoverIdempotentRequest(
+    func recoverIdempotentRequest(
         req: AuthenticateRequest,
         capability: ProviderCapability,
         scopeHash: String,
         expectedCommitment: String?
     ) async -> ScopedAuthResult? {
-        guard let record = loadIdempotencyRecord(scopeHash: scopeHash) else { return nil }
+        guard let loadedRecord = loadIdempotencyRecord(scopeHash: scopeHash) else { return nil }
         let destination = capability.canonicalOrigin ?? capability.allowedOrigins.first ?? req.destination
         let safeID = #"^[A-Za-z0-9_-]{4,64}$"#
-        guard record.scopeHash == scopeHash,
-              record.sessionID.range(of: safeID, options: .regularExpression) != nil,
-              record.receiptID.range(of: safeID, options: .regularExpression) != nil,
-              record.callerAgent == req.callerAgent,
-              record.capabilityID == capability.id,
-              record.destination == destination,
-              record.accountAlias == req.accountAlias,
-              record.intent == req.intent,
-              (record.reservationVersion != nil
-                  ? record.appBundleID == req.appBundleID
-                  : (req.appBundleID == nil || record.appBundleID == req.appBundleID)) else {
+        guard loadedRecord.scopeHash == scopeHash,
+              loadedRecord.sessionID.range(of: safeID, options: .regularExpression) != nil,
+              loadedRecord.receiptID.range(of: safeID, options: .regularExpression) != nil,
+              loadedRecord.callerAgent == req.callerAgent,
+              loadedRecord.capabilityID == capability.id,
+              loadedRecord.destination == destination,
+              loadedRecord.accountAlias == req.accountAlias,
+              loadedRecord.intent == req.intent,
+              (loadedRecord.reservationVersion != nil
+                  ? loadedRecord.appBundleID == req.appBundleID
+                  : (req.appBundleID == nil || loadedRecord.appBundleID == req.appBundleID)) else {
             // Treat corrupt, conflicting or differently bound records as occupied. The
             // exclusive reservation cannot replace this entry even if it is unreadable.
             return nil
+        }
+        // Follow the bounded transient attempt chain of this same call, if any.
+        let callID = loadedRecord.callID ?? loadedRecord.sessionID
+        var record = loadedRecord
+        var attempt = 1
+        if let latest = latestAttemptRecord(callID: callID) {
+            record.callID = callID
+            record.sessionID = latest.sessionID
+            record.receiptID = latest.receiptID
+            attempt = latest.attempt
+        }
+        let binding = CallBinding(
+            callID: callID,
+            sessionID: record.sessionID,
+            receiptID: record.receiptID,
+            callerAgent: record.callerAgent,
+            destination: record.destination,
+            capabilityID: record.capabilityID,
+            appBundleID: record.appBundleID,
+            accountAlias: record.accountAlias,
+            accountCommitment: record.accountCommitment,
+            intent: record.intent,
+            requestDestination: Self.sanitizedRequestDestination(req.destination, canonical: record.destination),
+            idempotencyScopeHash: scopeHash,
+            attempt: attempt
+        )
+        if isSessionCancelled(callID), !isSessionCancelled(record.sessionID) {
+            markCrossProcessCancelled(sessionID: record.sessionID)
         }
 
         // 1. Cancellation finality: cancelled idempotent call stays cancelled after restart.
@@ -4933,7 +5226,7 @@ public actor PorterEngine {
                   state.destination == record.destination,
                   state.accountAlias == record.accountAlias,
                   state.intent == record.intent,
-                  state.status == .humanRequired,
+                  (state.status == .humanRequired || state.status == .verifying),
                   record.appBundleID == nil || state.appBundleID == record.appBundleID else {
                 return unresolvedIdempotentResult(record)
             }
@@ -4948,6 +5241,10 @@ public actor PorterEngine {
                expectedCommitment != record.accountCommitment {
                 return unresolvedIdempotentResult(record, reason: .accountMismatch)
             }
+            // The idempotency scope already binds caller, capability, canonical origin and alias.
+            let recoveredContinuation = await vault.recoverActiveContinuationToken(
+                sessionID: state.sessionID, callerAgent: req.callerAgent
+            )
             return ScopedAuthResult(
                 sessionID: state.sessionID,
                 status: state.status,
@@ -4959,7 +5256,12 @@ public actor PorterEngine {
                 preparedHumanStep: state.preparedHumanStep,
                 readback: state.readback,
                 receiptID: state.receiptID,
-                refusalReason: state.refusalReason
+                refusalReason: state.refusalReason,
+                blocker: state.blocker ?? pendingBlocker(state),
+                continuationToken: recoveredContinuation?.token,
+                continuationExpiresAt: recoveredContinuation?.expiresAt,
+                callID: callID,
+                attempt: attempt
             )
         }
 
@@ -5055,6 +5357,11 @@ public actor PorterEngine {
                 )
             }
             if receipt.status == .failed {
+                // A transient failure before any external effect resumes the SAME call with its
+                // next bounded attempt instead of replaying a stale failure or starting a new call.
+                if receipt.blocker?.retrySafety == .safeToRetrySameCall {
+                    return await startNextAttempt(binding)
+                }
                 return ScopedAuthResult(
                     sessionID: receipt.sessionID,
                     status: .failed,
@@ -5065,7 +5372,10 @@ public actor PorterEngine {
                     accountMatch: receipt.refusalReason == .accountMismatch ? "mismatch_refused" : "unverified",
                     readback: receipt.readback,
                     receiptID: receipt.receiptID,
-                    refusalReason: receipt.refusalReason
+                    refusalReason: receipt.refusalReason,
+                    blocker: receipt.blocker,
+                    callID: callID,
+                    attempt: attempt
                 )
             }
         }
@@ -5079,7 +5389,8 @@ public actor PorterEngine {
         return unresolvedIdempotentResult(record)
     }
 
-    private func failRetargetedPendingState(_ state: PendingChallengeState) async -> ScopedAuthResult {
+    func failRetargetedPendingState(_ state: PendingChallengeState) async -> ScopedAuthResult {
+        restoreContext(state)
         let sessionID = state.sessionID
         var surfacesToClose = state.trackedSurfaces
         if let active = activeTrackedSurfaces.removeValue(forKey: sessionID) {
@@ -5115,7 +5426,7 @@ public actor PorterEngine {
         )
     }
 
-    private func lockFileURL(for lockKey: String) -> URL {
+    func lockFileURL(for lockKey: String) -> URL {
         let hash = PorterRedactor.commitment(namespace: "lock", salt: "porter-lock-v1", secret: lockKey)
             .replacingOccurrences(of: "sha256:", with: "")
         return vault.baseDirectory
@@ -5123,14 +5434,14 @@ public actor PorterEngine {
             .appendingPathComponent("\(hash.prefix(32)).lock")
     }
 
-    private func readLockOwner(_ url: URL) -> String? {
+    func readLockOwner(_ url: URL) -> String? {
         (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// This permanent sidecar serializes ONLY short local file mutations. Never hold
     /// it across an await or unlink the guard inode. This lets a stale-owner comparison
     /// and deletion happen atomically relative to every new owner.
-    private func withDestinationFileGuard(_ url: URL, _ body: () -> Bool) -> Bool {
+    func withDestinationFileGuard(_ url: URL, _ body: () -> Bool) -> Bool {
         #if os(macOS)
         let guardURL = url.appendingPathExtension("guard")
         let fd = open(guardURL.path, O_CREAT | O_RDWR, 0o600)
@@ -5142,7 +5453,7 @@ public actor PorterEngine {
         return body()
     }
 
-    private func removeOwnedLock(_ url: URL, sessionID: String) {
+    func removeOwnedLock(_ url: URL, sessionID: String) {
         _ = withDestinationFileGuard(url) {
             guard readLockOwner(url) == sessionID else { return false }
             do {
@@ -5154,7 +5465,7 @@ public actor PorterEngine {
         }
     }
 
-    private func acquireCrossProcessLock(lockKey: String, sessionID: String) async -> Bool {
+    func acquireCrossProcessLock(lockKey: String, sessionID: String) async -> Bool {
         let url = lockFileURL(for: lockKey)
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -5193,7 +5504,7 @@ public actor PorterEngine {
         }
     }
 
-    private func releaseLocks(forSession sessionID: String) {
+    func releaseLocks(forSession sessionID: String) {
         activeDestinationLocks = activeDestinationLocks.filter { $0.value != sessionID }
         let dir = vault.baseDirectory.appendingPathComponent("locks", isDirectory: true)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
@@ -5206,13 +5517,13 @@ public actor PorterEngine {
         }
     }
 
-    private func cancelMarkerURL(sessionID: String) -> URL {
+    func cancelMarkerURL(sessionID: String) -> URL {
         vault.baseDirectory
             .appendingPathComponent("cancelled", isDirectory: true)
             .appendingPathComponent("\(sessionID).cancel")
     }
 
-    private func markCrossProcessCancelled(sessionID: String) {
+    func markCrossProcessCancelled(sessionID: String) {
         guard sessionID.range(of: #"^[A-Za-z0-9_-]{4,64}$"#, options: .regularExpression) != nil else { return }
         let url = cancelMarkerURL(sessionID: sessionID)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -5220,18 +5531,18 @@ public actor PorterEngine {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    private func isSessionCancelled(_ sessionID: String) -> Bool {
+    func isSessionCancelled(_ sessionID: String) -> Bool {
         if cancelledSessions.contains(sessionID) { return true }
         return FileManager.default.fileExists(atPath: cancelMarkerURL(sessionID: sessionID).path)
     }
 
-    private func loadPendingState(sessionID: String) -> PendingChallengeState? {
+    func loadPendingState(sessionID: String) -> PendingChallengeState? {
         guard sessionID.range(of: #"^[A-Za-z0-9_-]{4,64}$"#, options: .regularExpression) != nil else { return nil }
         guard let data = try? Data(contentsOf: pendingStateURL(sessionID: sessionID)) else { return nil }
         return try? JSONDecoder().decode(PendingChallengeState.self, from: data)
     }
 
-    private func deletePendingState(sessionID: String) {
+    func deletePendingState(sessionID: String) {
         try? FileManager.default.removeItem(at: pendingStateURL(sessionID: sessionID))
     }
 }
