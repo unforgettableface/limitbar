@@ -4,11 +4,7 @@ import SwiftUI
 struct DashboardView: View {
     enum Page: String, CaseIterable, Hashable { case limits, pulse, usage, providers, models
         static var segments: [(Page, String, String?)] {
-            var items: [(Page, String, String?)] = [(.limits, "Limits", "gauge.medium"), (.pulse, "Pulse", "sparkles"), (.usage, "Usage", "chart.bar.fill"), (.providers, "Providers", "switch.2")]
-            #if DEBUG || ROOMIES_INTERNAL_TEST
-            items.append((.models, "Models", "chart.bar.xaxis"))
-            #endif
-            return items
+            [(.limits, "Limits", "gauge.medium"), (.pulse, "Pulse", "sparkles"), (.usage, "Usage", "chart.bar.fill"), (.providers, "Providers", "switch.2"), (.models, "Models", "chart.bar.xaxis")]
         }
     }
 

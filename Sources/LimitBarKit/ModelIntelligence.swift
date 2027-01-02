@@ -686,6 +686,18 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
     /// explicit extra variants can still be added for side-by-side effort comparisons.
     public var preferredReasoningTierByFamily: [String: CanonicalReasoningTier] = [:]
 
+    // Independent multi-source benchmark dashboard preferences (all optional for full backward compatibility).
+    public var selectedBenchmarkSourceID: String? = nil
+    public var selectedBenchmarkMetricID: String? = nil
+    public var enabledBenchmarkSourceIDs: Set<String>? = nil
+    public var multiSourceComparisonIDs: [String]? = nil
+    public var savedMultiSourceComparisons: [SavedMultiSourceComparison]? = nil
+    public var savedPreferredRosters: [SavedPreferredRoster]? = nil
+    public var activeReasoningFilterTiers: Set<CanonicalReasoningTier>? = nil
+    public var includePersistentModeInFilter: Bool = false
+    /// Strictly opt-in and ignored in public customer-facing builds until written AA reuse permission is granted.
+    public var allowPrivateAAConnector: Bool = false
+
     public init() {}
 
     enum CodingKeys: String, CodingKey {
@@ -695,6 +707,9 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         case workloads, selectedWorkloadID, providerLinks, acknowledgedDigestIDs, councilEndpointURL
         case rosterInitializedFromProviders, disabledReasoningTiers, rememberedProviderModels
         case publishedProviderIDs, publishedComparisonIDs, publishedLens, preferredReasoningTierByFamily
+        case selectedBenchmarkSourceID, selectedBenchmarkMetricID, enabledBenchmarkSourceIDs
+        case multiSourceComparisonIDs, savedMultiSourceComparisons, savedPreferredRosters
+        case activeReasoningFilterTiers, includePersistentModeInFilter, allowPrivateAAConnector
     }
 
     public init(from decoder: Decoder) throws {
@@ -727,6 +742,15 @@ public struct ModelIntelligencePreferences: Codable, Equatable, Sendable {
         publishedComparisonIDs = try c.decodeIfPresent([String].self, forKey: .publishedComparisonIDs)
         publishedLens = (try? c.decode(PublishedBenchmarkLens.self, forKey: .publishedLens)) ?? .overall
         preferredReasoningTierByFamily = try c.decodeIfPresent([String: CanonicalReasoningTier].self, forKey: .preferredReasoningTierByFamily) ?? [:]
+        selectedBenchmarkSourceID = try c.decodeIfPresent(String.self, forKey: .selectedBenchmarkSourceID)
+        selectedBenchmarkMetricID = try c.decodeIfPresent(String.self, forKey: .selectedBenchmarkMetricID)
+        enabledBenchmarkSourceIDs = try c.decodeIfPresent(Set<String>.self, forKey: .enabledBenchmarkSourceIDs)
+        multiSourceComparisonIDs = try c.decodeIfPresent([String].self, forKey: .multiSourceComparisonIDs)
+        savedMultiSourceComparisons = try c.decodeIfPresent([SavedMultiSourceComparison].self, forKey: .savedMultiSourceComparisons)
+        savedPreferredRosters = try c.decodeIfPresent([SavedPreferredRoster].self, forKey: .savedPreferredRosters)
+        activeReasoningFilterTiers = try c.decodeIfPresent(Set<CanonicalReasoningTier>.self, forKey: .activeReasoningFilterTiers)
+        includePersistentModeInFilter = try c.decodeIfPresent(Bool.self, forKey: .includePersistentModeInFilter) ?? false
+        allowPrivateAAConnector = try c.decodeIfPresent(Bool.self, forKey: .allowPrivateAAConnector) ?? false
     }
 
     public var activeWorkload: RepresentativeWorkload {
